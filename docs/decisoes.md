@@ -91,3 +91,8 @@ Consequências: nada a manter além do PWA; o guia de instalação para Android 
 Contexto: parcelas e assinaturas no cartão nasciam `planned` quando a data era futura e nada as efetivava (só parcelas de dívida). Resultado: apareciam como "vencidas" no Início antes da fatura vencer e não entravam em relatórios e orçamentos.
 Decisão: job `settleDueCardItems` (02:00 e subida) efetiva todo item com `invoice_id` e `date <= hoje`; consultas de vencidos ignoram itens de fatura.
 Consequências: o atraso de cartão fica só na fatura. Itens com data passada já gravados são corrigidos na primeira execução (idempotente).
+
+## ADR-021 Uma fonte para saldo previsto no Início e no Planejamento (28/12/2026)
+Contexto: o "Previsto fim do mês" do Início somava apenas `balancesFor().forecast` (ignorando faturas de cartão), enquanto o Planejamento incluía o restante das faturas no vencimento; além disso, "A pagar no mês" do Início era calculado na tela só com `expense.planned`. Os dois números divergiam.
+Decisão: extrair `collectProjectionEntries` em `modules/projection/service.ts` e fazer tanto `GET /projection` quanto `buildDashboard` usarem a mesma coleta e `projectCashFlow`. A API do Início devolve `toPay` pronto e `upcomingInvoices` para as faturas vencidas ou a vencer nos próximos 7 dias.
+Consequências: `dashboard.forecastBalance` e `projection.months[0].closingBalance` são sempre idênticos; a tela do Início não duplica regra de cálculo e mostra faturas a vencer em Próximos vencimentos.

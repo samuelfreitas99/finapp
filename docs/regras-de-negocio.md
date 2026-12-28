@@ -15,7 +15,8 @@ Fonte da verdade para os cálculos do FinApp. Toda regra aqui vira uma função 
 
 ### Saldos
 - `saldo_atual(conta) = saldo_inicial + Σ receitas settled - Σ despesas settled ± transferências settled` (até hoje, inclusive).
-- `saldo_previsto(conta, data) = saldo_atual + Σ lançamentos planned com date <= data` (inclui pagamentos de fatura previstos e parcelas de dívida previstas debitadas daquela conta).
+- `saldo_previsto(conta, data) = saldo_atual + Σ lançamentos planned com date <= data` (parcelas de dívida e demais previstos daquela conta).
+- **Saldo previsto do espaço (Início e Planejamento, ADR-021)**: usa uma única coleta (`collectProjectionEntries`) e `projectCashFlow`, somando o saldo atual das contas com `include_in_totals`, seus lançamentos previstos e o restante das faturas a vencer no mês. O "A pagar no mês" do Início é `fixas + dívidas + outras despesas previstas + faturas` do mês.
 - Lançamentos de cartão **não** mexem em conta nenhuma; quem mexe é o **pagamento da fatura**.
 - Ajuste de saldo: o usuário informa o saldo real; lançamento do tipo `adjustment`, efetivado, com a diferença **com sinal** (`saldo_real − saldo_efetivado_até_a_data`), categoria "Ajuste", fora dos relatórios de gasto. Sem diferença, nada é criado.
 - O saldo inicial vale na `initial_date` da conta e já inclui o que aconteceu antes: lançamentos com data anterior são recusados.
@@ -215,6 +216,7 @@ Para cada mês dos próximos 12 (configurável até 36):
 - `saldo_final = saldo_inicial_do_mês + receitas - despesas`; o saldo inicial do mês 1 é o saldo atual somado das contas marcadas `include_in_totals`.
 - **Comprometido** = faturas futuras + dívidas + fixas. **Livre** = receitas - comprometido.
 - Meses com `saldo_final < 0` ficam em destaque.
+- O Início usa exatamente esta mesma coleta e o mesmo cálculo para o mês corrente (ADR-021), garantindo `dashboard.forecastBalance === projection.months[0].closingBalance`.
 
 ---
 
