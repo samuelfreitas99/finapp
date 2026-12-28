@@ -26,7 +26,7 @@ import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { findAccount } from '../accounts/service';
 import { cardForEntry, ensureInvoice } from '../cards/service';
-import { findCategory } from '../categories/routes';
+import { findCategory, systemCategoryId } from '../categories/routes';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 
@@ -171,6 +171,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         card ? { plannedDays: Infinity, settledDays: Infinity } : {},
       );
       const rules = await rulesOf(spaceId);
+      const invoicePayCatId = !card ? await systemCategoryId(db, spaceId, 'invoice_payment') : null;
 
       const rows: ImportRow[] = parsed.entries.map((e, i) => {
         const type = e.amount > 0 ? 'income' : 'expense';
@@ -182,10 +183,18 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
             ? 'possible'
             : null;
         const matched = found && found.kind !== 'possible' ? byId.get(found.id) : undefined;
-        const rule = matchCategoryRule(
+        const invoicePayment = isInvoicePaymentLine(
           e.description,
-          rules.filter((r) => r.categoryKind === type),
+          e.amount,
+          card ? 'card' : 'account',
         );
+        const rule =
+          !card && invoicePayment
+            ? undefined
+            : matchCategoryRule(
+                e.description,
+                rules.filter((r) => r.categoryKind === type),
+              );
         return {
           date: e.date,
           type,
@@ -193,9 +202,9 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           description: e.description,
           importKey: key,
           duplicate,
-          categoryId: rule?.categoryId ?? null,
+          categoryId: !card && invoicePayment ? invoicePayCatId : (rule?.categoryId ?? null),
           beforeInitialDate: target.kind === 'account' && e.date < target.account.initialDate,
-          invoicePayment: card && isInvoicePaymentLine(e.description, e.amount),
+          invoicePayment,
           match:
             matched && found && found.kind !== 'possible'
               ? {
@@ -216,8 +225,9 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           total: rows.length,
           exact,
           possible,
-          ready: rows.filter((r) => !r.duplicate && !r.beforeInitialDate && !r.invoicePayment)
-            .length,
+          ready: rows.filter(
+            (r) => !r.duplicate && !r.beforeInitialDate && !(card && r.invoicePayment),
+          ).length,
           matched: rows.filter((r) => r.match && !r.beforeInitialDate).length,
         },
       };
@@ -238,13 +248,15 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         ? (await ensureInvoice(db, target.card, target.month, userId)).id
         : null;
 
+    const invoicePayCatId =
+      target.kind === 'account' ? await systemCategoryId(db, spaceId, 'invoice_payment') : null;
     const categoryIds = [
       ...new Set(body.items.flatMap((i) => (i.categoryId ? [i.categoryId] : []))),
     ];
     const kindOf = new Map<string, string>();
     for (const id of categoryIds) {
       const c = await findCategory(db, spaceId, id);
-      if (c.isSystem || c.archivedAt) {
+      if ((c.isSystem && c.id !== invoicePayCatId) || c.archivedAt) {
         throw badRequest('invalid_category', `A categoria "${c.name}" não pode ser usada.`);
       }
       kindOf.set(id, c.kind);
@@ -375,7 +387,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
 
     let rulesCreated = 0;
     for (const item of body.items) {
-      if (!item.saveRule || !item.categoryId) continue;
+      if (!item.saveRule || !item.categoryId || item.categoryId === invoicePayCatId) continue;
       const pattern = suggestRulePattern(item.description);
       if (pattern.length < 2) continue;
       const rule = await db

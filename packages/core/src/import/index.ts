@@ -405,7 +405,35 @@ export function reconcileStatement(
   });
 }
 
-/** Linha da fatura que é o pagamento da fatura anterior (não é compra nem estorno). */
-export function isInvoicePaymentLine(description: string, amount: Cents): boolean {
-  return amount > 0 && /\b(pagamento|pagto|pgto)\b/.test(normalizeText(description));
+const UTILITY_BILL_WORDS =
+  /\b(energia|luz|agua|esgoto|gas|internet|telefone|celular|vivo|claro|tim|oi|cemig|enel|copasa|sabesp|light|elektro|cpfl|celesc|coelba)\b/;
+
+/**
+ * Identifica pagamento de fatura de cartão no extrato:
+ * - `card` (fatura do cartão): crédito positivo ("Pagamento recebido", "PGTO FATURA"),
+ *   fica de fora porque o pagamento sai da conta.
+ * - `account` (extrato de conta): débito negativo ("Pagamento de fatura", "PAG FAT CARTAO",
+ *   "Pagamento de fatura do cartão", "PAGAMENTO FATURA"), entra com categoria técnica
+ *   `invoice_payment` para não contar em dobro nos relatórios.
+ */
+export function isInvoicePaymentLine(
+  description: string,
+  amount: Cents,
+  source: 'card' | 'account' = 'card',
+): boolean {
+  const text = normalizeText(description);
+  if (source === 'card') {
+    return amount > 0 && /\b(pagamento|pagto|pgto|pag)\b/.test(text);
+  }
+  if (amount >= 0 || UTILITY_BILL_WORDS.test(text)) return false;
+  return (
+    /\b(pagamento|pagto|pgto|pag)\s+(de\s+|da\s+)?fatura\b/.test(text) ||
+    /\b(pagamento|pagto|pgto|pag)\s+(de\s+|da\s+)?fat\b.*\b(cartao|cred|credito|master|visa|elo)\b/.test(
+      text,
+    ) ||
+    /\bfatura\b.*\b(cartao|credito|nubank|mercado pago|inter|itau|bradesco|santander|caixa|c6|xp|btg)\b/.test(
+      text,
+    ) ||
+    /\b(cartao|credito)\b.*\bfatura\b/.test(text)
+  );
 }

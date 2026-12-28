@@ -49,7 +49,10 @@ export const importRowSchema = z.object({
   /** Categoria sugerida por uma regra. */
   categoryId: z.uuid().nullable(),
   beforeInitialDate: z.boolean(),
-  /** Fatura: linha do pagamento da fatura anterior (já lançado pela conta; não importa). */
+  /**
+   * Pagamento de fatura de cartão: na importação de fatura fica de fora (já sai da conta);
+   * na importação de conta entra marcado com a categoria técnica `invoice_payment`.
+   */
   invoicePayment: z.boolean(),
   /**
    * Lançamento da conta que é este item: `planned` = previsto a confirmar (salário, conta
