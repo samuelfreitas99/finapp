@@ -213,6 +213,7 @@ Para cada mês dos próximos 12 (configurável até 36):
 - `despesas_fixas` (recorrências de despesa em conta)
 - `faturas` (total de cada fatura com vencimento no mês, incluindo parcelas já lançadas e assinaturas). Fatura com total negativo (estornos maiores que as compras) entra como crédito, reduzindo o comprometido.
 - `dívidas` (parcelas pendentes pagas por conta)
+- `transferências previstas`: transferência entre uma conta incluída nos totais e outra fora dos totais entra como saída (`other_expense`) ou entrada (`income`); entre duas incluídas ou duas fora é ignorada (`classifyPlannedTransfer` no core).
 - `saldo_final = saldo_inicial_do_mês + receitas - despesas`; o saldo inicial do mês 1 é o saldo atual somado das contas marcadas `include_in_totals`.
 - **Comprometido** = faturas futuras + dívidas + fixas. **Livre** = receitas - comprometido.
 - **Vencidos (`overdue`)**: despesas previstas e faturas já vencidas (`isPastDue`) continuam descontando do 1º mês (conservador), mas são destacadas separadamente na tela de Planejamento para revisão.
