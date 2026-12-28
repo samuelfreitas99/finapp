@@ -3,10 +3,12 @@ import { INSTALLMENT_PLAN_STATUSES } from '../enums';
 import { isoDateSchema, nameSchema } from './common';
 import { transactionSchema } from './transactions';
 
+const yearMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o formato AAAA-MM');
+
 /**
  * Dados de um parcelamento (prévia e criação). No cartão (`cardId`) a 1ª parcela cai na
- * fatura da data da compra; fora dele (`accountId`, carnê/boleto) as parcelas vencem a
- * partir de `firstDueDate`. Informe o total **ou** o valor da parcela.
+ * fatura da data da compra ou na fatura explícita (`anchorInvoiceMonth`, ADR-022); fora
+ * dele (`accountId`, carnê/boleto) as parcelas vencem a partir de `firstDueDate`.
  * @see RN 5
  */
 export const installmentPlanBodySchema = z
@@ -17,8 +19,10 @@ export const installmentPlanBodySchema = z
     totalAmount: z.int().positive().optional(),
     installmentAmount: z.int().positive().optional(),
     installments: z.int().min(1).max(420),
-    /** Data da compra. */
-    firstDate: isoDateSchema,
+    /** Data da compra (opcional no cartão quando `anchorInvoiceMonth` é informado). */
+    firstDate: isoDateSchema.optional(),
+    /** Só no cartão: mês da fatura (`YYYY-MM`) onde entra `startInstallment` (ADR-022). */
+    anchorInvoiceMonth: yearMonthSchema.optional(),
     /** Vencimento da 1ª parcela (obrigatório fora do cartão). */
     firstDueDate: isoDateSchema.optional(),
     /** Fora do cartão: ajuste para dia útil. */
@@ -39,6 +43,14 @@ export const installmentPlanBodySchema = z
   .refine((b) => b.startInstallment <= b.installments, {
     message: 'a parcela inicial passa do número de parcelas',
     path: ['startInstallment'],
+  })
+  .refine((b) => Boolean(b.firstDate) || Boolean(b.cardId && b.anchorInvoiceMonth), {
+    message: 'informe a data da compra ou a fatura da parcela',
+    path: ['firstDate'],
+  })
+  .refine((b) => !b.anchorInvoiceMonth || Boolean(b.cardId), {
+    message: 'fatura âncora só vale para cartão',
+    path: ['anchorInvoiceMonth'],
   })
   .refine((b) => b.cardId || b.firstDueDate, {
     message: 'informe o vencimento da 1ª parcela',
@@ -122,3 +134,40 @@ export const cancelPlanBodySchema = z.object({
   /** O banco devolve as parcelas já faturadas (vira estorno na fatura aberta). */
   refundBilled: z.boolean().default(false),
 });
+
+/** Corpo de `PATCH /installment-plans/:id` (edição e reposicionamento, ADR-022). */
+export const updateInstallmentPlanBodySchema = z
+  .object({
+    description: nameSchema,
+    categoryId: z.uuid().nullable(),
+    /** Novo valor das parcelas ainda em aberto/futuras (cartão) ou previstas (carnê). */
+    futureAmount: z.int().positive(),
+    /** Só no cartão: ancora a parcela `number` na fatura `invoiceMonth` e move as demais. */
+    anchor: z.object({
+      number: z.int().min(1).max(420),
+      invoiceMonth: yearMonthSchema,
+    }),
+  })
+  .partial();
+export type UpdateInstallmentPlanBody = z.infer<typeof updateInstallmentPlanBodySchema>;
+
+export const updateInstallmentPlanQuerySchema = z.object({
+  preview: z
+    .enum(['1', 'true', '0', 'false'])
+    .transform((v) => v === '1' || v === 'true')
+    .optional(),
+});
+
+export const invoiceImpactSchema = z.object({
+  referenceMonth: z.string(),
+  status: z.string(),
+  beforeTotal: z.int(),
+  afterTotal: z.int(),
+  paidWarning: z.boolean(),
+});
+
+export const updateInstallmentPlanPreviewSchema = z.object({
+  impacts: z.array(invoiceImpactSchema),
+  paidWarning: z.boolean(),
+});
+export type UpdateInstallmentPlanPreview = z.infer<typeof updateInstallmentPlanPreviewSchema>;

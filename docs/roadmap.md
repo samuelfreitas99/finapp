@@ -1,6 +1,6 @@
 # Roadmap e progresso
 
-**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 11** (plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
+**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 12** (Fase 11 concluída! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
 
 Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arquitetura.md, API = api.md, DS = design.md.
 
@@ -113,7 +113,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
 - [x] 11.7 Aviso de cartão sem conta de pagamento
 - [x] 11.8 Navegação inteligente (dívida, parcelamento, fatura, categoria, mês)
-- [ ] 11.9 Editar parcelamento e cadastro ancorado na fatura (ADR-022)
+- [x] 11.9 Editar parcelamento e cadastro ancorado na fatura (ADR-022)
 
 ## Fase 12: Importação inteligente e "Colocar em dia"
 - [ ] 12.1 Classificador de linhas do extrato (core) + código do banco nas contas + "como você aparece nos extratos"
@@ -265,3 +265,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.5: `isInvoicePaymentLine` no core ganha modo `account` (padrões Nubank/MP/Inter/Caixa, protegendo contas de consumo); importação de extrato de conta marca pagamento de fatura com a categoria técnica `invoice_payment` (fora dos relatórios, sem criar regra); RN 12.
 - 28/12/2026: 11.6 e 11.7: `unpaidInvoices` e `invoiceToPay` no core; `Card` devolve `invoiceToPay` e `unpaidCount`; `CardsPage` abre na fatura mais antiga em aberto, exibe linha do tempo por status, faixa de múltiplas faturas em aberto, aviso ao tentar pagar fatura mais nova com anterior em aberto, botão "Já paguei pelo app do banco" e aviso quando falta conta de pagamento padrão; `HomeObligations` usa `invoiceToPay`.
 - 28/12/2026: 11.8: `Transaction` enriquecido com `debtId`, `invoiceMonth` e `invoiceCardId` (`enrichTransactions`); `GET /projection/month/:ym` lista itens previstos do mês; `lib/links.ts` (`transactionHref`, `projectionItemHref`, `categoryReportHref`) com testes; Início, Lançamentos (aceita `?mes=&categoria=&tipo=`), Cartões, Edição (faixa contextual), Relatórios (toque na categoria) e Planejamento (itens clicáveis no detalhe do mês).
+- 28/12/2026: 11.9: `replanCardInstallments` e `anchorInvoiceMonth` no core; `PATCH /installment-plans/:id` (com `?preview=1`, impacto por fatura e aviso de fatura já paga) e `POST /installment-plans` ancorado; tela do plano com "Editar", "Já estou pagando" com seletor de fatura (mês, vencimento e estado), cancelados escondidos por padrão em Parcelamentos; RN 5.3 e ADR-022. **Fase 11 concluída.**

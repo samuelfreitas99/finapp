@@ -64,6 +64,8 @@ import type {
   InvoiceSummary,
   PayInvoiceBody,
   UpdateCardBody,
+  UpdateInstallmentPlanBody,
+  UpdateInstallmentPlanPreview,
   Category,
   CreateAccountBody,
   CreateAdjustmentBody,
@@ -446,6 +448,30 @@ export function usePlanAction(id: string) {
         { method: 'POST', body },
       ),
     onSuccess: invalidate,
+  });
+}
+
+export function useUpdatePlan(id: string) {
+  const spaceId = useSpaceId();
+  const invalidate = useInvalidateCards();
+  return useMutation({
+    mutationFn: (body: UpdateInstallmentPlanBody) =>
+      api<InstallmentPlanDetail>(spacePath(spaceId, `/installment-plans/${id}`), {
+        method: 'PATCH',
+        body,
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdatePlanPreview(id: string) {
+  const spaceId = useSpaceId();
+  return useMutation({
+    mutationFn: (body: UpdateInstallmentPlanBody) =>
+      api<UpdateInstallmentPlanPreview>(spacePath(spaceId, `/installment-plans/${id}?preview=1`), {
+        method: 'PATCH',
+        body,
+      }),
   });
 }
 

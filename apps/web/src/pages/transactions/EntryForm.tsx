@@ -8,7 +8,8 @@ import { categoryIcon } from '../../lib/category-icons';
 import { sortByUsage } from '../../lib/category-usage';
 import { monthLabel, today } from '../../lib/dates';
 import { formatBRL, formatDate } from '../../lib/format';
-import { useInstallmentPreview } from '../../lib/queries';
+import { useInstallmentPreview, useInvoices } from '../../lib/queries';
+import { INVOICE_STATUS_LABEL } from '../cards/CardsPage';
 
 export type EntryKind = 'expense' | 'income' | 'transfer';
 
@@ -35,15 +36,18 @@ export interface EntryState {
   repeat?: boolean;
   /** Parcelado que já está sendo pago ("estou na parcela 4 de 10"). */
   ongoing?: boolean;
-  /** Em andamento: a parcela que vem agora (na fatura aberta, ou o próximo boleto). */
+  /** Em andamento: a parcela que vem agora (ou usada como âncora). */
   currentInstallment?: number;
+  /** Em andamento no cartão: mês da fatura (`YYYY-MM`) onde entra `currentInstallment` (ADR-022). */
+  anchorInvoiceMonth?: string;
   /** Em andamento: o valor digitado é o de cada parcela (padrão) ou o total. */
   amountIs?: 'total' | 'installment';
 }
 
 /**
  * Corpo do parcelamento (prévia e criação). Em andamento, gera só da parcela atual em
- * diante; no carnê, o vencimento informado é o dessa parcela e o da 1ª é calculado.
+ * diante; no cartão usa a fatura âncora explícita (ADR-022); no carnê, o vencimento
+ * informado é o dessa parcela e o da 1ª é calculado.
  * @see RN 5.3
  */
 export function planBody(s: EntryState, cardId: string | null) {
@@ -56,7 +60,14 @@ export function planBody(s: EntryState, cardId: string | null) {
   // Em andamento, a data do formulário é a da parcela atual: a compra foi start−1 meses antes.
   const firstDate = start > 1 ? addMonths(s.date, -(start - 1)) : s.date;
   return {
-    ...(cardId ? { cardId } : { accountId: s.accountId, firstDueDate, adjust: s.adjust }),
+    ...(cardId
+      ? {
+          cardId,
+          ...(s.ongoing && s.anchorInvoiceMonth
+            ? { anchorInvoiceMonth: s.anchorInvoiceMonth }
+            : {}),
+        }
+      : { accountId: s.accountId, firstDueDate, adjust: s.adjust }),
     ...value,
     installments: s.installments,
     firstDate,
@@ -142,9 +153,22 @@ export function EntryForm({
   const ongoing = splitting && Boolean(form.ongoing);
   const current = Math.min(form.currentInstallment ?? 2, form.installments);
   const amountIs = form.amountIs ?? 'installment';
+  const selectedCard = cardId ? cards.find((c) => c.id === cardId) : undefined;
+  const cardInvoices = useInvoices(ongoing && cardId ? cardId : undefined);
+  const anchorInvoiceMonth =
+    ongoing && cardId
+      ? (form.anchorInvoiceMonth ?? selectedCard?.currentInvoice.referenceMonth ?? '')
+      : undefined;
+  const invoiceOptions = [...(cardInvoices.data?.items ?? [])].reverse();
   const preview = useInstallmentPreview(
     splitting && form.amount > 0 && form.accountId
-      ? { description: 'prévia', ...planBody({ ...form, firstDueDate }, cardId) }
+      ? {
+          description: 'prévia',
+          ...planBody(
+            { ...form, firstDueDate, ...(anchorInvoiceMonth ? { anchorInvoiceMonth } : {}) },
+            cardId,
+          ),
+        }
       : null,
   );
   const previewItems = preview.data?.items ?? [];
@@ -158,6 +182,7 @@ export function EntryForm({
     onSubmit({
       ...form,
       firstDueDate,
+      ...(anchorInvoiceMonth ? { anchorInvoiceMonth } : {}),
       done: onCard ? !future : form.done && !future,
     });
   };
@@ -327,7 +352,7 @@ export function EntryForm({
             {ongoing && (
               <div className="field">
                 <label htmlFor="currentInstallment">
-                  {onCard ? 'Parcela na fatura aberta' : 'Próxima parcela a pagar'}
+                  {onCard ? 'Qual parcela?' : 'Próxima parcela a pagar'}
                 </label>
                 <select
                   id="currentInstallment"
@@ -344,10 +369,35 @@ export function EntryForm({
               </div>
             )}
           </div>
+          {ongoing && onCard && (
+            <div className="field">
+              <label htmlFor="anchorInvoiceMonth">Em qual fatura vem a {current}ª parcela?</label>
+              <select
+                id="anchorInvoiceMonth"
+                className="input"
+                value={anchorInvoiceMonth ?? ''}
+                onChange={(e) => set('anchorInvoiceMonth', e.target.value)}
+              >
+                {invoiceOptions.length > 0 ? (
+                  invoiceOptions.map((inv) => (
+                    <option key={inv.referenceMonth} value={inv.referenceMonth}>
+                      {monthLabel(inv.referenceMonth)} · vence {formatDate(inv.dueDate)} (
+                      {(INVOICE_STATUS_LABEL[inv.status] ?? inv.status).toLowerCase()})
+                    </option>
+                  ))
+                ) : selectedCard ? (
+                  <option value={selectedCard.currentInvoice.referenceMonth}>
+                    {monthLabel(selectedCard.currentInvoice.referenceMonth)} · vence{' '}
+                    {formatDate(selectedCard.currentInvoice.dueDate)} (aberta)
+                  </option>
+                ) : null}
+              </select>
+            </div>
+          )}
           {ongoing && (
             <p className="muted field-hint">
               {onCard
-                ? 'Olhe a fatura aberta do cartão: ela mostra "Parcela 4/10", por exemplo. As anteriores não entram (já foram pagas).'
+                ? 'Escolha a fatura exata em que esta parcela aparece no app do banco (evita erro perto do dia de fechamento). As anteriores não entram.'
                 : 'As parcelas anteriores não entram (já foram pagas). Informe abaixo o vencimento da próxima.'}
             </p>
           )}

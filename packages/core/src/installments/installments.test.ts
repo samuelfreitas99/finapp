@@ -7,6 +7,7 @@ import {
   cancelPlan,
   cardInstallments,
   planSummary,
+  replanCardInstallments,
   type PlannedInstallment,
 } from './index';
 
@@ -196,5 +197,48 @@ describe('planSummary (RN 5.6)', () => {
       progressByCount: 0.7,
     });
     expect(planSummary([]).progressByCount).toBe(0);
+  });
+});
+
+describe('anchored card plans & replanCardInstallments (RN 5.3, ADR-022)', () => {
+  // Caso real Mercado Pago: fecha dia 5, vence dia 13, cadastro no próprio dia 05/10.
+  const mercadoPago = { closingDay: 5, dueDay: 13, closingDayGoesToNext: true };
+
+  it('anchors an ongoing plan directly to the chosen invoice even on closing day', () => {
+    const items = cardInstallments({
+      card: mercadoPago,
+      installmentAmount: 1349,
+      installments: 6,
+      startInstallment: 2,
+      anchorInvoiceMonth: '2026-10',
+      currentDate: '2026-10-05',
+    });
+    expect(items.map((i) => [i.number, i.invoiceMonth, i.date])).toEqual([
+      [2, '2026-10', '2026-10-04'],
+      [3, '2026-11', '2026-11-04'],
+      [4, '2026-12', '2026-12-04'],
+      [5, '2027-01', '2027-01-04'],
+      [6, '2027-02', '2027-02-04'],
+    ]);
+  });
+
+  it('replans shifted installments to the right invoices and keeps anticipated ones in place', () => {
+    const shifted = [
+      { number: 2, amount: 1349, invoiceMonth: '2026-11' },
+      { number: 3, amount: 1349, invoiceMonth: '2026-12' },
+      { number: 4, amount: 1349, invoiceMonth: '2027-01' },
+      { number: 5, amount: 1349, invoiceMonth: '2026-11', anticipated: true },
+    ];
+    const out = replanCardInstallments(
+      shifted,
+      { number: 2, invoiceMonth: '2026-10' },
+      mercadoPago,
+    );
+    expect(out.map((r) => [r.number, r.fromInvoiceMonth, r.toInvoiceMonth, r.date])).toEqual([
+      [2, '2026-11', '2026-10', '2026-10-04'],
+      [3, '2026-12', '2026-11', '2026-11-04'],
+      [4, '2027-01', '2026-12', '2026-12-04'],
+      [5, '2026-11', '2026-11', '2026-11-04'],
+    ]);
   });
 });
