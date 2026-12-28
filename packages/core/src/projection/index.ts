@@ -24,6 +24,35 @@ export interface ProjectionEntry {
   kind: ProjectionKind;
 }
 
+export interface TransferLegLike {
+  accountId: string | null;
+  type: 'transfer_in' | 'transfer_out';
+  date: ISODate;
+  amount: Cents;
+}
+
+/**
+ * Classifica uma transferência prevista (`transfer_out`/`transfer_in`) frente às contas
+ * incluídas nos totais (RN 7):
+ * - incluída → fora: saída (`other_expense`)
+ * - fora → incluída: entrada (`income`)
+ * - ambas incluídas, ambas fora ou par incompleto: `null` (não altera o saldo total).
+ */
+export function classifyPlannedTransfer(
+  legs: readonly TransferLegLike[],
+  includedAccountIds: ReadonlySet<string>,
+): ProjectionEntry | null {
+  const outLeg = legs.find((l) => l.type === 'transfer_out');
+  const inLeg = legs.find((l) => l.type === 'transfer_in');
+  if (!outLeg || !inLeg || !outLeg.accountId || !inLeg.accountId) return null;
+  const outIncluded = includedAccountIds.has(outLeg.accountId);
+  const inIncluded = includedAccountIds.has(inLeg.accountId);
+  if (outIncluded === inIncluded) return null;
+  return outIncluded
+    ? { date: outLeg.date, amount: outLeg.amount, kind: 'other_expense' }
+    : { date: inLeg.date, amount: inLeg.amount, kind: 'income' };
+}
+
 export interface ProjectionMonth {
   month: YearMonth;
   openingBalance: Cents;

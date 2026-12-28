@@ -149,4 +149,80 @@ describe.skipIf(!testDatabaseUrl)('projection API (integration)', () => {
     expect(dec).toMatchObject({ fixedExpenses: 150000, debts: 30000, closingBalance: 65000 });
     expect((await api('GET', '/projection?months=40')).statusCode).toBe(400);
   });
+
+  it('includes planned transfers crossing includeInTotals boundary and ignores internal ones', async () => {
+    const accList = (await api('GET', '/accounts')).json().items as {
+      id: string;
+      includeInTotals: boolean;
+    }[];
+    const main = accList.find((a) => a.includeInTotals);
+    const reserve = accList.find((a) => !a.includeInTotals);
+    if (!main || !reserve) throw new Error('contas base não encontradas');
+    const secondIncluded = (
+      await api('POST', '/accounts', {
+        name: 'Inter',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-01-01',
+        includeInTotals: true,
+      })
+    ).json();
+    const secondExcluded = (
+      await api('POST', '/accounts', {
+        name: 'Caixa',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-01-01',
+        includeInTotals: false,
+      })
+    ).json();
+
+    const beforeProj = (await api('GET', '/projection?months=2')).json();
+    const [octBefore, novBefore] = beforeProj.months;
+
+    // Incluída -> fora em outubro (-40000).
+    await api('POST', '/transfers', {
+      fromAccountId: main.id,
+      toAccountId: secondExcluded.id,
+      amount: 40000,
+      date: '2026-10-25',
+      status: 'planned',
+      description: 'Juros obra Caixa',
+    });
+    // Fora -> incluída em novembro (+15000).
+    await api('POST', '/transfers', {
+      fromAccountId: reserve.id,
+      toAccountId: main.id,
+      amount: 15000,
+      date: '2026-11-10',
+      status: 'planned',
+      description: 'Resgate reserva',
+    });
+    // Incluída -> incluída e fora -> fora: ignoradas.
+    await api('POST', '/transfers', {
+      fromAccountId: main.id,
+      toAccountId: secondIncluded.id,
+      amount: 99999,
+      date: '2026-10-26',
+      status: 'planned',
+    });
+    await api('POST', '/transfers', {
+      fromAccountId: reserve.id,
+      toAccountId: secondExcluded.id,
+      amount: 88888,
+      date: '2026-10-26',
+      status: 'planned',
+    });
+
+    const afterProj = (await api('GET', '/projection?months=2')).json();
+    const [octAfter, novAfter] = afterProj.months;
+    expect(octAfter.otherExpenses).toBe(octBefore.otherExpenses + 40000);
+    expect(octAfter.closingBalance).toBe(octBefore.closingBalance - 40000);
+    expect(novAfter.income).toBe(novBefore.income + 15000);
+    expect(novAfter.closingBalance).toBe(novBefore.closingBalance - 40000 + 15000);
+
+    // Início acompanha automaticamente (ADR-021).
+    const home = (await api('GET', '/dashboard')).json();
+    expect(home.forecastBalance).toBe(octAfter.closingBalance);
+  });
 });

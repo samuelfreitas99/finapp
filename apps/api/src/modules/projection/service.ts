@@ -1,6 +1,13 @@
-import { yearMonthOf, type Cents, type ISODate, type ProjectionEntry } from '@finapp/core';
+import {
+  classifyPlannedTransfer,
+  yearMonthOf,
+  type Cents,
+  type ISODate,
+  type ProjectionEntry,
+  type TransferLegLike,
+} from '@finapp/core';
 import type { UpcomingInvoice } from '@finapp/shared';
-import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { accounts, creditCards, transactions } from '../../db/schema';
 import { balancesFor } from '../accounts/service';
@@ -17,8 +24,8 @@ export interface CollectedProjection {
 
 /**
  * Coleta única para Planejamento e Início (RN 7, ADR-021): saldo atual das contas que
- * somam nos totais, lançamentos previstos dessas contas e restante de cada fatura com
- * vencimento até `until`.
+ * somam nos totais, lançamentos previstos dessas contas, transferências previstas que
+ * cruzam o limite de `include_in_totals` e restante de cada fatura com vencimento até `until`.
  */
 export async function collectProjectionEntries(
   db: Db,
@@ -40,25 +47,47 @@ export async function collectProjectionEntries(
     );
   const balances = await balancesFor(db, spaceId, accountRows, today, today);
   const startingBalance = [...balances.values()].reduce((s, b) => s + b.current, 0);
+  const includedIds = new Set(accountRows.map((a) => a.id));
 
   const entries: ProjectionEntry[] = [];
   if (accountRows.length) {
-    const planned = await db
-      .select()
-      .from(transactions)
-      .where(
-        and(
-          eq(transactions.spaceId, spaceId),
-          isNull(transactions.deletedAt),
-          eq(transactions.status, 'planned'),
-          inArray(
-            transactions.accountId,
-            accountRows.map((a) => a.id),
+    const [planned, plannedTransfers] = await Promise.all([
+      db
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'planned'),
+            inArray(
+              transactions.accountId,
+              accountRows.map((a) => a.id),
+            ),
+            inArray(transactions.type, ['income', 'expense']),
+            lte(transactions.date, until),
           ),
-          inArray(transactions.type, ['income', 'expense']),
-          lte(transactions.date, until),
         ),
-      );
+      db
+        .select({
+          transferId: transactions.transferId,
+          accountId: transactions.accountId,
+          type: transactions.type,
+          date: transactions.date,
+          amount: transactions.amount,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'planned'),
+            isNotNull(transactions.transferId),
+            inArray(transactions.type, ['transfer_in', 'transfer_out']),
+            lte(transactions.date, until),
+          ),
+        ),
+    ]);
     for (const p of planned) {
       entries.push({
         date: p.date,
@@ -72,6 +101,22 @@ export async function collectProjectionEntries(
                 ? 'debt'
                 : 'other_expense',
       });
+    }
+    const byTransfer = new Map<string, TransferLegLike[]>();
+    for (const leg of plannedTransfers) {
+      if (!leg.transferId || (leg.type !== 'transfer_in' && leg.type !== 'transfer_out')) continue;
+      const list = byTransfer.get(leg.transferId) ?? [];
+      list.push({
+        accountId: leg.accountId,
+        type: leg.type,
+        date: leg.date,
+        amount: leg.amount,
+      });
+      byTransfer.set(leg.transferId, list);
+    }
+    for (const legs of byTransfer.values()) {
+      const entry = classifyPlannedTransfer(legs, includedIds);
+      if (entry) entries.push(entry);
     }
   }
 

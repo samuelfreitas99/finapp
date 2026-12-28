@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectCashFlow, type ProjectionEntry } from './index';
+import { classifyPlannedTransfer, projectCashFlow, type ProjectionEntry } from './index';
 
 const entries: ProjectionEntry[] = [
   { date: '2026-10-07', amount: 300000, kind: 'income' },
@@ -114,5 +114,58 @@ describe('projectCashFlow (RN 7)', () => {
       ],
     });
     expect(oct).toMatchObject({ invoices: -2500, committed: -1500, closingBalance: 11500 });
+  });
+});
+
+describe('classifyPlannedTransfer (RN 7)', () => {
+  const included = new Set(['main', 'main2']);
+
+  it('treats included -> excluded as other_expense and excluded -> included as income', () => {
+    expect(
+      classifyPlannedTransfer(
+        [
+          { accountId: 'main', type: 'transfer_out', date: '2026-10-20', amount: 48363 },
+          { accountId: 'caixa', type: 'transfer_in', date: '2026-10-20', amount: 48363 },
+        ],
+        included,
+      ),
+    ).toEqual({ date: '2026-10-20', amount: 48363, kind: 'other_expense' });
+
+    expect(
+      classifyPlannedTransfer(
+        [
+          { accountId: 'caixa', type: 'transfer_out', date: '2026-10-22', amount: 10000 },
+          { accountId: 'main', type: 'transfer_in', date: '2026-10-22', amount: 10000 },
+        ],
+        included,
+      ),
+    ).toEqual({ date: '2026-10-22', amount: 10000, kind: 'income' });
+  });
+
+  it('ignores transfers between two included, two excluded, or incomplete pairs', () => {
+    expect(
+      classifyPlannedTransfer(
+        [
+          { accountId: 'main', type: 'transfer_out', date: '2026-10-20', amount: 5000 },
+          { accountId: 'main2', type: 'transfer_in', date: '2026-10-20', amount: 5000 },
+        ],
+        included,
+      ),
+    ).toBeNull();
+    expect(
+      classifyPlannedTransfer(
+        [
+          { accountId: 'caixa', type: 'transfer_out', date: '2026-10-20', amount: 5000 },
+          { accountId: 'pagbank', type: 'transfer_in', date: '2026-10-20', amount: 5000 },
+        ],
+        included,
+      ),
+    ).toBeNull();
+    expect(
+      classifyPlannedTransfer(
+        [{ accountId: 'main', type: 'transfer_out', date: '2026-10-20', amount: 5000 }],
+        included,
+      ),
+    ).toBeNull();
   });
 });
