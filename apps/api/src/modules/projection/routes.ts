@@ -23,7 +23,7 @@ export function projectionRoutes(app: FastifyInstance, { db, today }: SpaceConte
     return {
       today: t,
       startingBalance,
-      months: projectCashFlow({ startingBalance, startMonth, months, entries }),
+      months: projectCashFlow({ startingBalance, startMonth, today: t, months, entries }),
     };
   });
 }

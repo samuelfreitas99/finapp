@@ -30,6 +30,7 @@ describe('projectCashFlow (RN 7)', () => {
       otherExpenses: 10000,
       committed: 350000,
       free: 150000,
+      overdue: 0,
       closingBalance: 240000,
       negative: false,
     });
@@ -38,17 +39,49 @@ describe('projectCashFlow (RN 7)', () => {
   });
 
   it('puts overdue planned expenses in the first month and drops overdue income', () => {
-    const [oct] = projectCashFlow({
+    const [oct, nov] = projectCashFlow({
       startingBalance: 0,
       startMonth: '2026-10',
-      months: 1,
+      today: '2026-10-15',
+      months: 2,
       entries: [
         { date: '2026-09-28', amount: 5000, kind: 'fixed_expense' },
         { date: '2026-09-28', amount: 9000, kind: 'income' },
+        { date: '2026-10-10', amount: 4000, kind: 'invoice' }, // venceu (dia útil seguinte: 13/10)
+        { date: '2026-10-20', amount: 3000, kind: 'other_expense' }, // ainda não venceu
         { date: '2026-11-01', amount: 9000, kind: 'income' },
       ],
     });
-    expect(oct).toMatchObject({ fixedExpenses: 5000, income: 0, closingBalance: -5000 });
+    expect(oct).toMatchObject({
+      fixedExpenses: 5000,
+      invoices: 4000,
+      otherExpenses: 3000,
+      income: 0,
+      overdue: 9000,
+      closingBalance: -12000,
+    });
+    expect(nov).toMatchObject({ overdue: 0, income: 9000 });
+  });
+
+  it('respects weekends and holidays when flagging overdue entries (RN 2)', () => {
+    // 10/10/2026 é sábado e 12/10 é feriado: só vence de fato após 13/10.
+    const [notYet] = projectCashFlow({
+      startingBalance: 10000,
+      startMonth: '2026-10',
+      today: '2026-10-13',
+      months: 1,
+      entries: [{ date: '2026-10-10', amount: 2500, kind: 'fixed_expense' }],
+    });
+    expect(notYet?.overdue).toBe(0);
+
+    const [past] = projectCashFlow({
+      startingBalance: 10000,
+      startMonth: '2026-10',
+      today: '2026-10-14',
+      months: 1,
+      entries: [{ date: '2026-10-10', amount: 2500, kind: 'fixed_expense' }],
+    });
+    expect(past?.overdue).toBe(2500);
   });
 
   it('defaults to 12 months and validates input', () => {

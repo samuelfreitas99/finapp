@@ -215,6 +215,7 @@ Para cada mês dos próximos 12 (configurável até 36):
 - `dívidas` (parcelas pendentes pagas por conta)
 - `saldo_final = saldo_inicial_do_mês + receitas - despesas`; o saldo inicial do mês 1 é o saldo atual somado das contas marcadas `include_in_totals`.
 - **Comprometido** = faturas futuras + dívidas + fixas. **Livre** = receitas - comprometido.
+- **Vencidos (`overdue`)**: despesas previstas e faturas já vencidas (`isPastDue`) continuam descontando do 1º mês (conservador), mas são destacadas separadamente na tela de Planejamento para revisão.
 - Meses com `saldo_final < 0` ficam em destaque.
 - O Início usa exatamente esta mesma coleta e o mesmo cálculo para o mês corrente (ADR-021), garantindo `dashboard.forecastBalance === projection.months[0].closingBalance`.
 

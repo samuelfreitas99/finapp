@@ -1,5 +1,6 @@
 import { assertCents, type Cents } from '../money';
 import { addYearMonths, diffYearMonths, yearMonthOf, type ISODate, type YearMonth } from '../dates';
+import { isPastDue } from '../holidays';
 
 /**
  * Projeção do fluxo de caixa mês a mês.
@@ -35,6 +36,8 @@ export interface ProjectionMonth {
   committed: Cents;
   /** Receitas − comprometido. */
   free: Cents;
+  /** Parcela das saídas do 1º mês que já está vencida e não confirmada (0 nos demais). */
+  overdue: Cents;
   closingBalance: Cents;
   negative: boolean;
 }
@@ -44,6 +47,8 @@ export interface ProjectionInput {
   startingBalance: Cents;
   /** Primeiro mês (normalmente o mês corrente). */
   startMonth: YearMonth;
+  /** Data de referência para identificar saídas já vencidas (`overdue` no 1º mês). */
+  today?: ISODate;
   /** Quantidade de meses (1–36). Padrão 12. */
   months?: number;
   /** Só lançamentos **previstos** (os efetivados já estão no saldo atual). */
@@ -54,12 +59,13 @@ export interface ProjectionInput {
  * Projeção mês a mês: `saldo_final = saldo_inicial + receitas − despesas`, encadeando
  * os meses. Despesas previstas já vencidas (antes do primeiro mês) entram no primeiro
  * mês, porque ainda vão sair da conta; receitas vencidas não confirmadas ficam de fora
- * (conservador).
+ * (conservador). O campo `overdue` no 1º mês destaca quanto das saídas já venceu.
  * @see RN 7
  */
 export function projectCashFlow({
   startingBalance,
   startMonth,
+  today,
   months = 12,
   entries,
 }: ProjectionInput): ProjectionMonth[] {
@@ -73,19 +79,29 @@ export function projectCashFlow({
     invoices: 0,
     debts: 0,
     otherExpenses: 0,
+    overdue: 0,
   }));
   for (const e of entries) {
     assertCents(e.amount, 'valor');
     if (e.amount < 0 && e.kind !== 'invoice') {
       throw new RangeError('valores da projeção devem ser positivos (exceto fatura com crédito)');
     }
-    let idx = diffYearMonths(startMonth, yearMonthOf(e.date));
-    if (idx >= months) continue;
-    if (idx < 0) {
+    const origIdx = diffYearMonths(startMonth, yearMonthOf(e.date));
+    if (origIdx >= months) continue;
+    let idx = origIdx;
+    if (origIdx < 0) {
       if (e.kind === 'income') continue;
       idx = 0;
     }
     const b = buckets[idx] as (typeof buckets)[number];
+    if (
+      idx === 0 &&
+      e.kind !== 'income' &&
+      e.amount > 0 &&
+      (today ? isPastDue(e.date, today) : origIdx < 0)
+    ) {
+      b.overdue += e.amount;
+    }
     switch (e.kind) {
       case 'income':
         b.income += e.amount;
