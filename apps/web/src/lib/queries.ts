@@ -60,6 +60,7 @@ import type {
   InstallmentPlanDetail,
   InstallmentPreview,
   InvoiceDetail,
+  InvoiceSummary,
   PayInvoiceBody,
   UpdateCardBody,
   Category,
@@ -332,6 +333,18 @@ export function useDeleteCard(id: string) {
   return useMutation({
     mutationFn: () => api<undefined>(spacePath(spaceId, `/cards/${id}`), { method: 'DELETE' }),
     onSuccess: invalidate,
+  });
+}
+
+export function useInvoices(cardId: string | undefined) {
+  const spaceId = useSpaceId();
+  return useQuery({
+    queryKey: [...cardKeys.all(spaceId), cardId, 'invoices'],
+    queryFn: () =>
+      api<{ currentMonth: string; items: InvoiceSummary[] }>(
+        spacePath(spaceId, `/cards/${cardId}/invoices`),
+      ),
+    enabled: Boolean(cardId),
   });
 }
 

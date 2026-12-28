@@ -71,6 +71,10 @@ export const cardSchema = z.object({
   bestPurchaseDay: z.int(),
   /** Fatura em que cai uma compra feita hoje. */
   currentInvoice: invoiceSummarySchema,
+  /** Fatura que importa agora: a fechada/vencida mais antiga com saldo a pagar, ou a aberta. */
+  invoiceToPay: invoiceSummarySchema,
+  /** Quantas faturas fechadas/vencidas têm saldo sem pagamento registrado. */
+  unpaidCount: z.int(),
 });
 export type Card = z.infer<typeof cardSchema>;
 

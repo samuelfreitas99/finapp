@@ -7,7 +7,9 @@ import {
   invoiceForPurchase,
   invoicePeriod,
   invoiceStatus,
+  invoiceToPay,
   nextBestPurchaseDate,
+  unpaidInvoices,
   type CardConfig,
   invoiceLedger,
 } from './index';
@@ -209,5 +211,43 @@ describe('invoiceLedger (RN 4)', () => {
       [20000, 20000, 'partial'],
       [15000, 13000, 'overdue'],
     ]);
+  });
+
+  it('picks the oldest unpaid closed invoice first, then the open one (invoiceToPay)', () => {
+    const rows = invoiceLedger(
+      [
+        inv('2026-10', '2026-10-03', '2026-10-10', 40000, 40000), // paga
+        inv('2026-11', '2026-11-03', '2026-11-10', 30000), // vencida
+        inv('2026-12', '2026-12-03', '2026-12-10', 25000), // fechada
+        inv('2027-01', '2027-01-03', '2027-01-10', 10000), // aberta
+      ],
+      '2026-12-05',
+    );
+    expect(unpaidInvoices(rows).map((r) => r.referenceMonth)).toEqual(['2026-11', '2026-12']);
+    expect(invoiceToPay(rows, '2026-12-05')?.referenceMonth).toBe('2026-11');
+
+    // Quando 11 e 12 estão pagas, volta para a aberta (2027-01).
+    const allPaid = invoiceLedger(
+      [
+        inv('2026-11', '2026-11-03', '2026-11-10', 30000, 30000),
+        inv('2026-12', '2026-12-03', '2026-12-10', 25000, 25000),
+        inv('2027-01', '2027-01-03', '2027-01-10', 10000),
+      ],
+      '2026-12-05',
+    );
+    expect(unpaidInvoices(allPaid)).toEqual([]);
+    expect(invoiceToPay(allPaid, '2026-12-05')?.referenceMonth).toBe('2027-01');
+
+    // Parcial vencida já carregada para a próxima tem remaining=0; foca a próxima.
+    const carried = invoiceLedger(
+      [
+        inv('2026-11', '2026-11-03', '2026-11-10', 30000, 10000),
+        inv('2026-12', '2026-12-03', '2026-12-10', 5000),
+        inv('2027-01', '2027-01-03', '2027-01-10', 1000),
+      ],
+      '2026-12-05',
+    );
+    expect(unpaidInvoices(carried).map((r) => r.referenceMonth)).toEqual(['2026-12']);
+    expect(invoiceToPay(carried, '2026-12-05')?.referenceMonth).toBe('2026-12');
   });
 });

@@ -279,4 +279,29 @@ describe.skipIf(!testDatabaseUrl)('cards and invoices API (integration)', () => 
     ).json();
     expect((await api('DELETE', `/cards/${empty.id}`)).statusCode).toBe(204);
   });
+
+  it('points invoiceToPay to the oldest unpaid invoice and tracks unpaidCount', async () => {
+    const { card } = await setup();
+    // TODAY = 2026-10-15, fecha dia 3, vence dia 10: set/2026 e out/2026 fechadas/vencidas, nov/2026 aberta.
+    await buy(card.id, { amount: 15000, date: '2026-08-25' }); // fatura 2026-09
+    await buy(card.id, { amount: 22000, date: '2026-09-25' }); // fatura 2026-10
+    await buy(card.id, { amount: 9000, date: '2026-10-10' }); // fatura 2026-11 (aberta)
+
+    const before = (await api('GET', `/cards/${card.id}`)).json();
+    expect(before.unpaidCount).toBe(2);
+    expect(before.invoiceToPay).toMatchObject({ referenceMonth: '2026-09', remaining: 15000 });
+    expect(before.currentInvoice.referenceMonth).toBe('2026-11');
+
+    // Paga setembro → agora a que importa é outubro.
+    await api('POST', `/cards/${card.id}/invoices/2026-09/payments`, { date: '2026-10-15' });
+    const mid = (await api('GET', `/cards/${card.id}`)).json();
+    expect(mid.unpaidCount).toBe(1);
+    expect(mid.invoiceToPay).toMatchObject({ referenceMonth: '2026-10', remaining: 22000 });
+
+    // Paga outubro → volta para a aberta (novembro).
+    await api('POST', `/cards/${card.id}/invoices/2026-10/payments`, { date: '2026-10-15' });
+    const clean = (await api('GET', `/cards/${card.id}`)).json();
+    expect(clean.unpaidCount).toBe(0);
+    expect(clean.invoiceToPay).toMatchObject({ referenceMonth: '2026-11', status: 'open' });
+  });
 });

@@ -1,4 +1,11 @@
-import { addYearMonths, bestPurchaseDay, compareDates, invoiceDates } from '@finapp/core';
+import {
+  addYearMonths,
+  bestPurchaseDay,
+  compareDates,
+  invoiceDates,
+  invoiceToPay,
+  unpaidInvoices,
+} from '@finapp/core';
 import {
   cardMonthParamsSchema,
   cardPaymentParamsSchema,
@@ -41,9 +48,12 @@ const monthName = (ym: string) => `${MONTHS[Number(ym.slice(5)) - 1]}/${ym.slice
  */
 export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
   const toCard = async (card: CardRow): Promise<Card> => {
-    const ledger = await cardLedger(db, card, today());
+    const t = today();
+    const ledger = await cardLedger(db, card, t);
     const current = ledger.rows.find((r) => r.referenceMonth === ledger.currentMonth);
     if (!current) throw new Error('fatura atual não calculada');
+    const unpaid = unpaidInvoices(ledger.rows);
+    const toPay = invoiceToPay(ledger.rows, t) ?? current;
     return {
       id: card.id,
       name: card.name,
@@ -58,6 +68,8 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
       availableLimit: ledger.availableLimit,
       bestPurchaseDay: bestPurchaseDay(cardConfig(card)),
       currentInvoice: toInvoiceSummary(current),
+      invoiceToPay: toInvoiceSummary(toPay),
+      unpaidCount: unpaid.length,
     };
   };
 
@@ -190,13 +202,16 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     return reply.code(204).send();
   });
 
-  /** Faturas do cartão mês a mês (padrão: dos últimos 6 meses até o mês seguinte ao atual). */
+  /** Faturas do cartão mês a mês (padrão: últimos 6 meses ou desde a não paga mais antiga, até +1). */
   app.get('/cards/:id/invoices', async (request) => {
     const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
     const query = listInvoicesQuerySchema.parse(request.query);
     const card = await findCard(db, spaceId, id);
     const ledger = await cardLedger(db, card, today(), { to: query.to });
-    const from = query.from ?? addYearMonths(ledger.currentMonth, -5);
+    const oldestUnpaid = unpaidInvoices(ledger.rows)[0]?.referenceMonth;
+    const defaultFrom = addYearMonths(ledger.currentMonth, -5);
+    const from =
+      query.from ?? (oldestUnpaid && oldestUnpaid < defaultFrom ? oldestUnpaid : defaultFrom);
     const to = query.to ?? addYearMonths(ledger.currentMonth, 1);
     return {
       currentMonth: ledger.currentMonth,

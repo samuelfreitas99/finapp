@@ -1,6 +1,14 @@
-import { addYearMonths, parseISODate } from '@finapp/core';
+import { addYearMonths, parseISODate, parseYearMonth } from '@finapp/core';
 import type { Card, InvoiceDetail } from '@finapp/shared';
-import { ChevronLeft, ChevronRight, CreditCard, Pencil, Plus, Undo2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  CreditCard,
+  Pencil,
+  Plus,
+  Undo2,
+} from 'lucide-react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
@@ -16,6 +24,7 @@ import {
   useCategories,
   useInstallmentPlans,
   useInvoice,
+  useInvoices,
   usePayInvoice,
   useUndoPayment,
 } from '../../lib/queries';
@@ -42,8 +51,9 @@ function CardTile({
   const { hidden } = useHiddenValues();
   const used = Math.max(0, card.limitAmount - card.availableLimit);
   const pct = card.limitAmount > 0 ? Math.min(100, (used / card.limitAmount) * 100) : 0;
-  const inv = card.currentInvoice;
+  const inv = card.invoiceToPay;
   const { month } = parseISODate(inv.dueDate);
+  const hasUnpaid = card.unpaidCount > 0;
   return (
     <button
       type="button"
@@ -53,8 +63,15 @@ function CardTile({
       style={{ background: card.color ?? 'var(--hero)' }}
     >
       <span className="card-tile__name">{card.name}</span>
-      <span className="card-tile__label">Fatura de {monthShort(month)}</span>
-      <strong className="card-tile__value num">{money(inv.total, hidden)}</strong>
+      <span className="card-tile__label">
+        Fatura de {monthShort(month)}
+        {hasUnpaid
+          ? ` · ${card.unpaidCount === 1 ? 'em aberto' : `${card.unpaidCount} em aberto`}`
+          : ''}
+      </span>
+      <strong className="card-tile__value num">
+        {money(hasUnpaid ? inv.remaining : inv.total, hidden)}
+      </strong>
       <span className="card-tile__bar" aria-hidden="true">
         <span style={{ width: `${pct}%` }} />
       </span>
@@ -66,19 +83,30 @@ function CardTile({
 function PayForm({
   card,
   invoice,
+  mode,
+  onSelectMonth,
   onDone,
 }: {
   card: Card;
   invoice: InvoiceDetail;
+  mode: 'pay' | 'already_paid';
+  onSelectMonth: (ym: string) => void;
   onDone: () => void;
 }) {
   const accounts = useAccounts();
   const pay = usePayInvoice(card.id, invoice.referenceMonth);
   const toast = useToast();
+  const refToday = today();
+  const defaultDate =
+    mode === 'already_paid' && invoice.dueDate <= refToday ? invoice.dueDate : refToday;
   const [amount, setAmount] = useState(invoice.remaining);
   const [accountId, setAccountId] = useState(card.paymentAccountId ?? accounts.data?.[0]?.id ?? '');
-  const [date, setDate] = useState(today());
+  const [date, setDate] = useState(defaultDate);
   const partial = amount > 0 && amount < invoice.remaining;
+  const olderUnpaid =
+    card.unpaidCount > 0 && card.invoiceToPay.referenceMonth < invoice.referenceMonth
+      ? card.invoiceToPay
+      : null;
   return (
     <form
       className="card card--pad form"
@@ -95,7 +123,37 @@ function PayForm({
         );
       }}
     >
-      <h3>Pagar fatura de {monthLabel(invoice.referenceMonth)}</h3>
+      <h3>
+        {mode === 'already_paid'
+          ? `Registrar pagamento já feito (${monthLabel(invoice.referenceMonth)})`
+          : `Pagar fatura de ${monthLabel(invoice.referenceMonth)}`}
+      </h3>
+      {olderUnpaid && (
+        <div className="alert stack" role="alert">
+          <p>
+            A fatura de <strong>{monthLabel(olderUnpaid.referenceMonth)}</strong> ainda está sem
+            pagamento registrado ({money(olderUnpaid.remaining)}).
+          </p>
+          <div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                onDone();
+                onSelectMonth(olderUnpaid.referenceMonth);
+              }}
+            >
+              Pagar a de {monthLabel(olderUnpaid.referenceMonth)} primeiro
+            </button>
+          </div>
+        </div>
+      )}
+      {mode === 'already_paid' && (
+        <p className="muted">
+          Informe a conta, o dia e o valor que você pagou no app do banco para dar baixa nesta
+          fatura.
+        </p>
+      )}
       {pay.isError && (
         <p className="alert alert--error" role="alert">
           {errorText(pay.error)}
@@ -153,14 +211,22 @@ function PayForm({
   );
 }
 
-function InvoiceView({ card, month }: { card: Card; month: string }) {
+function InvoiceView({
+  card,
+  month,
+  onSelectMonth,
+}: {
+  card: Card;
+  month: string;
+  onSelectMonth: (ym: string) => void;
+}) {
   const invoice = useInvoice(card.id, month);
   const categories = useCategories();
   const accounts = useAccounts({ includeArchived: true });
   const undo = useUndoPayment(card.id, month);
   const toast = useToast();
   const { hidden } = useHiddenValues();
-  const [paying, setPaying] = useState(false);
+  const [payMode, setPayMode] = useState<'pay' | 'already_paid' | null>(null);
 
   if (invoice.isPending) return <div className="skeleton" style={{ height: 300 }} />;
   if (invoice.isError) {
@@ -202,14 +268,29 @@ function InvoiceView({ card, month }: { card: Card; month: string }) {
             <dd className="num">{money(inv.remaining, hidden)}</dd>
           </div>
         </dl>
-        {inv.remaining > 0 && !paying && (
-          <button type="button" className="btn btn--primary" onClick={() => setPaying(true)}>
-            Pagar fatura
-          </button>
+        {inv.remaining > 0 && !payMode && (
+          <div className="form-actions">
+            {inv.status !== 'open' && (
+              <button type="button" className="btn" onClick={() => setPayMode('already_paid')}>
+                Já paguei pelo app do banco
+              </button>
+            )}
+            <button type="button" className="btn btn--primary" onClick={() => setPayMode('pay')}>
+              Pagar fatura
+            </button>
+          </div>
         )}
       </section>
 
-      {paying && <PayForm card={card} invoice={inv} onDone={() => setPaying(false)} />}
+      {payMode && (
+        <PayForm
+          card={card}
+          invoice={inv}
+          mode={payMode}
+          onSelectMonth={onSelectMonth}
+          onDone={() => setPayMode(null)}
+        />
+      )}
 
       {inv.payments.length > 0 && (
         <section className="stack" aria-labelledby="payments-title">
@@ -306,8 +387,10 @@ export function CardsPage() {
   const [tab, setTab] = useState<'invoice' | 'plans'>('invoice');
   const items = cards.data ?? [];
   const selected = items.find((c) => c.id === params.get('cartao')) ?? items[0];
-  const month = params.get('mes') ?? selected?.currentInvoice.referenceMonth ?? '';
+  const month = params.get('mes') ?? selected?.invoiceToPay.referenceMonth ?? '';
   const plans = useInstallmentPlans({ status: 'active', cardId: selected?.id });
+  const invoicesList = useInvoices(selected?.id);
+  const timeline = [...(invoicesList.data?.items ?? [])].reverse();
 
   const select = (next: Record<string, string>) =>
     setParams(
@@ -361,7 +444,7 @@ export function CardsPage() {
                 key={c.id}
                 card={c}
                 selected={c.id === selected.id}
-                onSelect={() => select({ cartao: c.id, mes: c.currentInvoice.referenceMonth })}
+                onSelect={() => select({ cartao: c.id, mes: c.invoiceToPay.referenceMonth })}
               />
             ))}
           </div>
@@ -376,6 +459,52 @@ export function CardsPage() {
               Editar
             </Link>
           </div>
+
+          {!selected.paymentAccountId && (
+            <Link to={`/cartoes/${selected.id}/editar`} className="alert alert--link">
+              <AlertTriangle size={18} aria-hidden="true" />
+              Este cartão está sem conta de pagamento padrão. Escolher conta →
+            </Link>
+          )}
+
+          {selected.unpaidCount > 1 && (
+            <div className="alert alert--icon" role="status">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <span>
+                Você tem <strong>{selected.unpaidCount} faturas</strong> sem pagamento registrado.
+                {month !== selected.invoiceToPay.referenceMonth ? (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => select({ mes: selected.invoiceToPay.referenceMonth })}
+                    >
+                      Abrir a mais antiga ({monthLabel(selected.invoiceToPay.referenceMonth)})
+                    </button>
+                  </>
+                ) : (
+                  ' Mostrando a mais antiga primeiro.'
+                )}
+              </span>
+            </div>
+          )}
+
+          {selected.unpaidCount === 1 && month !== selected.invoiceToPay.referenceMonth && (
+            <div className="alert alert--icon" role="status">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <span>
+                A fatura de {monthLabel(selected.invoiceToPay.referenceMonth)} ainda está em aberto.{' '}
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => select({ mes: selected.invoiceToPay.referenceMonth })}
+                >
+                  Ir para ela
+                </button>
+              </span>
+            </div>
+          )}
 
           <div className="segmented" role="group" aria-label="Ver">
             <button
@@ -392,6 +521,25 @@ export function CardsPage() {
 
           {tab === 'invoice' ? (
             <>
+              {timeline.length > 0 && (
+                <div className="chips" role="group" aria-label="Linha do tempo das faturas">
+                  {timeline.map((item) => {
+                    const { month: m, year } = parseYearMonth(item.referenceMonth);
+                    return (
+                      <button
+                        key={item.referenceMonth}
+                        type="button"
+                        className={`chip chip--invoice-${item.status}`}
+                        aria-pressed={item.referenceMonth === month}
+                        onClick={() => select({ mes: item.referenceMonth })}
+                      >
+                        {monthShort(m)}/{String(year).slice(2)} ·{' '}
+                        {INVOICE_STATUS_LABEL[item.status]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className="month-nav" role="group" aria-label="Fatura do mês">
                 <button
                   type="button"
@@ -413,7 +561,12 @@ export function CardsPage() {
                   <ChevronRight size={20} aria-hidden="true" />
                 </button>
               </div>
-              <InvoiceView key={`${selected.id}-${month}`} card={selected} month={month} />
+              <InvoiceView
+                key={`${selected.id}-${month}`}
+                card={selected}
+                month={month}
+                onSelectMonth={(ym) => select({ mes: ym })}
+              />
             </>
           ) : (
             <PlanList plans={plans.data} pending={plans.isPending} />
