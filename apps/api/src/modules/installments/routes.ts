@@ -1,13 +1,16 @@
 import {
   accountInstallments,
+  addYearMonths,
   anticipateInstallments,
   cancelPlan,
   cardInstallments,
   compareDates,
   diffYearMonths,
+  invoicePeriod,
   nationalHolidayDates,
   parseISODate,
   planSummary,
+  replanCardInstallments,
   type Installment,
   type InstallmentInvoiceStatus,
   type ISODate,
@@ -18,9 +21,12 @@ import {
   installmentPlanBodySchema,
   listInstallmentPlansQuerySchema,
   spaceItemParamsSchema,
+  updateInstallmentPlanBodySchema,
+  updateInstallmentPlanQuerySchema,
   type InstallmentPlan,
   type InstallmentPlanDetail,
   type InstallmentPreview,
+  type UpdateInstallmentPlanPreview,
 } from '@finapp/shared';
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -30,7 +36,14 @@ import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry } from '../accounts/service';
-import { cardForEntry, cardLedger, ensureInvoice, findCard, type CardRow } from '../cards/service';
+import {
+  cardConfig,
+  cardForEntry,
+  cardLedger,
+  ensureInvoice,
+  findCard,
+  type CardRow,
+} from '../cards/service';
 import { categoryForEntry } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { enrichTransactions, type TransactionRow } from '../transactions/service';
@@ -51,7 +64,7 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
     tx: DbExecutor,
     spaceId: string,
     body: PlanBody,
-  ): Promise<{ card: CardRow | null; items: Installment[]; total: number }> => {
+  ): Promise<{ card: CardRow | null; items: Installment[]; total: number; firstDate: ISODate }> => {
     const amounts = {
       ...(body.totalAmount !== undefined ? { totalAmount: body.totalAmount } : {}),
       ...(body.installmentAmount !== undefined
@@ -68,21 +81,26 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
         .from(invoices)
         .where(and(eq(invoices.cardId, card.id), isNull(invoices.deletedAt)));
       const byMonth = new Map(rows.map((r) => [r.referenceMonth, r]));
+      const overrides = (ym: string) => {
+        const r = byMonth.get(ym);
+        return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
+      };
       const items = cardInstallments({
         ...amounts,
-        card: {
-          closingDay: card.closingDay,
-          dueDay: card.dueDay,
-          closingDayGoesToNext: card.closingDayGoesToNext,
-        },
-        firstDate: body.firstDate,
+        card: cardConfig(card),
+        ...(body.firstDate ? { firstDate: body.firstDate } : {}),
+        ...(body.anchorInvoiceMonth ? { anchorInvoiceMonth: body.anchorInvoiceMonth } : {}),
         currentDate: today(),
-        overrides: (ym) => {
-          const r = byMonth.get(ym);
-          return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
-        },
+        overrides,
       });
-      return { card, items, total };
+      const firstDate: ISODate =
+        body.firstDate ??
+        invoicePeriod(
+          cardConfig(card),
+          addYearMonths(body.anchorInvoiceMonth as string, -(body.startInstallment - 1)),
+          overrides,
+        ).end;
+      return { card, items, total, firstDate };
     }
     const firstDue = body.firstDueDate as ISODate;
     const year = parseISODate(firstDue).year;
@@ -92,7 +110,7 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
       adjust: body.adjust,
       holidays: nationalHolidayDates(year, year + Math.ceil(body.installments / 12) + 1),
     });
-    return { card: null, items, total };
+    return { card: null, items, total, firstDate: body.firstDate ?? firstDue };
   };
 
   app.post('/installment-plans/preview', async (request): Promise<InstallmentPreview> => {
@@ -117,7 +135,7 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
     const userId = currentUser(request).id;
     const t = today();
     const planId = await db.transaction(async (tx) => {
-      const { card, items, total } = await generate(tx, spaceId, body);
+      const { card, items, total, firstDate } = await generate(tx, spaceId, body);
       if (body.accountId) await accountForEntry(tx, spaceId, body.accountId, items[0]?.date ?? t);
       if (body.categoryId) await categoryForEntry(tx, spaceId, body.categoryId, 'expense');
       const [plan] = await tx
@@ -128,7 +146,7 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
           description: body.description,
           totalAmount: total,
           installments: body.installments,
-          firstDate: body.firstDate,
+          firstDate,
           firstDueDate: body.firstDueDate ?? null,
           cardId: body.cardId ?? null,
           accountId: body.accountId ?? null,
@@ -424,6 +442,160 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
         .set({ status: 'cancelled' })
         .where(eq(installmentPlans.id, plan.id));
     });
+    return detail(spaceId, id);
+  });
+
+  /**
+   * Edita um parcelamento (descrição, categoria, valor das parcelas futuras e âncora de
+   * fatura no cartão, ADR-022). Com `?preview=1`, só calcula o impacto em cada fatura e
+   * avisa se alguma fatura já paga muda de total.
+   */
+  app.patch('/installment-plans/:id', async (request) => {
+    const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
+    const query = updateInstallmentPlanQuerySchema.parse(request.query);
+    const body = updateInstallmentPlanBodySchema.parse(request.body ?? {});
+    const plan = await findPlan(spaceId, id);
+    if (plan.status === 'cancelled') throw badRequest('plan_cancelled', 'Parcelamento cancelado.');
+    if (body.categoryId) await categoryForEntry(db, spaceId, body.categoryId, 'expense');
+    if (body.anchor) {
+      if (!plan.cardId) {
+        throw badRequest(
+          'not_a_card_plan',
+          'Âncora de fatura só existe em parcelamento no cartão.',
+        );
+      }
+      if (body.anchor.number > plan.installments) {
+        throw badRequest('invalid_anchor', 'A parcela âncora passa do total de parcelas.');
+      }
+    }
+
+    const t = today();
+    const userId = currentUser(request).id;
+    const { entries, statusOf, monthOf, openMonth } = await planState(plan);
+
+    const newAmountOf = (e: TransactionRow): number => {
+      if (body.futureAmount === undefined) return e.amount;
+      if (plan.cardId) {
+        const st = statusOf.get(e.id);
+        return st === 'open' || st === 'future' ? body.futureAmount : e.amount;
+      }
+      return e.status === 'planned' ? body.futureAmount : e.amount;
+    };
+
+    let card: CardRow | null = null;
+    const replanByEntry = new Map<string, { toInvoiceMonth: string; date: ISODate }>();
+    const impacts: UpdateInstallmentPlanPreview['impacts'] = [];
+    let maxMonth: string | undefined;
+
+    if (plan.cardId) {
+      card = await findCard(db, spaceId, plan.cardId);
+      const invRows = await db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.cardId, card.id), isNull(invoices.deletedAt)));
+      const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
+      const overrides = (ym: string) => {
+        const r = byMonth.get(ym);
+        return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
+      };
+
+      if (body.anchor) {
+        const replanned = replanCardInstallments(
+          entries.map((e) => ({
+            number: e.installmentNumber ?? 1,
+            amount: newAmountOf(e),
+            invoiceMonth: monthOf.get(e.id) ?? openMonth ?? '',
+            anticipated: e.anticipated,
+          })),
+          body.anchor,
+          cardConfig(card),
+          overrides,
+        );
+        entries.forEach((e, idx) => {
+          const r = replanned[idx];
+          if (r) replanByEntry.set(e.id, { toInvoiceMonth: r.toInvoiceMonth, date: r.date });
+        });
+      }
+
+      const deltaByMonth = new Map<string, number>();
+      for (const e of entries) {
+        const oldMonth = monthOf.get(e.id);
+        if (!oldMonth) continue;
+        const newMonth = replanByEntry.get(e.id)?.toInvoiceMonth ?? oldMonth;
+        const nextAmt = newAmountOf(e);
+        if (oldMonth !== newMonth || nextAmt !== e.amount) {
+          deltaByMonth.set(oldMonth, (deltaByMonth.get(oldMonth) ?? 0) - e.amount);
+          deltaByMonth.set(newMonth, (deltaByMonth.get(newMonth) ?? 0) + nextAmt);
+        }
+      }
+      const affectedMonths = [...deltaByMonth.entries()]
+        .filter(([, delta]) => delta !== 0)
+        .map(([m]) => m)
+        .sort();
+      maxMonth = affectedMonths.at(-1);
+      if (affectedMonths.length) {
+        const ledger = await cardLedger(db, card, t, { to: maxMonth });
+        const rowByMonth = new Map(ledger.rows.map((r) => [r.referenceMonth, r]));
+        for (const m of affectedMonths) {
+          const delta = deltaByMonth.get(m) ?? 0;
+          const row = rowByMonth.get(m);
+          const beforeTotal = row?.total ?? 0;
+          const status = row?.status ?? 'future';
+          impacts.push({
+            referenceMonth: m,
+            status,
+            beforeTotal,
+            afterTotal: beforeTotal + delta,
+            paidWarning: status === 'paid' && delta !== 0,
+          });
+        }
+      }
+    }
+
+    if (query.preview) {
+      const result: UpdateInstallmentPlanPreview = {
+        impacts,
+        paidWarning: impacts.some((i) => i.paidWarning),
+      };
+      return result;
+    }
+
+    await db.transaction(async (tx) => {
+      const nextDescription = body.description ?? plan.description;
+      const totalDelta = entries.reduce((sum, e) => sum + (newAmountOf(e) - e.amount), 0);
+      await tx
+        .update(installmentPlans)
+        .set({
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.categoryId !== undefined ? { categoryId: body.categoryId } : {}),
+          ...(totalDelta !== 0 ? { totalAmount: plan.totalAmount + totalDelta } : {}),
+        })
+        .where(eq(installmentPlans.id, plan.id));
+
+      for (const e of entries) {
+        const patch: Partial<typeof transactions.$inferInsert> = {};
+        if (body.description !== undefined && e.installmentNumber) {
+          patch.description = label(nextDescription, e.installmentNumber, plan.installments);
+        }
+        if (body.categoryId !== undefined) patch.categoryId = body.categoryId;
+        const nextAmt = newAmountOf(e);
+        if (nextAmt !== e.amount) patch.amount = nextAmt;
+        const moved = replanByEntry.get(e.id);
+        if (card && moved && moved.toInvoiceMonth !== monthOf.get(e.id)) {
+          const inv = await ensureInvoice(tx, card, moved.toInvoiceMonth, userId);
+          const settled = compareDates(moved.date, t) <= 0;
+          patch.invoiceId = inv.id;
+          patch.date = moved.date;
+          patch.status = settled ? 'settled' : 'planned';
+          patch.settledAt = settled ? (e.settledAt ?? new Date()) : null;
+        }
+        if (Object.keys(patch).length > 0) {
+          await tx.update(transactions).set(patch).where(eq(transactions.id, e.id));
+        }
+      }
+      if (card) await cardLedger(tx, card, t, { to: maxMonth });
+    });
+
     return detail(spaceId, id);
   });
 }

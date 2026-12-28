@@ -8,12 +8,12 @@ import { PlanList } from './PlanList';
 const TABS = [
   { value: 'active', label: 'Ativos' },
   { value: 'finished', label: 'Quitados' },
-  { value: 'cancelled', label: 'Cancelados' },
 ] as const;
 
 /** Todos os parcelamentos: no cartão e carnês/boletos nas contas (RN 5.6). */
 export function PlansPage() {
-  const [status, setStatus] = useState<(typeof TABS)[number]['value']>('active');
+  const [status, setStatus] = useState<'active' | 'finished' | 'cancelled'>('active');
+  const [showCancelled, setShowCancelled] = useState(false);
   const plans = useInstallmentPlans({ status });
   return (
     <>
@@ -29,7 +29,7 @@ export function PlansPage() {
       />
       <p className="muted">
         Compra nova parcelada: use o + e toque em &quot;Parcelar&quot;. Compra antiga que você ainda
-        está pagando: toque em &quot;Já estou pagando&quot; e informe em qual parcela está.
+        está pagando: toque em &quot;Já estou pagando&quot; e escolha em qual fatura está a parcela.
       </p>
       <div className="segmented" role="group" aria-label="Situação">
         {TABS.map((t) => (
@@ -42,8 +42,31 @@ export function PlansPage() {
             {t.label}
           </button>
         ))}
+        {showCancelled && (
+          <button
+            type="button"
+            aria-pressed={status === 'cancelled'}
+            onClick={() => setStatus('cancelled')}
+          >
+            Cancelados
+          </button>
+        )}
       </div>
       <PlanList plans={plans.data} pending={plans.isPending} />
+      {!showCancelled && (
+        <div>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => {
+              setShowCancelled(true);
+              setStatus('cancelled');
+            }}
+          >
+            Mostrar cancelados
+          </button>
+        </div>
+      )}
     </>
   );
 }

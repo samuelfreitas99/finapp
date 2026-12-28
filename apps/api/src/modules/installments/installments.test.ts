@@ -278,4 +278,78 @@ describe.skipIf(!testDatabaseUrl)('installment plans API (integration)', () => {
     expect((await bad({ accountId, totalAmount: 1 })).statusCode).toBe(400); // sem vencimento
     expect((await bad({ cardId, totalAmount: 100, startInstallment: 3 })).statusCode).toBe(400);
   });
+
+  it('anchors ongoing card plans to an explicit invoice and edits/replans with preview (ADR-022)', async () => {
+    // Reproduz o caso Mercado Pago: fecha dia 5, vence dia 13; TODAY = 2026-10-15.
+    const mp = (
+      await api('POST', '/cards', {
+        name: 'Mercado Pago',
+        limitAmount: 300000,
+        closingDay: 5,
+        dueDay: 13,
+        paymentAccountId: accountId,
+      })
+    ).json();
+
+    // Cadastra em andamento ancorando explicitamente a parcela 2 na fatura de outubro (já fechada).
+    const created = await api('POST', '/installment-plans', {
+      description: 'Parafusadeira',
+      cardId: mp.id,
+      installmentAmount: 1349,
+      installments: 4,
+      startInstallment: 2,
+      anchorInvoiceMonth: '2026-10',
+    });
+    expect(created.statusCode).toBe(201);
+    const plan = created.json();
+    expect(
+      plan.entries.map((e: { installmentNumber: number; invoiceMonth: string }) => [
+        e.installmentNumber,
+        e.invoiceMonth,
+      ]),
+    ).toEqual([
+      [2, '2026-10'],
+      [3, '2026-11'],
+      [4, '2026-12'],
+    ]);
+
+    // Paga a fatura de outubro para testar o aviso de fatura já paga na prévia.
+    await api('POST', `/cards/${mp.id}/invoices/2026-10/payments`, { date: '2026-10-13' });
+
+    // Prévia movendo a parcela 2 para novembro + mudando valor futuro: avisa que outubro (paga) muda.
+    const preview = (
+      await api('PATCH', `/installment-plans/${plan.id}?preview=1`, {
+        anchor: { number: 2, invoiceMonth: '2026-11' },
+        futureAmount: 1500,
+      })
+    ).json();
+    expect(preview.paidWarning).toBe(true);
+    expect(
+      preview.impacts.find((i: { referenceMonth: string }) => i.referenceMonth === '2026-10'),
+    ).toMatchObject({ beforeTotal: 1349, afterTotal: 0, paidWarning: true });
+
+    // Aplica descrição + reposicionamento para 2 em novembro + valor futuro 1500.
+    const edited = (
+      await api('PATCH', `/installment-plans/${plan.id}`, {
+        description: 'Parafusadeira Bosch',
+        anchor: { number: 2, invoiceMonth: '2026-11' },
+        futureAmount: 1500,
+      })
+    ).json();
+    expect(edited.description).toBe('Parafusadeira Bosch');
+    expect(
+      edited.entries.map(
+        (e: {
+          installmentNumber: number;
+          invoiceMonth: string;
+          amount: number;
+          description: string;
+        }) => [e.installmentNumber, e.invoiceMonth, e.amount, e.description],
+      ),
+    ).toEqual([
+      [2, '2026-11', 1349, 'Parafusadeira Bosch (2/4)'], // estava em fatura paga (out), mantém valor
+      [3, '2026-12', 1500, 'Parafusadeira Bosch (3/4)'], // estava aberta (nov), atualiza valor
+      [4, '2027-01', 1500, 'Parafusadeira Bosch (4/4)'], // estava futura (dez), atualiza valor
+    ]);
+  });
 });

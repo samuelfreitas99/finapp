@@ -12,6 +12,7 @@ import {
 } from '../dates';
 import {
   invoiceForPurchase,
+  invoicePeriod,
   type CardConfig,
   type InvoiceOverrides,
   type InvoiceStatus,
@@ -44,11 +45,16 @@ interface BasePlanInput {
 
 export interface CardPlanInput extends BasePlanInput {
   card: CardConfig;
-  /** Data da compra. */
-  firstDate: ISODate;
+  /** Data da compra (opcional quando `anchorInvoiceMonth` é informado). */
+  firstDate?: ISODate;
   /**
-   * Para plano em andamento (`startInstallment > 1`): a data de hoje. A parcela
-   * `startInstallment` vai na fatura em que cai essa data.
+   * Mês da fatura (`YYYY-MM`) onde cai a parcela `startInstallment` (ADR-022).
+   * Alternativa explícita a inferir a fatura pela data de compra/hoje.
+   */
+  anchorInvoiceMonth?: YearMonth;
+  /**
+   * Para plano em andamento (`startInstallment > 1`) sem `anchorInvoiceMonth`: a data de
+   * hoje. A parcela `startInstallment` vai na fatura em que cai essa data.
    */
   currentDate?: ISODate;
   overrides?: InvoiceOverrides;
@@ -88,31 +94,91 @@ function resolveStart(input: BasePlanInput): number {
 /**
  * Parcelas de uma compra no cartão. A parcela 1 cai na fatura da data da compra e a
  * parcela k, k−1 meses depois. Valores pela RN 5.1 (resto na 1ª).
- * Plano em andamento: a parcela `startInstallment` cai na fatura atual (`currentDate`).
- * @see RN 5.1, 5.2, 5.3
+ * Plano ancorado (`anchorInvoiceMonth`, ADR-022): a parcela `startInstallment` cai nessa
+ * fatura exata e cada parcela ganha data coerente dentro do período da sua fatura.
+ * @see RN 5.1, 5.2, 5.3, ADR-022
  */
 export function cardInstallments(input: CardPlanInput): Installment[] {
   const total = resolveTotal(input);
   const start = resolveStart(input);
   const amounts = splitCents(total, input.installments);
-  const anchor = parseISODate(input.firstDate).day;
   let baseMonth: YearMonth;
-  if (start === 1) {
+  if (input.anchorInvoiceMonth) {
+    baseMonth = input.anchorInvoiceMonth;
+  } else if (start === 1) {
+    if (!input.firstDate) throw new RangeError('informe firstDate ou anchorInvoiceMonth');
     baseMonth = invoiceForPurchase(input.card, input.firstDate, input.overrides);
   } else {
-    if (!input.currentDate) throw new RangeError('plano em andamento exige currentDate');
+    if (!input.currentDate)
+      throw new RangeError('plano em andamento exige currentDate ou anchorInvoiceMonth');
     baseMonth = invoiceForPurchase(input.card, input.currentDate, input.overrides);
   }
+  const anchorDay = input.firstDate ? parseISODate(input.firstDate).day : null;
   const result: Installment[] = [];
   for (let k = start; k <= input.installments; k++) {
+    const invoiceMonth = addYearMonths(baseMonth, k - start);
+    const date =
+      input.anchorInvoiceMonth || !input.firstDate
+        ? invoicePeriod(input.card, invoiceMonth, input.overrides).end
+        : addMonths(input.firstDate, k - 1, anchorDay as number);
     result.push({
       number: k,
       amount: amounts[k - 1] as Cents,
-      date: addMonths(input.firstDate, k - 1, anchor),
-      invoiceMonth: addYearMonths(baseMonth, k - start),
+      date,
+      invoiceMonth,
     });
   }
   return result;
+}
+
+export interface ReplanEntryInput {
+  number: number;
+  amount: Cents;
+  invoiceMonth: YearMonth;
+  anticipated?: boolean;
+}
+
+export interface ReplanAnchor {
+  /** Parcela usada como referência ("a parcela N está na fatura de MÊS"). */
+  number: number;
+  invoiceMonth: YearMonth;
+}
+
+export interface ReplannedInstallment {
+  number: number;
+  fromInvoiceMonth: YearMonth;
+  toInvoiceMonth: YearMonth;
+  /** Data coerente dentro do período da nova fatura (para ordenação e efetivação). */
+  date: ISODate;
+  amount: Cents;
+}
+
+/**
+ * Reposiciona as parcelas de um plano no cartão a partir de uma âncora explícita
+ * ("parcela N está na fatura de MÊS"). Parcelas já antecipadas permanecem na fatura atual.
+ * @see RN 5.3, ADR-022
+ */
+export function replanCardInstallments(
+  entries: readonly ReplanEntryInput[],
+  anchor: ReplanAnchor,
+  card: CardConfig,
+  overrides?: InvoiceOverrides,
+): ReplannedInstallment[] {
+  if (!Number.isInteger(anchor.number) || anchor.number < 1) {
+    throw new RangeError(`número da parcela âncora inválido: ${anchor.number}`);
+  }
+  return entries.map((e) => {
+    const toInvoiceMonth = e.anticipated
+      ? e.invoiceMonth
+      : addYearMonths(anchor.invoiceMonth, e.number - anchor.number);
+    return {
+      number: e.number,
+      fromInvoiceMonth: e.invoiceMonth,
+      toInvoiceMonth,
+      date: invoicePeriod(card, toInvoiceMonth, overrides).end,
+      amount: e.amount,
+    };
+  });
 }
 
 /**

@@ -126,9 +126,12 @@ Parcela 1 vai na fatura de `invoiceForPurchase(first_date)`; parcela k vai na fa
 
 Parcelamento fora do cartão: parcela k vence em `first_due_date + (k-1) meses` (com clamp e ajuste de dia útil opcional), como lançamento `planned` na conta.
 
-### 5.3 Plano já em andamento
-"Estou na parcela 4 de 10": gera só as parcelas 4..10, a 4 na fatura atual. Parcelas 1..3 não são criadas (opção de criar como históricas já pagas).
-Na tela (+ › Parcelar › "Já estou pagando", ou o botão "Já estou pagando" em Parcelamentos): a pessoa diz o total de parcelas, qual vem na fatura aberta (cartão) ou qual é a próxima a pagar (carnê, com o vencimento dela), e se o valor digitado é **de cada parcela** (padrão, é o que a fatura mostra) ou o total. A data da compra é calculada para trás (`data − (k−1)` meses) e, no carnê, o vencimento da 1ª também (`planBody` em `EntryForm.tsx`). O resumo do plano mostra "Já pago" incluindo as parcelas anteriores ao cadastro.
+### 5.3 Plano já em andamento e edição (ADR-022)
+"Estou na parcela 4 de 10": gera só as parcelas 4..10; parcelas 1..3 não são criadas.
+- **No cartão**: a pessoa escolhe explicitamente **qual parcela cai em qual fatura** (`anchorInvoiceMonth`, exibindo mês, vencimento e estado), em vez de inferir pela data de hoje (que falhava perto do fechamento). Cada parcela recebe data coerente dentro do período da sua fatura (`invoicePeriod().end`).
+- **No carnê**: informa o vencimento da próxima parcela a pagar; o vencimento da 1ª é calculado para trás (`data − (k−1)` meses).
+- O resumo do plano mostra "Já pago" incluindo as parcelas anteriores ao cadastro.
+- **Edição (`PATCH /installment-plans/:id`)**: permite alterar descrição, categoria (propaga a todas as parcelas), valor das parcelas em faturas abertas/futuras (ou previstas no carnê) e reposicionar as parcelas no cartão a partir de uma âncora (`replanCardInstallments` no core; parcelas já antecipadas não se movem). A prévia (`?preview=1`) mostra o total antes/depois de cada fatura afetada e avisa quando uma fatura já paga muda de total.
 
 ### 5.4 Cancelar / devolver
 Cancela as parcelas ainda não faturadas (faturas `open` e futuras) com `deleted_at`, e cria estorno na fatura aberta para parcelas já em faturas fechadas, se o banco devolver.

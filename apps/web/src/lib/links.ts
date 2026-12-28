@@ -70,3 +70,4 @@ export function categoryReportHref(
   }
   return `/lancamentos?${params.toString()}`;
 }
+

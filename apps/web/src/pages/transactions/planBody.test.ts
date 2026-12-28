@@ -29,11 +29,15 @@ describe('planBody (RN 5.3)', () => {
     });
   });
 
-  it('ongoing on a card: installment value and the purchase date moved back', () => {
-    const body = planBody({ ...base, ongoing: true, currentInstallment: 4 }, 'card-1');
+  it('ongoing on a card: installment value, explicit anchor invoice and purchase date', () => {
+    const body = planBody(
+      { ...base, ongoing: true, currentInstallment: 4, anchorInvoiceMonth: '2026-10' },
+      'card-1',
+    );
     expect(body).toMatchObject({
       installmentAmount: 15000,
       startInstallment: 4,
+      anchorInvoiceMonth: '2026-10',
       firstDate: '2026-07-03',
     });
     expect(body).not.toHaveProperty('totalAmount');
