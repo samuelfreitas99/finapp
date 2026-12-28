@@ -9,7 +9,7 @@ import { createDb } from './db/client';
 import { runMigrations } from './db/migrate';
 import { runSeed } from './db/seed';
 import { startJobs } from './jobs';
-import { settleDueCardInstallments } from './jobs/debts';
+import { settleDueCardItems } from './jobs/card-items';
 import { generateAllRecurrences } from './jobs/recurrences';
 import { todayIn } from '@finapp/core';
 
@@ -73,8 +73,8 @@ async function main() {
     generateAllRecurrences(db, todayIn()).catch((err: unknown) =>
       app.log.error({ err }, 'falha ao gerar recorrências'),
     );
-    settleDueCardInstallments(db, todayIn()).catch((err: unknown) =>
-      app.log.error({ err }, 'falha ao efetivar parcelas de dívida no cartão'),
+    settleDueCardItems(db, todayIn()).catch((err: unknown) =>
+      app.log.error({ err }, 'falha ao efetivar itens de cartão'),
     );
   }
 

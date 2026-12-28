@@ -87,3 +87,7 @@ Decisão: não empacotar agora. O Chrome instala o PWA em tela cheia e entrega a
 Gatilhos para rever: precisar de algo que PWA não faz (ler SMS/notificações de banco, widgets, biometria nativa fora do WebAuthn), entrega por loja para quem não sabe instalar o PWA, ou o Chrome deixar de oferecer a instalação. O caminho (Bubblewrap/TWA) está em `docs/instalar-no-celular.md`.
 Consequências: nada a manter além do PWA; o guia de instalação para Android e iPhone fica em `docs/instalar-no-celular.md`.
 
+## ADR-020 Item de cartão é efetivado na data (28/12/2026)
+Contexto: parcelas e assinaturas no cartão nasciam `planned` quando a data era futura e nada as efetivava (só parcelas de dívida). Resultado: apareciam como "vencidas" no Início antes da fatura vencer e não entravam em relatórios e orçamentos.
+Decisão: job `settleDueCardItems` (02:00 e subida) efetiva todo item com `invoice_id` e `date <= hoje`; consultas de vencidos ignoram itens de fatura.
+Consequências: o atraso de cartão fica só na fatura. Itens com data passada já gravados são corrigidos na primeira execução (idempotente).

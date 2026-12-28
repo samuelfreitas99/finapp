@@ -104,7 +104,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
   - [ ] Cadastro aberto com Cloudflare Turnstile (só quando sair do convite)
 
 ## Fase 11: Confiabilidade dos números (ver `plano-fase-11.md`)
-- [ ] 11.1 Itens de cartão efetivados na data (job) e fora dos "vencidos" (ADR-020)
+- [x] 11.1 Itens de cartão efetivados na data (job) e fora dos "vencidos" (ADR-020)
 - [ ] 11.10 Teste de consistência Início x Planejamento x Relatórios x Orçamentos
 - [ ] 11.2 Previsto e "a pagar no mês" do Início com a mesma fonte do Planejamento (ADR-021)
 - [ ] 11.3 Vencidos explícitos na projeção
@@ -257,3 +257,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 03/10/2026: conciliação mais tolerante (previsto até 10 dias; parcela de dívida/carnê aceita até 30% de diferença: correção, juros de atraso, desconto); Lançamentos filtra por conta **ou cartão** e por categoria (com subcategorias); passo "Importe os extratos e as faturas" nos primeiros passos (`dashboard.hasImports`); dica "cadastre cada compromisso uma vez só" na importação (Claude).
 - 03/10/2026: importação traz também itens de antes do começo da conta ("Trazer também", `extendStart`: recua `initial_date` e recalcula o saldo inicial sem mudar o saldo de hoje); rodapé da importação com plural e botão em linha própria (Claude).
 - 28/12/2026: diagnóstico pós-pausa (código + dados de produção, só leitura) e plano das Fases 11–16 em `docs/plano-fase-11.md` (bugs de parcelas de cartão sempre previstas, previsto do Início sem faturas, parcelamento deslocado no Mercado Pago, importação de transferências/pagamento de fatura, "Colocar em dia", caixinhas, IA local) (Claude Opus via Antigravity).
+- 28/12/2026: 11.1: job `settleDueCardItems` (`jobs/card-items.ts`, substitui `settleDueCardInstallments`) efetiva itens de fatura na data; Início ignora itens de fatura em vencidos e próximos vencimentos; RN 4 e ADR-020 (Claude Sonnet via Antigravity).

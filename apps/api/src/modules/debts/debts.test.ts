@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../app';
 import { createAuth } from '../../auth/auth';
 import { createAdminInvite } from '../../cli/create-invite';
-import { settleDueCardInstallments } from '../../jobs/debts';
+import { settleDueCardItems } from '../../jobs/card-items';
 import { createTempDb, testDatabaseUrl } from '../../test/temp-db';
 
 const appUrl = 'http://localhost:5174';
@@ -281,7 +281,7 @@ describe.skipIf(!testDatabaseUrl)('debts API (integration)', () => {
     expect(after).toHaveLength(5); // 2 pagas + parcial da 3ª + resto da 3ª + 4ª
 
     // Quando a 4ª vence (05/01/2027), o job do dia efetiva e marca como paga.
-    expect(await settleDueCardInstallments(db, '2027-01-05')).toBeGreaterThanOrEqual(2);
+    expect(await settleDueCardItems(db, '2027-01-05')).toBeGreaterThanOrEqual(2);
     const done = (await api('GET', `/debts/${debt.id}`)).json();
     expect(done.status).toBe('paid_off');
   });

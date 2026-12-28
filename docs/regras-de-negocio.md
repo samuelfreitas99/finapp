@@ -103,6 +103,9 @@ Exemplo com vencimento antes do fechamento no mês: fechamento 25, vencimento 5.
 ### Limite disponível
 `limite - Σ itens ainda não pagos de todas as faturas (abertas, fechadas e futuras, incluindo parcelas futuras) + Σ pagamentos já feitos`. Estornos liberam limite.
 
+### Item de cartão é efetivado na data (ADR-020)
+Compra, parcela e assinatura numa fatura viram `settled` quando `date <= hoje` (job diário às 02:00 e na subida; parcela de dívida no cartão também fica paga na dívida). O atraso de cartão é **só da fatura** (`overdue`): item de fatura nunca aparece como "vencido" no Início nem nos avisos. Relatórios e orçamentos (só efetivados) passam a contar parcelas e assinaturas do cartão.
+
 ### Estorno
 Item negativo na fatura em que cai a data do estorno. Estorno de compra parcelada: ver 5.4.
 

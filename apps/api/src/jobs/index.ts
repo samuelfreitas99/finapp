@@ -6,7 +6,7 @@ import { notifyDueReminders } from '../modules/notifications/reminders';
 import { generateAlerts, sendPending } from './alerts';
 import { generateSummaries } from './summaries';
 import { syncIndexValues } from './indexes';
-import { settleDueCardInstallments } from './debts';
+import { settleDueCardItems } from './card-items';
 import { generateAllRecurrences } from './recurrences';
 
 export const RECURRENCES_JOB = 'recurrences-generate';
@@ -59,8 +59,8 @@ export async function startJobs({
   });
   await boss.work(RECURRENCES_JOB, async () => {
     const created = await generateAllRecurrences(db, todayIn());
-    const cardInstallments = await settleDueCardInstallments(db, todayIn());
-    if (cardInstallments) log.info({ cardInstallments }, 'parcelas de dívida no cartão efetivadas');
+    const cardItems = await settleDueCardItems(db, todayIn());
+    if (cardItems) log.info({ cardItems }, 'itens de cartão efetivados');
     log.info({ created }, 'recorrências geradas');
   });
 

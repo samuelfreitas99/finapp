@@ -5,18 +5,18 @@ import { transactions } from '../db/schema';
 import { recordInstallmentPayment } from '../modules/debts/service';
 
 /**
- * Dívida paga no cartão: a parcela que chegou no vencimento já está na fatura, então o item
- * vira efetivado e a parcela conta como paga. Roda todo dia (idempotente).
- * @see RN 6.6
+ * Item de fatura (compra, parcela, assinatura) é efetivado na data: o atraso de cartão é só
+ * da fatura, nunca do item. Parcela de dívida no cartão também vira paga na dívida.
+ * Roda todo dia e na subida (idempotente).
+ * @see RN 4, RN 6.6, ADR-020
  */
-export async function settleDueCardInstallments(db: Db, today: ISODate): Promise<number> {
+export async function settleDueCardItems(db: Db, today: ISODate): Promise<number> {
   const due = await db
     .select()
     .from(transactions)
     .where(
       and(
-        isNotNull(transactions.debtInstallmentId),
-        isNotNull(transactions.cardId),
+        isNotNull(transactions.invoiceId),
         eq(transactions.status, 'planned'),
         isNull(transactions.deletedAt),
         lte(transactions.date, today),
@@ -28,14 +28,16 @@ export async function settleDueCardInstallments(db: Db, today: ISODate): Promise
         .update(transactions)
         .set({ status: 'settled', settledAt: new Date(), estimated: false })
         .where(eq(transactions.id, t.id));
-      await recordInstallmentPayment(tx, {
-        installmentId: t.debtInstallmentId as string,
-        amount: t.amount,
-        date: t.date,
-        transactionId: t.id,
-        today,
-        userId: null,
-      });
+      if (t.debtInstallmentId) {
+        await recordInstallmentPayment(tx, {
+          installmentId: t.debtInstallmentId,
+          amount: t.amount,
+          date: t.date,
+          transactionId: t.id,
+          today,
+          userId: null,
+        });
+      }
     });
   }
   return due.length;
