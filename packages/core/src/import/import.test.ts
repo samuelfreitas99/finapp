@@ -247,6 +247,30 @@ describe('card invoice helpers', () => {
     expect(isInvoicePaymentLine('Pagamento recebido', -100)).toBe(false);
   });
 
+  it('spots card invoice payments on account statements without false positives', () => {
+    for (const line of [
+      'Pagamento de fatura',
+      'Pagamento de fatura do cartão',
+      'PAGAMENTO FATURA',
+      'PAG FAT CARTAO',
+      'PGTO FATURA NUBANK',
+      'Fatura cartão Inter',
+    ]) {
+      expect(isInvoicePaymentLine(line, -45000, 'account'), line).toBe(true);
+    }
+    for (const line of [
+      'Pagamento de boleto',
+      'Pagamento efetuado - Aluguel',
+      'Pagamento de fatura - Energia Enel',
+      'Fatura água Sabesp',
+      'Compra no débito - SUPERMERCADOS BH',
+    ]) {
+      expect(isInvoicePaymentLine(line, -45000, 'account'), line).toBe(false);
+    }
+    // Estorno/crédito positivo na conta não é pagamento de fatura.
+    expect(isInvoicePaymentLine('Pagamento de fatura', 45000, 'account')).toBe(false);
+  });
+
   it('matches by amount inside the invoice, whatever the date', () => {
     const out = reconcileStatement(
       [{ date: '2026-03-10', amount: -10000 }],

@@ -398,4 +398,46 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect((await api('DELETE', `/category-rules/${created.json().id}`)).statusCode).toBe(204);
     expect((await api('DELETE', `/category-rules/${created.json().id}`)).statusCode).toBe(404);
   });
+
+  it('tags invoice payment lines on account statements with the technical category (out of reports)', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Fatura',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+    const csv = [
+      'Data;Descrição;Valor',
+      '05/10/2026;Pagamento de fatura;-488,72',
+      '06/10/2026;PAG FAT CARTAO;-120,00',
+      '07/10/2026;Farmácia Popular;-50,00',
+    ].join('\n');
+    const pre = (
+      await api('POST', '/import/preview', { accountId: acc.id, format: 'csv', content: csv })
+    ).json();
+    expect(pre.counts.ready).toBe(3);
+    expect(pre.rows.map((r: { invoicePayment: boolean }) => r.invoicePayment)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(pre.rows[0].categoryId).toBeTruthy();
+    expect(pre.rows[0].categoryId).toBe(pre.rows[1].categoryId);
+
+    const beforeReport = (await api('GET', '/reports/by-category?from=2026-10&to=2026-10')).json()
+      .total as number;
+    const commit = (
+      await api('POST', '/import/commit', { accountId: acc.id, items: pre.rows })
+    ).json();
+    expect(commit.created).toBe(3);
+    // O saldo da conta desconta tudo (inclusive o pagamento de fatura), mas o relatório só conta a farmácia.
+    expect((await api('GET', `/accounts/${acc.id}`)).json().balance).toBe(
+      100000 - 48872 - 12000 - 5000,
+    );
+    const afterReport = (await api('GET', '/reports/by-category?from=2026-10&to=2026-10')).json()
+      .total as number;
+    expect(afterReport - beforeReport).toBe(5000);
+  });
 });

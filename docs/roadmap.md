@@ -109,7 +109,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 11.2 Previsto e "a pagar no mês" do Início com a mesma fonte do Planejamento (ADR-021)
 - [x] 11.3 Vencidos explícitos na projeção
 - [x] 11.4 Transferências com contas fora dos totais na projeção
-- [ ] 11.5 Pagamento de fatura no extrato de conta vira categoria técnica
+- [x] 11.5 Pagamento de fatura no extrato de conta vira categoria técnica
 - [ ] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
 - [ ] 11.7 Aviso de cartão sem conta de pagamento
 - [ ] 11.8 Navegação inteligente (dívida, parcelamento, fatura, categoria, mês)
@@ -262,3 +262,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.2: `collectProjectionEntries` extraído em `modules/projection/service.ts` e reutilizado em `buildDashboard`; `Dashboard` ganha `toPay` e `upcomingInvoices`; Início exibe `toPay` da API e faturas a vencer nos próximos 7 dias com link; teste de igualdade Início x Planejamento ativado em `consistency.test.ts`; RN 1, RN 7 e ADR-021.
 - 28/12/2026: 11.3: `ProjectionMonth.overdue` no core (`projectCashFlow` com `today` e `isPastDue`), schema e API; tela de Planejamento destaca o total vencido e não confirmado com atalho para resolver; RN 7.
 - 28/12/2026: 11.4: `classifyPlannedTransfer` no core e suporte a transferências previstas cruzando `include_in_totals` em `collectProjectionEntries` (vale para Planejamento e Início); RN 7.
+- 28/12/2026: 11.5: `isInvoicePaymentLine` no core ganha modo `account` (padrões Nubank/MP/Inter/Caixa, protegendo contas de consumo); importação de extrato de conta marca pagamento de fatura com a categoria técnica `invoice_payment` (fora dos relatórios, sem criar regra); RN 12.

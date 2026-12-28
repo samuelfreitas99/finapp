@@ -171,7 +171,8 @@ export function ImportPage() {
             data.rows.map((r) => ({
               ...r,
               // Item que casou com um lançamento já vem marcado: confirma ou liga, não duplica.
-              selected: !r.duplicate && !r.beforeInitialDate && !r.invoicePayment,
+              // Na fatura do cartão, a linha de pagamento fica de fora; na conta, entra como técnica.
+              selected: !r.duplicate && !r.beforeInitialDate && !(isCard && r.invoicePayment),
               chosenCategory: r.categoryId ?? '',
               saveRule: false,
             })),
@@ -415,7 +416,9 @@ export function ImportPage() {
               <li
                 key={l.importKey}
                 className={
-                  l.duplicate || (l.beforeInitialDate && !extendStart) || l.invoicePayment
+                  l.duplicate ||
+                  (l.beforeInitialDate && !extendStart) ||
+                  (isCard && l.invoicePayment)
                     ? 'import-line import-line--dim'
                     : 'import-line'
                 }
@@ -426,7 +429,7 @@ export function ImportPage() {
                     checked={l.selected}
                     disabled={
                       (l.beforeInitialDate && !extendStart) ||
-                      l.invoicePayment ||
+                      (isCard && l.invoicePayment) ||
                       l.duplicate === 'exact'
                     }
                     aria-label={`Importar ${l.description}`}
@@ -440,7 +443,11 @@ export function ImportPage() {
                       {l.beforeInitialDate && !extendStart
                         ? ' · antes do começo da conta no app'
                         : ''}
-                      {l.invoicePayment ? ' · pagamento da fatura (já sai da conta)' : ''}
+                      {l.invoicePayment
+                        ? isCard
+                          ? ' · pagamento da fatura (já sai da conta)'
+                          : ' · pagamento de fatura (fora dos relatórios)'
+                        : ''}
                     </span>
                     {l.match && !l.beforeInitialDate && (
                       <span className="import-line__match">{matchText(l, hidden)}</span>
@@ -471,6 +478,9 @@ export function ImportPage() {
                         update(i, { chosenCategory: e.target.value, saveRule: false })
                       }
                     >
+                      {!isCard && l.invoicePayment && l.categoryId && (
+                        <option value={l.categoryId}>Pagamento de fatura (técnica)</option>
+                      )}
                       <option value="">Sem categoria</option>
                       {optionsFor(l.type).map((c) => (
                         <option key={c.id} value={c.id}>
