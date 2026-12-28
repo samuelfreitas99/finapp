@@ -17,6 +17,8 @@ export const projectionMonthSchema = z.object({
   committed: z.int(),
   /** Receitas − comprometido. */
   free: z.int(),
+  /** Parcela das saídas do 1º mês que já venceu e não foi confirmada (0 nos demais). */
+  overdue: z.int(),
   closingBalance: z.int(),
   negative: z.boolean(),
 });

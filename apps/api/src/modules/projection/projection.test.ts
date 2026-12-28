@@ -131,6 +131,7 @@ describe.skipIf(!testDatabaseUrl)('projection API (integration)', () => {
       fixedExpenses: 150000,
       invoices: 5000,
       income: 0,
+      overdue: 155000,
       closingBalance: -55000,
       negative: true,
     });
@@ -141,6 +142,7 @@ describe.skipIf(!testDatabaseUrl)('projection API (integration)', () => {
       debts: 30000,
       committed: 200000,
       free: 300000,
+      overdue: 0,
       closingBalance: 245000,
       negative: false,
     });

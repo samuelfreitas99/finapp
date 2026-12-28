@@ -109,6 +109,7 @@ export async function buildDashboard(
     const projected = projectCashFlow({
       startingBalance: balance,
       startMonth: currentMonth,
+      today: t,
       months: monthDiff + 1,
       entries: collected.entries,
     })[monthDiff];

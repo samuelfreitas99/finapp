@@ -107,7 +107,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 11.1 Itens de cartão efetivados na data (job) e fora dos "vencidos" (ADR-020)
 - [x] 11.10 Teste de consistência Início x Planejamento x Relatórios x Orçamentos
 - [x] 11.2 Previsto e "a pagar no mês" do Início com a mesma fonte do Planejamento (ADR-021)
-- [ ] 11.3 Vencidos explícitos na projeção
+- [x] 11.3 Vencidos explícitos na projeção
 - [ ] 11.4 Transferências com contas fora dos totais na projeção
 - [ ] 11.5 Pagamento de fatura no extrato de conta vira categoria técnica
 - [ ] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
@@ -260,3 +260,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.1: job `settleDueCardItems` (`jobs/card-items.ts`, substitui `settleDueCardInstallments`) efetiva itens de fatura na data; Início ignora itens de fatura em vencidos e próximos vencimentos; RN 4 e ADR-020 (Claude Sonnet via Antigravity).
 - 28/12/2026: 11.10: `apps/api/src/test/consistency.test.ts` confere relatórios por categoria, relatório mensal e orçamentos por mês de fatura (parcelas e compras de cartão) e que itens de cartão não aparecem como vencidos no Início; a igualdade Início x Planejamento ficou como `it.todo` até a 11.2 (Claude Sonnet via Antigravity).
 - 28/12/2026: 11.2: `collectProjectionEntries` extraído em `modules/projection/service.ts` e reutilizado em `buildDashboard`; `Dashboard` ganha `toPay` e `upcomingInvoices`; Início exibe `toPay` da API e faturas a vencer nos próximos 7 dias com link; teste de igualdade Início x Planejamento ativado em `consistency.test.ts`; RN 1, RN 7 e ADR-021.
+- 28/12/2026: 11.3: `ProjectionMonth.overdue` no core (`projectCashFlow` com `today` e `isPastDue`), schema e API; tela de Planejamento destaca o total vencido e não confirmado com atalho para resolver; RN 7.

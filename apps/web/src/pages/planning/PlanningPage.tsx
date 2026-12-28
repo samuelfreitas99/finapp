@@ -2,6 +2,7 @@ import { parseYearMonth } from '@finapp/core';
 import type { ProjectionMonthDto } from '@finapp/shared';
 import { AlertTriangle } from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { BarChart } from '../../components/BarChart';
 import { PageHeader } from '../../components/PageHeader';
 import { monthLabel } from '../../lib/dates';
@@ -52,6 +53,12 @@ function MonthDetail({ m }: { m: ProjectionMonthDto }) {
           <dt>Livre no mês (receitas − comprometido)</dt>
           <dd className="num">{money(m.free, hidden, true)}</dd>
         </div>
+        {m.overdue > 0 && (
+          <div>
+            <dt>Já vencidos e não confirmados</dt>
+            <dd className="num expense">{money(-m.overdue, hidden, true)}</dd>
+          </div>
+        )}
       </dl>
     </section>
   );
@@ -71,6 +78,7 @@ export function PlanningPage() {
     undefined,
   );
   const negatives = data.filter((m) => m.negative);
+  const firstOverdue = data[0]?.overdue ?? 0;
   const fmt = (v: number) => (hidden ? '' : compactBRL(v));
 
   return (
@@ -108,6 +116,16 @@ export function PlanningPage() {
             </span>
           </div>
         </section>
+      )}
+
+      {firstOverdue > 0 && (
+        <Link to="/lancamentos" className="alert alert--link">
+          <AlertTriangle size={18} aria-hidden="true" />
+          <span>
+            Inclui <strong className="num">{money(firstOverdue, hidden)}</strong> vencidos e não
+            confirmados em {monthLabel(data[0]?.month ?? '')}. Resolver →
+          </span>
+        </Link>
       )}
 
       {negatives.length > 0 && (
