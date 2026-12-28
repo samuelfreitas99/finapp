@@ -55,6 +55,7 @@ export async function buildDashboard(
         and(
           live,
           eq(transactions.status, 'planned'),
+          isNull(transactions.invoiceId),
           lte(transactions.date, addDays(t, UPCOMING_DAYS)),
         ),
       )
@@ -63,7 +64,14 @@ export async function buildDashboard(
     db
       .select({ date: transactions.date })
       .from(transactions)
-      .where(and(live, eq(transactions.status, 'planned'), lt(transactions.date, t))),
+      .where(
+        and(
+          live,
+          eq(transactions.status, 'planned'),
+          isNull(transactions.invoiceId),
+          lt(transactions.date, t),
+        ),
+      ),
   ]);
 
   const [imported] = await db

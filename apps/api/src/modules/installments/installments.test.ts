@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../app';
+import { settleDueCardItems } from '../../jobs/card-items';
 import { createAuth } from '../../auth/auth';
 import { createAdminInvite } from '../../cli/create-invite';
 import { createTempDb, testDatabaseUrl } from '../../test/temp-db';
@@ -14,6 +15,7 @@ describe.skipIf(!testDatabaseUrl)('installment plans API (integration)', () => {
   let spaceId: string;
   let cardId: string;
   let accountId: string;
+  let testDb: Awaited<ReturnType<typeof createTempDb>>['db'];
 
   type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
   const api = (method: Method, path: string, payload?: unknown) =>
@@ -27,6 +29,7 @@ describe.skipIf(!testDatabaseUrl)('installment plans API (integration)', () => {
   beforeAll(async () => {
     const temp = await createTempDb();
     drop = temp.drop;
+    testDb = temp.db;
     const auth = createAuth({
       db: temp.db,
       secret: 'test-secret-test-secret-test-secret-00',
@@ -235,6 +238,35 @@ describe.skipIf(!testDatabaseUrl)('installment plans API (integration)', () => {
       'Notebook',
       'TV',
     ]);
+  });
+
+  it('settles card items on their date and keeps them out of the overdue count (ADR-020)', async () => {
+    // Fechamento dia 3: a parcela 2 (data 15/11) cai na fatura de dezembro (vence 10/12).
+    const plan = (
+      await api('POST', '/installment-plans', {
+        description: 'Colher',
+        cardId,
+        totalAmount: 9000,
+        installments: 4,
+        firstDate: '2026-10-15',
+      })
+    ).json();
+    const planned = (items: { status: string }[]) => items.filter((e) => e.status === 'planned');
+    expect(planned(plan.entries).length).toBeGreaterThan(0);
+
+    // Sem o job, itens de cartão com data passada não podem contar como vencidos.
+    const before = (await api('GET', '/dashboard?month=2026-10')).json();
+    expect(before.upcoming.every((t: { cardId: string | null }) => !t.cardId)).toBe(true);
+
+    const settled = await settleDueCardItems(testDb, '2026-11-20');
+    expect(settled).toBeGreaterThanOrEqual(1);
+    expect(await settleDueCardItems(testDb, '2026-11-20')).toBe(0); // idempotente
+
+    const after = (await api('GET', `/installment-plans/${plan.id}`)).json();
+    const byNumber = (n: number) =>
+      after.entries.find((e: { installmentNumber: number }) => e.installmentNumber === n);
+    expect(byNumber(2).status).toBe('settled');
+    expect(byNumber(3).status).toBe('planned'); // data 15/12, ainda não chegou
   });
 
   it('validates the plan body', async () => {
