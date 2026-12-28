@@ -105,7 +105,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 
 ## Fase 11: Confiabilidade dos números (ver `plano-fase-11.md`)
 - [x] 11.1 Itens de cartão efetivados na data (job) e fora dos "vencidos" (ADR-020)
-- [ ] 11.10 Teste de consistência Início x Planejamento x Relatórios x Orçamentos
+- [x] 11.10 Teste de consistência Início x Planejamento x Relatórios x Orçamentos
 - [ ] 11.2 Previsto e "a pagar no mês" do Início com a mesma fonte do Planejamento (ADR-021)
 - [ ] 11.3 Vencidos explícitos na projeção
 - [ ] 11.4 Transferências com contas fora dos totais na projeção
@@ -258,3 +258,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 03/10/2026: importação traz também itens de antes do começo da conta ("Trazer também", `extendStart`: recua `initial_date` e recalcula o saldo inicial sem mudar o saldo de hoje); rodapé da importação com plural e botão em linha própria (Claude).
 - 28/12/2026: diagnóstico pós-pausa (código + dados de produção, só leitura) e plano das Fases 11–16 em `docs/plano-fase-11.md` (bugs de parcelas de cartão sempre previstas, previsto do Início sem faturas, parcelamento deslocado no Mercado Pago, importação de transferências/pagamento de fatura, "Colocar em dia", caixinhas, IA local) (Claude Opus via Antigravity).
 - 28/12/2026: 11.1: job `settleDueCardItems` (`jobs/card-items.ts`, substitui `settleDueCardInstallments`) efetiva itens de fatura na data; Início ignora itens de fatura em vencidos e próximos vencimentos; RN 4 e ADR-020 (Claude Sonnet via Antigravity).
+- 28/12/2026: 11.10: `apps/api/src/test/consistency.test.ts` confere relatórios por categoria, relatório mensal e orçamentos por mês de fatura (parcelas e compras de cartão) e que itens de cartão não aparecem como vencidos no Início; a igualdade Início x Planejamento ficou como `it.todo` até a 11.2 (Claude Sonnet via Antigravity).
