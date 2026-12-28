@@ -1,10 +1,20 @@
-import { addDays, endOfMonth, isPastDue, monthFlow, yearMonthOf, type ISODate } from '@finapp/core';
+import {
+  addDays,
+  diffYearMonths,
+  endOfMonth,
+  isPastDue,
+  monthFlow,
+  projectCashFlow,
+  yearMonthOf,
+  type ISODate,
+} from '@finapp/core';
 import { dashboardQuerySchema, type Dashboard } from '@finapp/shared';
 import { and, asc, eq, gte, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../../db/client';
 import { accounts, categories, transactions } from '../../db/schema';
 import { balancesFor } from '../accounts/service';
+import { collectProjectionEntries } from '../projection/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { tagsOf, toTransaction } from '../transactions/service';
 
@@ -20,9 +30,11 @@ export async function buildDashboard(
 ): Promise<Dashboard> {
   const from = `${month}-01`;
   const forecastDate = endOfMonth(from);
+  const upcomingUntil = addDays(t, UPCOMING_DAYS);
+  const collectUntil = forecastDate > upcomingUntil ? forecastDate : upcomingUntil;
 
   const live = and(eq(transactions.spaceId, spaceId), isNull(transactions.deletedAt));
-  const [rows, sums, upcomingRows, pastRows] = await Promise.all([
+  const [rows, sums, upcomingRows, pastRows, collected] = await Promise.all([
     db
       .select()
       .from(accounts)
@@ -56,7 +68,7 @@ export async function buildDashboard(
           live,
           eq(transactions.status, 'planned'),
           isNull(transactions.invoiceId),
-          lte(transactions.date, addDays(t, UPCOMING_DAYS)),
+          lte(transactions.date, upcomingUntil),
         ),
       )
       .orderBy(asc(transactions.date), asc(transactions.id))
@@ -72,6 +84,7 @@ export async function buildDashboard(
           lt(transactions.date, t),
         ),
       ),
+    collectProjectionEntries(db, spaceId, t, collectUntil),
   ]);
 
   const [imported] = await db
@@ -79,19 +92,39 @@ export async function buildDashboard(
     .from(transactions)
     .where(and(eq(transactions.spaceId, spaceId), isNotNull(transactions.importKey)))
     .limit(1);
-  const included = rows.filter((r) => r.includeInTotals);
-  const balances = await balancesFor(db, spaceId, included, t, forecastDate);
-  let balance = 0;
-  let forecastBalance = 0;
-  for (const b of balances.values()) {
-    balance += b.current;
-    forecastBalance += b.forecast;
-  }
+
   const flow = monthFlow(
     sums
       .filter((s) => s.type === 'income' || s.type === 'expense')
       .map((s) => ({ type: s.type, status: s.status, amount: Number(s.amount) })),
   );
+
+  // Mesma fonte e cálculo do Planejamento (ADR-021) para o mês corrente e futuros.
+  const currentMonth = yearMonthOf(t);
+  const monthDiff = diffYearMonths(currentMonth, month);
+  const balance = collected.startingBalance;
+  let forecastBalance: number;
+  let toPay: number;
+  if (monthDiff >= 0 && monthDiff < 36) {
+    const projected = projectCashFlow({
+      startingBalance: balance,
+      startMonth: currentMonth,
+      months: monthDiff + 1,
+      entries: collected.entries,
+    })[monthDiff];
+    forecastBalance = projected ? projected.closingBalance : balance;
+    toPay = projected ? projected.committed + projected.otherExpenses : 0;
+  } else {
+    const included = rows.filter((r) => r.includeInTotals);
+    const balances = await balancesFor(db, spaceId, included, t, forecastDate);
+    forecastBalance = [...balances.values()].reduce((s, b) => s + b.forecast, 0);
+    toPay = flow.expense.planned;
+  }
+
+  const upcomingInvoices = collected.unpaidInvoices
+    .filter((inv) => inv.dueDate <= upcomingUntil)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.cardName.localeCompare(b.cardName));
+
   const tagMap = await tagsOf(
     db,
     upcomingRows.map((r) => r.id),
@@ -103,9 +136,11 @@ export async function buildDashboard(
     balance,
     forecastBalance,
     forecastDate,
+    toPay,
     income: flow.income,
     expense: flow.expense,
     upcoming: upcomingRows.map((r) => toTransaction(r, tagMap.get(r.id) ?? [])),
+    upcomingInvoices,
     // Vencido em fim de semana/feriado ainda pode ser pago no dia útil seguinte.
     overdueCount: pastRows.filter((r) => isPastDue(r.date, t)).length,
     hasAccounts: rows.length > 0,

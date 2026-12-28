@@ -5,7 +5,7 @@ import { useMe } from '../auth/session';
 import { HomeObligations } from '../components/HomeObligations';
 import { OnboardingCard } from '../components/OnboardingCard';
 import { TopBar } from '../layout/AppLayout';
-import { dayLabel } from '../lib/dates';
+import { dayLabel, monthLabel } from '../lib/dates';
 import { money, monthShort } from '../lib/format';
 import { useHiddenValues } from '../lib/hidden-values';
 import { useAccounts, useCards, useConsolidated, useDashboard } from '../lib/queries';
@@ -72,7 +72,12 @@ export function HomePage() {
 
   const { month } = parseISODate(d.forecastDate);
   const accountName = new Map((accounts.data ?? []).map((a) => [a.id, a.name]));
-  const toPay = d.expense.planned;
+  const upcomingItems = [
+    ...d.upcoming.map((t) => ({ kind: 'tx' as const, date: t.date, tx: t })),
+    ...d.upcomingInvoices.map((inv) => ({ kind: 'invoice' as const, date: inv.dueDate, inv })),
+  ]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, 10);
 
   return (
     <>
@@ -88,7 +93,7 @@ export function HomePage() {
           </div>
           <div>
             <span>A pagar no mês</span>
-            <strong className="num">{money(toPay, hidden)}</strong>
+            <strong className="num">{money(d.toPay, hidden)}</strong>
           </div>
         </div>
       </section>
@@ -134,14 +139,41 @@ export function HomePage() {
           <h2 id="upcoming-title">Próximos vencimentos</h2>
           <Link to="/lancamentos">Ver todos</Link>
         </div>
-        {d.upcoming.length === 0 ? (
+        {upcomingItems.length === 0 ? (
           <div className="card empty empty--compact">
             <CalendarCheck size={28} strokeWidth={1.5} aria-hidden="true" />
             <p className="muted">Nada previsto para os próximos 7 dias.</p>
           </div>
         ) : (
           <ul className="list card">
-            {d.upcoming.map((t) => {
+            {upcomingItems.map((item) => {
+              if (item.kind === 'invoice') {
+                const { inv } = item;
+                const { day, month: m } = parseISODate(inv.dueDate);
+                const late = isPastDue(inv.dueDate, d.today);
+                return (
+                  <li key={`inv-${inv.cardId}-${inv.referenceMonth}`}>
+                    <Link
+                      to={`/cartoes?cartao=${inv.cardId}&mes=${inv.referenceMonth}`}
+                      className="row-link"
+                    >
+                      <span className={late ? 'date-tile date-tile--late' : 'date-tile'}>
+                        <strong className="num">{String(day).padStart(2, '0')}</strong>
+                        <span>{monthShort(m)}</span>
+                      </span>
+                      <span className="row-link__main">
+                        <span className="row-link__title">Fatura {inv.cardName}</span>
+                        <span className="row-link__meta">
+                          {late ? 'Venceu, ' : `${dayLabel(inv.dueDate, d.today)}, `}
+                          fatura de {monthLabel(inv.referenceMonth)}
+                        </span>
+                      </span>
+                      <strong className="num expense">{money(-inv.amount, hidden, true)}</strong>
+                    </Link>
+                  </li>
+                );
+              }
+              const t = item.tx;
               const { day, month: m } = parseISODate(t.date);
               const late = isPastDue(t.date, d.today);
               const income = t.type === 'income' || t.type === 'transfer_in';

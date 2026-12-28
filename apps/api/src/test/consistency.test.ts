@@ -145,6 +145,64 @@ describe.skipIf(!testDatabaseUrl)('consistency across screens (integration)', ()
     expect(home.upcoming.every((t: { cardId: string | null }) => !t.cardId)).toBe(true);
   });
 
-  // Início e Planejamento ainda usam coletas diferentes de previstos (tarefa 11.2).
-  it.todo('home forecast balance equals the first projected month closing balance');
+  it('home forecast balance equals the first projected month closing balance (ADR-021)', async () => {
+    // Cartão com fechamento 12 e vencimento 20: compra em 10/10 cai na fatura de outubro
+    // (vence em 5 dias a partir de TODAY=15/10), entrando no mês corrente e em Próximos vencimentos.
+    const octCard = (
+      await api('POST', '/cards', {
+        name: 'Inter',
+        limitAmount: 500000,
+        closingDay: 12,
+        dueDay: 20,
+        paymentAccountId: accountId,
+      })
+    ).json();
+    await api('POST', '/transactions', {
+      type: 'expense',
+      amount: 45000,
+      date: '2026-10-10',
+      description: 'Supermercado',
+      cardId: octCard.id,
+    });
+    // Despesa fixa em conta (dia 25) e carnê (vence 22/10).
+    await api('POST', '/recurrences', {
+      type: 'expense',
+      description: 'Internet',
+      amount: 12000,
+      frequency: 'monthly',
+      dayRule: { kind: 'fixed_day', day: 25 },
+      startDate: '2026-10-01',
+      accountId,
+    });
+    await api('POST', '/installment-plans', {
+      description: 'Curso',
+      accountId,
+      totalAmount: 60000,
+      installments: 2,
+      firstDate: '2026-10-01',
+      firstDueDate: '2026-10-22',
+    });
+
+    const home = (await api('GET', '/dashboard')).json();
+    const proj = (await api('GET', '/projection?months=2')).json();
+
+    expect(home.balance).toBe(proj.startingBalance);
+    expect(home.forecastBalance).toBe(proj.months[0].closingBalance);
+    expect(home.toPay).toBe(proj.months[0].committed + proj.months[0].otherExpenses);
+    // Fixa (12000) + carnê (30000) + fatura Inter (45000).
+    expect(home.toPay).toBe(12000 + 30000 + 45000);
+    expect(home.upcomingInvoices).toEqual([
+      expect.objectContaining({
+        cardId: octCard.id,
+        cardName: 'Inter',
+        referenceMonth: '2026-10',
+        dueDate: '2026-10-20',
+        amount: 45000,
+      }),
+    ]);
+
+    const novHome = (await api('GET', '/dashboard?month=2026-11')).json();
+    expect(novHome.forecastBalance).toBe(proj.months[1].closingBalance);
+    expect(novHome.toPay).toBe(proj.months[1].committed + proj.months[1].otherExpenses);
+  });
 });
