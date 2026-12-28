@@ -2338,3 +2338,31 @@ h3 {
 .row-link__value .num {
   white-space: nowrap;
 }
+
+/* Linha do tempo de faturas (11.6). */
+.chip--invoice-overdue:not([aria-pressed='true']) {
+  border-color: var(--expense);
+  color: var(--expense);
+}
+
+.chip--invoice-paid:not([aria-pressed='true']) {
+  border-color: var(--income);
+  color: var(--income);
+}
+
+.chip--invoice-closed:not([aria-pressed='true']),
+.chip--invoice-partial:not([aria-pressed='true']) {
+  border-color: var(--warning-text);
+  color: var(--warning-text);
+}
+
+.link-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}

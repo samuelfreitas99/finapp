@@ -265,3 +265,29 @@ export function invoiceLedger(
   }
   return result;
 }
+
+/**
+ * Faturas fechadas/vencidas/parciais que ainda têm saldo a pagar (`remaining > 0`),
+ * ordenadas da mais antiga para a mais recente.
+ */
+export function unpaidInvoices<T extends InvoiceLedgerRow>(rows: readonly T[]): T[] {
+  return rows
+    .filter((r) => r.status !== 'open' && r.status !== 'paid' && r.remaining > 0)
+    .sort((a, b) => a.referenceMonth.localeCompare(b.referenceMonth));
+}
+
+/**
+ * Fatura que importa agora: a fatura fechada/vencida/parcial **mais antiga** ainda com
+ * saldo a pagar; se todas as anteriores já estiverem quitadas, a fatura aberta atual.
+ */
+export function invoiceToPay<T extends InvoiceLedgerRow>(
+  rows: readonly T[],
+  today?: ISODate,
+): T | undefined {
+  const unpaid = unpaidInvoices(rows);
+  if (unpaid[0]) return unpaid[0];
+  const open = rows
+    .filter((r) => (today ? compareDates(today, r.closingDate) < 0 : r.status === 'open'))
+    .sort((a, b) => a.referenceMonth.localeCompare(b.referenceMonth));
+  return open[0] ?? rows.at(-1);
+}

@@ -110,8 +110,8 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 11.3 Vencidos explícitos na projeção
 - [x] 11.4 Transferências com contas fora dos totais na projeção
 - [x] 11.5 Pagamento de fatura no extrato de conta vira categoria técnica
-- [ ] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
-- [ ] 11.7 Aviso de cartão sem conta de pagamento
+- [x] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
+- [x] 11.7 Aviso de cartão sem conta de pagamento
 - [ ] 11.8 Navegação inteligente (dívida, parcelamento, fatura, categoria, mês)
 - [ ] 11.9 Editar parcelamento e cadastro ancorado na fatura (ADR-022)
 
@@ -263,3 +263,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.3: `ProjectionMonth.overdue` no core (`projectCashFlow` com `today` e `isPastDue`), schema e API; tela de Planejamento destaca o total vencido e não confirmado com atalho para resolver; RN 7.
 - 28/12/2026: 11.4: `classifyPlannedTransfer` no core e suporte a transferências previstas cruzando `include_in_totals` em `collectProjectionEntries` (vale para Planejamento e Início); RN 7.
 - 28/12/2026: 11.5: `isInvoicePaymentLine` no core ganha modo `account` (padrões Nubank/MP/Inter/Caixa, protegendo contas de consumo); importação de extrato de conta marca pagamento de fatura com a categoria técnica `invoice_payment` (fora dos relatórios, sem criar regra); RN 12.
+- 28/12/2026: 11.6 e 11.7: `unpaidInvoices` e `invoiceToPay` no core; `Card` devolve `invoiceToPay` e `unpaidCount`; `CardsPage` abre na fatura mais antiga em aberto, exibe linha do tempo por status, faixa de múltiplas faturas em aberto, aviso ao tentar pagar fatura mais nova com anterior em aberto, botão "Já paguei pelo app do banco" e aviso quando falta conta de pagamento padrão; `HomeObligations` usa `invoiceToPay`.

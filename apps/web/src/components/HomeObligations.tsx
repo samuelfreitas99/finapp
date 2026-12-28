@@ -1,35 +1,36 @@
-import { addYearMonths } from '@finapp/core';
 import type { Card } from '@finapp/shared';
 import { ChevronRight, CreditCard, HandCoins } from 'lucide-react';
 import { Link } from 'react-router';
 import { monthLabel } from '../lib/dates';
 import { formatDate, money } from '../lib/format';
 import { useHiddenValues } from '../lib/hidden-values';
-import { useDebts, useInvoice } from '../lib/queries';
+import { useDebts } from '../lib/queries';
 
 /**
- * Fatura que importa agora: a fechada que ainda falta pagar (vence primeiro) ou, se não
- * houver, a aberta.
+ * Fatura que importa agora: a fechada/vencida mais antiga que ainda falta pagar ou, se
+ * estiver tudo em dia, a aberta (calculada no core via `invoiceToPay`).
  */
 function CardRow({ card }: { card: Card }) {
   const { hidden } = useHiddenValues();
-  const open = card.currentInvoice;
-  const previous = useInvoice(card.id, addYearMonths(open.referenceMonth, -1));
-  const prev = previous.data;
-  const toPay = prev && prev.status !== 'open' && prev.status !== 'paid' && prev.remaining > 0;
-  const inv = toPay ? prev : open;
+  const inv = card.invoiceToPay;
+  const toPay = inv.status !== 'open' && inv.status !== 'paid' && inv.remaining > 0;
   const text = toPay
-    ? `Fatura de ${monthLabel(inv.referenceMonth)}: ${prev.status === 'overdue' ? 'venceu' : 'vence'} ${formatDate(inv.dueDate)}`
+    ? `Fatura de ${monthLabel(inv.referenceMonth)}: ${inv.status === 'overdue' ? 'venceu' : 'vence'} ${formatDate(inv.dueDate)}`
     : `Fatura de ${monthLabel(inv.referenceMonth)} aberta, fecha ${formatDate(inv.closingDate)}`;
   return (
     <li>
-      <Link to={`/cartoes?cartao=${card.id}`} className="row-link">
+      <Link to={`/cartoes?cartao=${card.id}&mes=${inv.referenceMonth}`} className="row-link">
         <span className="avatar" style={{ background: 'var(--hero)' }} aria-hidden="true">
           <CreditCard size={18} />
         </span>
         <span className="row-link__main">
-          <span className="row-link__title">{card.name}</span>
-          <span className={`row-link__meta${toPay && prev.status === 'overdue' ? ' expense' : ''}`}>
+          <span className="row-link__title">
+            {card.name}
+            {card.unpaidCount > 1 && (
+              <span className="pill pill--overdue">{card.unpaidCount} em aberto</span>
+            )}
+          </span>
+          <span className={`row-link__meta${toPay && inv.status === 'overdue' ? ' expense' : ''}`}>
             {text}
           </span>
         </span>
