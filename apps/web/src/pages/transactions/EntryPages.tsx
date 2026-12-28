@@ -5,7 +5,7 @@ import { Landmark, Trash2 } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
-import { today } from '../../lib/dates';
+import { monthLabel, today } from '../../lib/dates';
 import { countCategoryUse } from '../../lib/category-usage';
 import { money } from '../../lib/format';
 import { readLastAccount, saveLastAccount } from '../../lib/last-account';
@@ -359,9 +359,36 @@ export function EditEntryPage() {
 
   const isTransfer = Boolean(t.transferId);
   const isCardItem = Boolean(t.cardId);
+  const invoiceCardId = t.invoiceCardId ?? t.cardId;
   return (
     <>
       <PageHeader title={isTransfer ? 'Transferência' : t.description} back="/lancamentos" />
+      {t.debtInstallmentId && t.debtId && (
+        <Link to={`/dividas/${t.debtId}`} className="alert alert--link">
+          Este lançamento faz parte de uma dívida → abrir dívida
+        </Link>
+      )}
+      {t.invoicePaymentId && invoiceCardId && (
+        <Link
+          to={
+            t.invoiceMonth
+              ? `/cartoes?cartao=${invoiceCardId}&mes=${t.invoiceMonth}`
+              : `/cartoes?cartao=${invoiceCardId}`
+          }
+          className="alert alert--link"
+        >
+          Este lançamento é o pagamento da fatura
+          {t.invoiceMonth ? ` de ${monthLabel(t.invoiceMonth)}` : ''} → abrir fatura
+        </Link>
+      )}
+      {!t.invoicePaymentId && isCardItem && t.invoiceMonth && (
+        <Link
+          to={`/cartoes?cartao=${t.cardId}&mes=${t.invoiceMonth}`}
+          className="alert alert--link"
+        >
+          Este lançamento faz parte da fatura de {monthLabel(t.invoiceMonth)} → abrir fatura
+        </Link>
+      )}
       {isTransfer && (
         <p className="muted">
           {t.type === 'transfer_out' ? 'Saída' : 'Entrada'} desta transferência. Valor, data e

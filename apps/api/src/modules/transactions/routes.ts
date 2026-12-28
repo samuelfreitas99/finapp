@@ -38,9 +38,9 @@ import {
   assertContact,
   decodeCursor,
   encodeCursor,
+  enrichTransactions,
   findTransaction,
   setTags,
-  tagsOf,
   toTransaction,
   transferLegs,
   type TransactionRow,
@@ -64,13 +64,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
     }
   };
 
-  const withTags = async (rows: TransactionRow[]) => {
-    const tagMap = await tagsOf(
-      db,
-      rows.map((r) => r.id),
-    );
-    return rows.map((r) => toTransaction(r, tagMap.get(r.id) ?? []));
-  };
+  const withTags = (rows: TransactionRow[]) => enrichTransactions(db, rows);
 
   app.get('/transactions', async (request): Promise<TransactionList> => {
     const spaceId = spaceIdOf(request);

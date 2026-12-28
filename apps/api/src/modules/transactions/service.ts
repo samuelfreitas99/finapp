@@ -2,13 +2,31 @@ import { isoDateSchema, type Transaction } from '@finapp/shared';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
-import { contacts, tags, transactions, transactionTags } from '../../db/schema';
+import {
+  contacts,
+  debtInstallments,
+  invoicePayments,
+  invoices,
+  tags,
+  transactions,
+  transactionTags,
+} from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
 
 export type TransactionRow = typeof transactions.$inferSelect;
 
-export function toTransaction(row: TransactionRow, tagIds: string[] = []): Transaction {
+export interface TransactionExtra {
+  debtId?: string | null;
+  invoiceMonth?: string | null;
+  invoiceCardId?: string | null;
+}
+
+export function toTransaction(
+  row: TransactionRow,
+  tagIds: string[] = [],
+  extra: TransactionExtra = {},
+): Transaction {
   return {
     id: row.id,
     type: row.type,
@@ -20,8 +38,13 @@ export function toTransaction(row: TransactionRow, tagIds: string[] = []): Trans
     accountId: row.accountId,
     cardId: row.cardId,
     invoiceId: row.invoiceId,
+    invoiceMonth: extra.invoiceMonth ?? null,
+    invoiceCardId: extra.invoiceCardId ?? null,
+    invoicePaymentId: row.invoicePaymentId,
     installmentPlanId: row.installmentPlanId,
     installmentNumber: row.installmentNumber,
+    debtInstallmentId: row.debtInstallmentId,
+    debtId: extra.debtId ?? null,
     anticipated: row.anticipated,
     recurrenceId: row.recurrenceId,
     estimated: row.estimated,
@@ -34,6 +57,71 @@ export function toTransaction(row: TransactionRow, tagIds: string[] = []): Trans
     settledAt: row.settledAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+/**
+ * Converte linhas de `transactions` em DTO completo com tags, `debtId` (quando parcela de
+ * dívida) e `invoiceMonth`/`invoiceCardId` (quando item de fatura ou pagamento de fatura).
+ */
+export async function enrichTransactions(
+  db: Db,
+  rows: readonly TransactionRow[],
+): Promise<Transaction[]> {
+  if (!rows.length) return [];
+  const debtInstIds = [
+    ...new Set(rows.map((r) => r.debtInstallmentId).filter((id): id is string => Boolean(id))),
+  ];
+  const payIds = [
+    ...new Set(rows.map((r) => r.invoicePaymentId).filter((id): id is string => Boolean(id))),
+  ];
+  const [tagMap, debtInstRows, paymentRows] = await Promise.all([
+    tagsOf(
+      db,
+      rows.map((r) => r.id),
+    ),
+    debtInstIds.length
+      ? db
+          .select({ id: debtInstallments.id, debtId: debtInstallments.debtId })
+          .from(debtInstallments)
+          .where(inArray(debtInstallments.id, debtInstIds))
+      : [],
+    payIds.length
+      ? db
+          .select({ id: invoicePayments.id, invoiceId: invoicePayments.invoiceId })
+          .from(invoicePayments)
+          .where(inArray(invoicePayments.id, payIds))
+      : [],
+  ]);
+  const debtByInst = new Map(debtInstRows.map((d) => [d.id, d.debtId]));
+  const invIdByPayment = new Map(paymentRows.map((p) => [p.id, p.invoiceId]));
+  const allInvIds = [
+    ...new Set([
+      ...rows.map((r) => r.invoiceId).filter((id): id is string => Boolean(id)),
+      ...paymentRows.map((p) => p.invoiceId),
+    ]),
+  ];
+  const invRows = allInvIds.length
+    ? await db
+        .select({
+          id: invoices.id,
+          referenceMonth: invoices.referenceMonth,
+          cardId: invoices.cardId,
+        })
+        .from(invoices)
+        .where(inArray(invoices.id, allInvIds))
+    : [];
+  const invById = new Map(invRows.map((i) => [i.id, i]));
+
+  return rows.map((r) => {
+    const invId =
+      r.invoiceId ?? (r.invoicePaymentId ? invIdByPayment.get(r.invoicePaymentId) : null);
+    const inv = invId ? invById.get(invId) : undefined;
+    return toTransaction(r, tagMap.get(r.id) ?? [], {
+      debtId: r.debtInstallmentId ? (debtByInst.get(r.debtInstallmentId) ?? null) : null,
+      invoiceMonth: inv?.referenceMonth ?? null,
+      invoiceCardId: inv?.cardId ?? null,
+    });
+  });
 }
 
 /** Lançamento do espaço (não apagado), ou 404. */

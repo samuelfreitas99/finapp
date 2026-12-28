@@ -16,7 +16,7 @@ import { accounts, categories, transactions } from '../../db/schema';
 import { balancesFor } from '../accounts/service';
 import { collectProjectionEntries } from '../projection/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
-import { tagsOf, toTransaction } from '../transactions/service';
+import { enrichTransactions } from '../transactions/service';
 
 const UPCOMING_DAYS = 7;
 const UPCOMING_LIMIT = 10;
@@ -126,10 +126,7 @@ export async function buildDashboard(
     .filter((inv) => inv.dueDate <= upcomingUntil)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.cardName.localeCompare(b.cardName));
 
-  const tagMap = await tagsOf(
-    db,
-    upcomingRows.map((r) => r.id),
-  );
+  const upcoming = await enrichTransactions(db, upcomingRows);
 
   return {
     today: t,
@@ -140,7 +137,7 @@ export async function buildDashboard(
     toPay,
     income: flow.income,
     expense: flow.expense,
-    upcoming: upcomingRows.map((r) => toTransaction(r, tagMap.get(r.id) ?? [])),
+    upcoming,
     upcomingInvoices,
     // Vencido em fim de semana/feriado ainda pode ser pago no dia útil seguinte.
     overdueCount: pastRows.filter((r) => isPastDue(r.date, t)).length,

@@ -112,7 +112,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 11.5 Pagamento de fatura no extrato de conta vira categoria técnica
 - [x] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
 - [x] 11.7 Aviso de cartão sem conta de pagamento
-- [ ] 11.8 Navegação inteligente (dívida, parcelamento, fatura, categoria, mês)
+- [x] 11.8 Navegação inteligente (dívida, parcelamento, fatura, categoria, mês)
 - [ ] 11.9 Editar parcelamento e cadastro ancorado na fatura (ADR-022)
 
 ## Fase 12: Importação inteligente e "Colocar em dia"
@@ -264,3 +264,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.4: `classifyPlannedTransfer` no core e suporte a transferências previstas cruzando `include_in_totals` em `collectProjectionEntries` (vale para Planejamento e Início); RN 7.
 - 28/12/2026: 11.5: `isInvoicePaymentLine` no core ganha modo `account` (padrões Nubank/MP/Inter/Caixa, protegendo contas de consumo); importação de extrato de conta marca pagamento de fatura com a categoria técnica `invoice_payment` (fora dos relatórios, sem criar regra); RN 12.
 - 28/12/2026: 11.6 e 11.7: `unpaidInvoices` e `invoiceToPay` no core; `Card` devolve `invoiceToPay` e `unpaidCount`; `CardsPage` abre na fatura mais antiga em aberto, exibe linha do tempo por status, faixa de múltiplas faturas em aberto, aviso ao tentar pagar fatura mais nova com anterior em aberto, botão "Já paguei pelo app do banco" e aviso quando falta conta de pagamento padrão; `HomeObligations` usa `invoiceToPay`.
+- 28/12/2026: 11.8: `Transaction` enriquecido com `debtId`, `invoiceMonth` e `invoiceCardId` (`enrichTransactions`); `GET /projection/month/:ym` lista itens previstos do mês; `lib/links.ts` (`transactionHref`, `projectionItemHref`, `categoryReportHref`) com testes; Início, Lançamentos (aceita `?mes=&categoria=&tipo=`), Cartões, Edição (faixa contextual), Relatórios (toque na categoria) e Planejamento (itens clicáveis no detalhe do mês).

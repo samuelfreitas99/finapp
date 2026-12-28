@@ -1,5 +1,17 @@
-import { addYearMonths, endOfMonth, projectCashFlow, yearMonthOf } from '@finapp/core';
-import { projectionQuerySchema, type Projection } from '@finapp/shared';
+import {
+  addYearMonths,
+  diffYearMonths,
+  endOfMonth,
+  isPastDue,
+  projectCashFlow,
+  yearMonthOf,
+} from '@finapp/core';
+import {
+  projectionMonthParamsSchema,
+  projectionQuerySchema,
+  type Projection,
+  type ProjectionMonthDetail,
+} from '@finapp/shared';
 import type { FastifyInstance } from 'fastify';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { collectProjectionEntries } from './service';
@@ -25,5 +37,31 @@ export function projectionRoutes(app: FastifyInstance, { db, today }: SpaceConte
       startingBalance,
       months: projectCashFlow({ startingBalance, startMonth, today: t, months, entries }),
     };
+  });
+
+  /** Itens previstos que compõem um mês da projeção, com referências para navegação. */
+  app.get('/projection/month/:ym', async (request): Promise<ProjectionMonthDetail> => {
+    const { spaceId, ym } = projectionMonthParamsSchema.parse(request.params);
+    const t = today();
+    const startMonth = yearMonthOf(t);
+    const targetIdx = diffYearMonths(startMonth, ym);
+    if (targetIdx < 0) return { month: ym, items: [] };
+
+    const until = endOfMonth(`${ym}-01`);
+    const { detailed } = await collectProjectionEntries(db, spaceId, t, until);
+    const items = detailed
+      .filter((item) => {
+        const origIdx = diffYearMonths(startMonth, yearMonthOf(item.date));
+        if (origIdx < 0) return item.kind !== 'income' && targetIdx === 0;
+        return origIdx === targetIdx;
+      })
+      .map((item) => ({
+        ...item,
+        overdue:
+          targetIdx === 0 && item.kind !== 'income' && item.amount > 0 && isPastDue(item.date, t),
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
+
+    return { month: ym, items };
   });
 }

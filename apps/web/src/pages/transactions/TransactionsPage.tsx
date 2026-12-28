@@ -10,12 +10,13 @@ import {
   Search,
 } from 'lucide-react';
 import { useDeferredValue, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
 import { categoryIcon } from '../../lib/category-icons';
 import { currentMonth, dayLabel, monthLabel, monthRange, today } from '../../lib/dates';
 import { money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
+import { transactionHref } from '../../lib/links';
 import {
   useAccounts,
   useCards,
@@ -50,11 +51,24 @@ function toneOf(t: Transaction) {
 }
 
 export function TransactionsPage() {
-  const [month, setMonth] = useState(currentMonth);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [params] = useSearchParams();
+  const paramMonth = params.get('mes');
+  const paramTipo = params.get('tipo');
+  const initialFilter: Filter =
+    paramTipo === 'expense' ||
+    paramTipo === 'income' ||
+    paramTipo === 'transfer' ||
+    paramTipo === 'planned' ||
+    paramTipo === 'receivable'
+      ? paramTipo
+      : 'all';
+  const [month, setMonth] = useState(
+    paramMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(paramMonth) ? paramMonth : currentMonth,
+  );
+  const [filter, setFilter] = useState<Filter>(initialFilter);
   // Conta ou cartão (`card:<id>`) e categoria.
-  const [source, setSource] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  const [source, setSource] = useState(params.get('conta') ?? '');
+  const [categoryId, setCategoryId] = useState(params.get('categoria') ?? '');
   const [search, setSearch] = useState('');
   const q = useDeferredValue(search.trim());
   const { hidden } = useHiddenValues();
@@ -275,7 +289,7 @@ export function TransactionsPage() {
                   .join(', ');
                 return (
                   <li key={t.id} className={planned ? 'tx tx--planned' : 'tx'}>
-                    <Link to={`/lancamentos/${t.id}`} className="row-link">
+                    <Link to={transactionHref(t)} className="row-link">
                       <span
                         className="avatar"
                         style={{
