@@ -28,7 +28,7 @@ import { currentUser } from '../../plugins/auth';
 import { accountForEntry, findAccount } from '../accounts/service';
 import { systemCategoryId } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
-import { tagsOf, toTransaction } from '../transactions/service';
+import { enrichTransactions } from '../transactions/service';
 import {
   cardConfig,
   cardLedger,
@@ -242,14 +242,10 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
           )
           .orderBy(asc(invoicePayments.date))
       : [];
-    const tagMap = await tagsOf(
-      db,
-      entries.map((e) => e.id),
-    );
     return {
       ...toInvoiceSummary(row),
       cardId: card.id,
-      entries: entries.map((e) => toTransaction(e, tagMap.get(e.id) ?? [])),
+      entries: await enrichTransactions(db, entries),
       payments: payments.map((p) => ({
         id: p.id,
         accountId: p.accountId,

@@ -6,9 +6,10 @@ import { Link } from 'react-router';
 import { BarChart } from '../../components/BarChart';
 import { PageHeader } from '../../components/PageHeader';
 import { monthLabel } from '../../lib/dates';
-import { compactBRL, money, monthShort } from '../../lib/format';
+import { compactBRL, formatDate, money, monthShort } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useProjection } from '../../lib/queries';
+import { projectionItemHref } from '../../lib/links';
+import { useProjection, useProjectionMonth } from '../../lib/queries';
 import { errorText } from '../transactions/EntryForm';
 
 const RANGES = [6, 12, 24] as const;
@@ -18,6 +19,7 @@ const shortMonth = (ym: string) => monthShort(parseYearMonth(ym).month);
 
 function MonthDetail({ m }: { m: ProjectionMonthDto }) {
   const { hidden } = useHiddenValues();
+  const detail = useProjectionMonth(m.month);
   const rows: [string, number, string?][] = [
     ['Saldo no início', m.openingBalance],
     ['Receitas', m.income, 'income'],
@@ -28,7 +30,7 @@ function MonthDetail({ m }: { m: ProjectionMonthDto }) {
   ];
   return (
     <section
-      className="card card--pad month-detail"
+      className="card card--pad month-detail stack"
       aria-label={`Detalhe de ${monthLabel(m.month)}`}
     >
       <h3>{monthLabel(m.month)}</h3>
@@ -60,6 +62,32 @@ function MonthDetail({ m }: { m: ProjectionMonthDto }) {
           </div>
         )}
       </dl>
+      {detail.data && detail.data.items.length > 0 && (
+        <div className="stack">
+          <h4>Itens previstos</h4>
+          <ul className="list">
+            {detail.data.items.map((item) => {
+              const income = item.kind === 'income';
+              return (
+                <li key={item.id}>
+                  <Link to={projectionItemHref(item)} className="row-link">
+                    <span className="row-link__main">
+                      <span className="row-link__title">{item.description}</span>
+                      <span className="row-link__meta">
+                        {formatDate(item.date)}
+                        {item.overdue && <span className="pill pill--overdue">Vencido</span>}
+                      </span>
+                    </span>
+                    <strong className={`num ${income ? 'income' : 'expense'}`}>
+                      {money(income ? item.amount : -item.amount, hidden, true)}
+                    </strong>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }

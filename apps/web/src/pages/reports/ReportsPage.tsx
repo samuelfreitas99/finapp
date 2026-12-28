@@ -2,11 +2,13 @@ import { addYearMonths, parseYearMonth } from '@finapp/core';
 import type { ByCategoryReport, Debt } from '@finapp/shared';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { BarChart } from '../../components/BarChart';
 import { PageHeader } from '../../components/PageHeader';
 import { currentMonth, monthLabel } from '../../lib/dates';
 import { compactBRL, formatDate, money, monthShort } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
+import { categoryReportHref } from '../../lib/links';
 import {
   useDebts,
   useReportByCategory,
@@ -96,25 +98,27 @@ function CategoryTab() {
           <ul className="report-bars">
             {data.items.map((i) => (
               <li key={i.id}>
-                <div className="report-bars__head">
-                  <span>{i.name}</span>
-                  <span className="num">
-                    {money(i.amount, hidden)} · {pct(i.share)}
-                  </span>
-                </div>
-                <span
-                  className="progress"
-                  role="img"
-                  aria-label={`${i.name}: ${pct(i.share)} do total`}
-                >
+                <Link to={categoryReportHref(i.id, month, kind)} className="report-bar-link">
+                  <div className="report-bars__head">
+                    <span>{i.name}</span>
+                    <span className="num">
+                      {money(i.amount, hidden)} · {pct(i.share)}
+                    </span>
+                  </div>
                   <span
-                    className="budget-bar"
-                    style={{
-                      width: `${Math.max(2, Math.round(i.share * 100))}%`,
-                      background: 'var(--series-1)',
-                    }}
-                  />
-                </span>
+                    className="progress"
+                    role="img"
+                    aria-label={`${i.name}: ${pct(i.share)} do total`}
+                  >
+                    <span
+                      className="budget-bar"
+                      style={{
+                        width: `${Math.max(2, Math.round(i.share * 100))}%`,
+                        background: 'var(--series-1)',
+                      }}
+                    />
+                  </span>
+                </Link>
               </li>
             ))}
           </ul>

@@ -18,6 +18,7 @@ import { categoryIcon } from '../../lib/category-icons';
 import { monthLabel, today } from '../../lib/dates';
 import { formatDate, money, monthShort } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
+import { transactionHref } from '../../lib/links';
 import {
   useAccounts,
   useCards,
@@ -349,7 +350,7 @@ function InvoiceView({
               const refund = t.type === 'income';
               return (
                 <li key={t.id}>
-                  <Link to={`/lancamentos/${t.id}`} className="row-link">
+                  <Link to={transactionHref(t, { context: 'invoice' })} className="row-link">
                     <span
                       className="avatar"
                       style={{

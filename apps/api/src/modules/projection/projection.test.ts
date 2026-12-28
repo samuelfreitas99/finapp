@@ -225,4 +225,22 @@ describe.skipIf(!testDatabaseUrl)('projection API (integration)', () => {
     const home = (await api('GET', '/dashboard')).json();
     expect(home.forecastBalance).toBe(octAfter.closingBalance);
   });
+
+  it('lists month items with navigation targets in GET /projection/month/:ym', async () => {
+    const oct = (await api('GET', '/projection/month/2026-10')).json();
+    expect(oct.month).toBe('2026-10');
+    expect(
+      oct.items.some(
+        (i: { kind: string; cardId: string | null }) => i.kind === 'invoice' && Boolean(i.cardId),
+      ),
+    ).toBe(true);
+    expect(oct.items.some((i: { overdue: boolean }) => i.overdue)).toBe(true);
+
+    const nov = (await api('GET', '/projection/month/2026-11')).json();
+    expect(nov.items.every((i: { overdue: boolean }) => !i.overdue)).toBe(true);
+    expect(
+      nov.items.some((i: { installmentPlanId: string | null }) => Boolean(i.installmentPlanId)),
+    ).toBe(true);
+    expect((await api('GET', '/projection/month/2026-13')).statusCode).toBe(400);
+  });
 });

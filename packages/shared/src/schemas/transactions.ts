@@ -131,8 +131,16 @@ export const transactionSchema = z.object({
   /** Item de cartão: o cartão e a fatura (sem conta). */
   cardId: z.uuid().nullable(),
   invoiceId: z.uuid().nullable(),
+  /** Mês da fatura (`YYYY-MM`) quando for item de cartão ou pagamento de fatura. */
+  invoiceMonth: z.string().nullable(),
+  /** Cartão da fatura paga (quando for pagamento de fatura em conta). */
+  invoiceCardId: z.uuid().nullable(),
+  invoicePaymentId: z.uuid().nullable(),
   installmentPlanId: z.uuid().nullable(),
   installmentNumber: z.int().nullable(),
+  /** Parcela de dívida ligada a este lançamento (e a dívida correspondente). */
+  debtInstallmentId: z.uuid().nullable(),
+  debtId: z.uuid().nullable(),
   /** Parcela antecipada para a fatura aberta. */
   anticipated: z.boolean(),
   /** Gerado por uma recorrência. */

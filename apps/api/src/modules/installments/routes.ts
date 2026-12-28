@@ -33,7 +33,7 @@ import { accountForEntry } from '../accounts/service';
 import { cardForEntry, cardLedger, ensureInvoice, findCard, type CardRow } from '../cards/service';
 import { categoryForEntry } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
-import { tagsOf, toTransaction, type TransactionRow } from '../transactions/service';
+import { enrichTransactions, type TransactionRow } from '../transactions/service';
 
 type PlanBody = z.output<typeof installmentPlanBodySchema>;
 type PlanRow = typeof installmentPlans.$inferSelect;
@@ -271,11 +271,7 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
 
   const detail = async (spaceId: string, id: string): Promise<InstallmentPlanDetail> => {
     const { plan, entries } = await toPlan(await findPlan(spaceId, id));
-    const tagMap = await tagsOf(
-      db,
-      entries.map((e) => e.id),
-    );
-    return { ...plan, entries: entries.map((e) => toTransaction(e, tagMap.get(e.id) ?? [])) };
+    return { ...plan, entries: await enrichTransactions(db, entries) };
   };
 
   app.get('/installment-plans', async (request) => {

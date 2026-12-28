@@ -8,6 +8,7 @@ import { TopBar } from '../layout/AppLayout';
 import { dayLabel, monthLabel } from '../lib/dates';
 import { money, monthShort } from '../lib/format';
 import { useHiddenValues } from '../lib/hidden-values';
+import { transactionHref } from '../lib/links';
 import { useAccounts, useCards, useConsolidated, useDashboard } from '../lib/queries';
 import { errorText } from './transactions/EntryForm';
 
@@ -179,7 +180,7 @@ export function HomePage() {
               const income = t.type === 'income' || t.type === 'transfer_in';
               return (
                 <li key={t.id}>
-                  <Link to={`/lancamentos/${t.id}`} className="row-link">
+                  <Link to={transactionHref(t)} className="row-link">
                     <span className={late ? 'date-tile date-tile--late' : 'date-tile'}>
                       <strong className="num">{String(day).padStart(2, '0')}</strong>
                       <span>{monthShort(m)}</span>

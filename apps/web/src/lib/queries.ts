@@ -11,6 +11,7 @@ import type {
   DebtPreview,
   UpdateDebtBody,
   Projection,
+  ProjectionMonthDetail,
   Attachment,
   SimulatePayoff,
   IndexValue,
@@ -521,6 +522,15 @@ export function useProjection(months: number) {
   return useQuery({
     queryKey: [...keys.transactions(spaceId), 'projection', months],
     queryFn: () => api<Projection>(spacePath(spaceId, `/projection?months=${months}`)),
+  });
+}
+
+export function useProjectionMonth(month: string | undefined) {
+  const spaceId = useSpaceId();
+  return useQuery({
+    queryKey: [...keys.transactions(spaceId), 'projection-month', month],
+    queryFn: () => api<ProjectionMonthDetail>(spacePath(spaceId, `/projection/month/${month}`)),
+    enabled: Boolean(month),
   });
 }
 

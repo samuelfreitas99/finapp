@@ -9,15 +9,27 @@ import {
 import type { UpcomingInvoice } from '@finapp/shared';
 import { and, eq, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { accounts, creditCards, transactions } from '../../db/schema';
+import { accounts, creditCards, debtInstallments, transactions } from '../../db/schema';
 import { balancesFor } from '../accounts/service';
 import { cardLedger } from '../cards/service';
+
+export interface DetailedProjectionEntry extends ProjectionEntry {
+  id: string;
+  description: string;
+  transactionId: string | null;
+  debtId: string | null;
+  installmentPlanId: string | null;
+  cardId: string | null;
+  invoiceMonth: string | null;
+}
 
 export interface CollectedProjection {
   /** Saldo atual somado das contas ativas que entram nos totais. */
   startingBalance: Cents;
   /** Entradas previstas (contas incluídas nos totais + faturas a pagar) até `until`. */
   entries: ProjectionEntry[];
+  /** Mesmas entradas com metadados para detalhamento e navegação (`GET /projection/month/:ym`). */
+  detailed: DetailedProjectionEntry[];
   /** Faturas com restante > 0 e vencimento até `until`. */
   unpaidInvoices: UpcomingInvoice[];
 }
@@ -49,7 +61,7 @@ export async function collectProjectionEntries(
   const startingBalance = [...balances.values()].reduce((s, b) => s + b.current, 0);
   const includedIds = new Set(accountRows.map((a) => a.id));
 
-  const entries: ProjectionEntry[] = [];
+  const detailed: DetailedProjectionEntry[] = [];
   if (accountRows.length) {
     const [planned, plannedTransfers] = await Promise.all([
       db
@@ -70,11 +82,13 @@ export async function collectProjectionEntries(
         ),
       db
         .select({
+          id: transactions.id,
           transferId: transactions.transferId,
           accountId: transactions.accountId,
           type: transactions.type,
           date: transactions.date,
           amount: transactions.amount,
+          description: transactions.description,
         })
         .from(transactions)
         .where(
@@ -88,10 +102,23 @@ export async function collectProjectionEntries(
           ),
         ),
     ]);
+    const debtInstIds = [
+      ...new Set(planned.map((p) => p.debtInstallmentId).filter((id): id is string => Boolean(id))),
+    ];
+    const debtRows = debtInstIds.length
+      ? await db
+          .select({ id: debtInstallments.id, debtId: debtInstallments.debtId })
+          .from(debtInstallments)
+          .where(inArray(debtInstallments.id, debtInstIds))
+      : [];
+    const debtByInst = new Map(debtRows.map((d) => [d.id, d.debtId]));
+
     for (const p of planned) {
-      entries.push({
+      detailed.push({
+        id: p.id,
         date: p.date,
         amount: p.amount,
+        description: p.description,
         kind:
           p.type === 'income'
             ? 'income'
@@ -100,23 +127,44 @@ export async function collectProjectionEntries(
               : p.installmentPlanId || p.debtInstallmentId
                 ? 'debt'
                 : 'other_expense',
+        transactionId: p.id,
+        debtId: p.debtInstallmentId ? (debtByInst.get(p.debtInstallmentId) ?? null) : null,
+        installmentPlanId: p.installmentPlanId,
+        cardId: null,
+        invoiceMonth: null,
       });
     }
-    const byTransfer = new Map<string, TransferLegLike[]>();
+    type TransferLegRow = TransferLegLike & { id: string; description: string };
+    const byTransfer = new Map<string, TransferLegRow[]>();
     for (const leg of plannedTransfers) {
       if (!leg.transferId || (leg.type !== 'transfer_in' && leg.type !== 'transfer_out')) continue;
       const list = byTransfer.get(leg.transferId) ?? [];
       list.push({
+        id: leg.id,
         accountId: leg.accountId,
         type: leg.type,
         date: leg.date,
         amount: leg.amount,
+        description: leg.description,
       });
       byTransfer.set(leg.transferId, list);
     }
-    for (const legs of byTransfer.values()) {
+    for (const [transferId, legs] of byTransfer) {
       const entry = classifyPlannedTransfer(legs, includedIds);
-      if (entry) entries.push(entry);
+      if (!entry) continue;
+      const leg = legs.find((l) =>
+        entry.kind === 'other_expense' ? l.type === 'transfer_out' : l.type === 'transfer_in',
+      );
+      detailed.push({
+        ...entry,
+        id: `transfer-${transferId}`,
+        description: leg?.description ?? 'Transferência',
+        transactionId: leg?.id ?? null,
+        debtId: null,
+        installmentPlanId: null,
+        cardId: null,
+        invoiceMonth: null,
+      });
     }
   }
 
@@ -129,7 +177,18 @@ export async function collectProjectionEntries(
     const ledger = await cardLedger(db, card, today, { to: lastMonth });
     for (const row of ledger.rows) {
       if (row.remaining > 0 && row.dueDate <= until) {
-        entries.push({ date: row.dueDate, amount: row.remaining, kind: 'invoice' });
+        detailed.push({
+          id: `inv-${card.id}-${row.referenceMonth}`,
+          date: row.dueDate,
+          amount: row.remaining,
+          kind: 'invoice',
+          description: `Fatura ${card.name}`,
+          transactionId: null,
+          debtId: null,
+          installmentPlanId: null,
+          cardId: card.id,
+          invoiceMonth: row.referenceMonth,
+        });
         unpaidInvoices.push({
           cardId: card.id,
           cardName: card.name,
@@ -143,5 +202,10 @@ export async function collectProjectionEntries(
     }
   }
 
-  return { startingBalance, entries, unpaidInvoices };
+  const entries: ProjectionEntry[] = detailed.map(({ date, amount, kind }) => ({
+    date,
+    amount,
+    kind,
+  }));
+  return { startingBalance, entries, detailed, unpaidInvoices };
 }
