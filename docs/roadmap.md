@@ -1,6 +1,6 @@
 # Roadmap e progresso
 
-**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 10 concluída** (Fases 1–10; pendentes só o uso real e, para abrir ao público, o cadastro aberto com Turnstile).
+**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 11** (plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
 
 Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arquitetura.md, API = api.md, DS = design.md.
 
@@ -102,6 +102,48 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
   - [x] Política de privacidade e termos de uso (LGPD): `/privacidade` e `/termos`, públicas; texto simples, **sem revisão jurídica** (recomendada antes de abrir a estranhos)
   - [x] Backup externo (offsite): Google Drive, cópia diária após o backup local, restauração testada
   - [ ] Cadastro aberto com Cloudflare Turnstile (só quando sair do convite)
+
+## Fase 11: Confiabilidade dos números (ver `plano-fase-11.md`)
+- [ ] 11.1 Itens de cartão efetivados na data (job) e fora dos "vencidos" (ADR-020)
+- [ ] 11.10 Teste de consistência Início x Planejamento x Relatórios x Orçamentos
+- [ ] 11.2 Previsto e "a pagar no mês" do Início com a mesma fonte do Planejamento (ADR-021)
+- [ ] 11.3 Vencidos explícitos na projeção
+- [ ] 11.4 Transferências com contas fora dos totais na projeção
+- [ ] 11.5 Pagamento de fatura no extrato de conta vira categoria técnica
+- [ ] 11.6 Fatura que importa (core) e tela de Cartões sem risco de pagar a errada
+- [ ] 11.7 Aviso de cartão sem conta de pagamento
+- [ ] 11.8 Navegação inteligente (dívida, parcelamento, fatura, categoria, mês)
+- [ ] 11.9 Editar parcelamento e cadastro ancorado na fatura (ADR-022)
+
+## Fase 12: Importação inteligente e "Colocar em dia"
+- [ ] 12.1 Classificador de linhas do extrato (core) + código do banco nas contas + "como você aparece nos extratos"
+- [ ] 12.2 Transferências entre minhas contas (par automático, "Converter em transferência")
+- [ ] 12.3 Pagamento de fatura ligado à fatura certa ("Converter em pagamento de fatura")
+- [ ] 12.4 Parcelamentos criados/ligados/corrigidos na importação da fatura
+- [ ] 12.5 Saldo do banco x app com explicação da diferença
+- [ ] 12.6 Assistente "Colocar em dia" (`/em-dia`)
+- [ ] 12.7 Categorização por histórico (`pg_trgm`)
+- [ ] 12.8 Lembrete opcional de importar
+
+## Fase 13: Contas de passagem, caixinhas e transferências programadas
+- [ ] 13.1 Caixinhas dentro das contas (ADR-023)
+- [ ] 13.2 Transferência recorrente
+- [ ] 13.3 Cobertura de débitos (aviso + transferir com um toque)
+
+## Fase 14: Organização e telas
+- [ ] 14.1 Início revisado ("Precisa da sua atenção", gastos por categoria, menor saldo previsto)
+- [ ] 14.2 Tela "Compromissos" por mês e Parcelamentos com filtros
+- [ ] 14.3 Planejamento: itens do mês, gasto médio do cartão, pior caso do imóvel
+- [ ] 14.4 Lançamentos: filtro de atrasados e seleção múltipla
+
+## Fase 15: IA local (opcional, ADR-024)
+- [ ] 15.1 Ollama no compose (perfil `ai`, CPU limitada) + medição no servidor
+- [ ] 15.2 Categorização assistida na importação
+- [ ] 15.3 Lançamento por texto (parser sem IA, IA como reserva)
+- [ ] 15.4 Extrato em PDF (se fizer falta)
+
+## Fase 16: Limpeza dos dados reais (Samuel, pelo app; checklist em `plano-fase-11.md`)
+- [ ] Dados de produção conferidos e em dia
 
 ## Dúvidas em aberto
 - Imóvel com entrega incerta: a projeção usa a **previsão** de entrega; o "pior caso" (prazo do contrato) ainda não tem visão própria no Planejamento.
@@ -214,3 +256,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 03/10/2026: backup externo ligado: `OFFSITE_REMOTE=gdrive:finapp-backup` (Drive do contato.finappoficial, escopo `drive.file`), `rclone.conf` em `/srv/finapp-backups/rclone`; primeira cópia feita e restauração conferida a partir do Drive (restic snapshots + pg_restore -l) (Claude).
 - 03/10/2026: conciliação mais tolerante (previsto até 10 dias; parcela de dívida/carnê aceita até 30% de diferença: correção, juros de atraso, desconto); Lançamentos filtra por conta **ou cartão** e por categoria (com subcategorias); passo "Importe os extratos e as faturas" nos primeiros passos (`dashboard.hasImports`); dica "cadastre cada compromisso uma vez só" na importação (Claude).
 - 03/10/2026: importação traz também itens de antes do começo da conta ("Trazer também", `extendStart`: recua `initial_date` e recalcula o saldo inicial sem mudar o saldo de hoje); rodapé da importação com plural e botão em linha própria (Claude).
+- 28/12/2026: diagnóstico pós-pausa (código + dados de produção, só leitura) e plano das Fases 11–16 em `docs/plano-fase-11.md` (bugs de parcelas de cartão sempre previstas, previsto do Início sem faturas, parcelamento deslocado no Mercado Pago, importação de transferências/pagamento de fatura, "Colocar em dia", caixinhas, IA local) (Claude Opus via Antigravity).
