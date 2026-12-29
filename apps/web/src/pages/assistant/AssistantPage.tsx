@@ -113,32 +113,27 @@ export function AssistantPage() {
       )}
 
       {messages.length > 0 && (
-        <section className="card card--pad stack" aria-live="polite">
+        <section className="card card--pad chat-thread" aria-live="polite">
           {messages.map((m, idx) => (
-            <div
-              key={idx}
-              style={{
-                alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                maxWidth: '90%',
-                padding: '10px 12px',
-                borderRadius: 12,
-                background:
-                  m.role === 'user'
-                    ? 'var(--color-primary, #2563eb)'
-                    : 'var(--color-surface-2, #f1f5f9)',
-                color: m.role === 'user' ? '#fff' : 'inherit',
-              }}
-            >
-              <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{m.content}</p>
+            <div key={idx} className={`chat-bubble chat-bubble--${m.role}`}>
+              <p>{m.content}</p>
               {m.toolsUsed && m.toolsUsed.length > 0 && (
-                <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
-                  Consultou: {m.toolsUsed.join(', ')}
-                </p>
+                <div className="chat-tools">
+                  {m.toolsUsed.map((tool) => (
+                    <span key={tool} className="ai-badge">
+                      {tool}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
           ))}
           {ask.isPending && (
-            <p className="muted" role="status">
+            <p
+              className="muted"
+              role="status"
+              style={{ display: 'flex', gap: 6, alignItems: 'center' }}
+            >
               <MessageSquare size={14} aria-hidden="true" /> Consultando seus dados e preparando a
               resposta…
             </p>
@@ -146,10 +141,9 @@ export function AssistantPage() {
         </section>
       )}
 
-      <form className="card card--pad row" style={{ gap: 8 }} onSubmit={onSubmit}>
+      <form className="card card--pad inline-bar" onSubmit={onSubmit}>
         <input
           className="input"
-          style={{ flex: 1 }}
           placeholder="Pergunte sobre gastos, faturas, projeção…"
           aria-label="Pergunta para o assistente"
           value={input}

@@ -63,7 +63,7 @@ export function InsightsPage() {
       {data && (
         <>
           <section className="card card--pad stack">
-            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="section-head">
               <h2>Resumo do mês ({data.month})</h2>
               <button
                 type="button"
@@ -74,7 +74,7 @@ export function InsightsPage() {
                 <Sparkles size={16} aria-hidden="true" /> Gerar explicação com IA
               </button>
             </div>
-            <div className="stats">
+            <div className="stat-row">
               <div className="stat">
                 <span className="muted">Receitas realizadas</span>
                 <strong className="num income">{money(data.currentIncome, hidden)}</strong>
@@ -104,9 +104,11 @@ export function InsightsPage() {
           </section>
 
           <section className="card card--pad stack">
-            <h2 className="row" style={{ gap: 8, alignItems: 'center' }}>
-              <AlertTriangle size={18} aria-hidden="true" /> Comportamento e alertas
-            </h2>
+            <div className="section-head">
+              <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <AlertTriangle size={18} aria-hidden="true" /> Comportamento e alertas
+              </h2>
+            </div>
             {data.behavior.categorySpikes.length === 0 &&
             data.behavior.recurringIncreases.length === 0 &&
             data.behavior.outliers.length === 0 ? (
@@ -138,9 +140,11 @@ export function InsightsPage() {
           </section>
 
           <section className="card card--pad stack">
-            <h2 className="row" style={{ gap: 8, alignItems: 'center' }}>
-              <TrendingUp size={18} aria-hidden="true" /> Padrões recorrentes detectados
-            </h2>
+            <div className="section-head">
+              <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <TrendingUp size={18} aria-hidden="true" /> Padrões recorrentes detectados
+              </h2>
+            </div>
             <p className="muted">
               São padrões estimados a partir do histórico (aceita valores variáveis como salário,
               luz e água). Nada é lançado automaticamente.
@@ -151,45 +155,57 @@ export function InsightsPage() {
               </p>
             ) : (
               <ul className="list">
-                {data.recurringPatterns.map((p) => (
-                  <li key={p.key} className="list__row">
-                    <div>
-                      <strong>{p.description}</strong>
-                      <div className="muted">
-                        {p.type === 'income' ? 'Receita' : 'Despesa'} {FREQ_LABEL[p.frequency]} ·
-                        dia aprox. {p.approxDay} · {p.occurrences}x
-                        {p.isVariable
-                          ? ` · variável (${money(p.minAmount, hidden)} a ${money(p.maxAmount, hidden)})`
-                          : ''}
-                        {' · '}próxima estimativa: {formatDate(p.nextEstimatedDate)}
+                {data.recurringPatterns.map((p) => {
+                  const qs = new URLSearchParams({
+                    tipo: p.type === 'income' ? 'receita' : 'despesa',
+                    desc: p.description,
+                    valor: String(p.averageAmount),
+                    dia: String(p.approxDay),
+                    variavel: p.isVariable ? '1' : '0',
+                    ...(p.categoryId ? { cat: p.categoryId } : {}),
+                  }).toString();
+                  return (
+                    <li key={p.key} className="pattern-row">
+                      <div className="pattern-row__main">
+                        <strong>{p.description}</strong>
+                        <span className="muted">
+                          {p.type === 'income' ? 'Receita' : 'Despesa'} {FREQ_LABEL[p.frequency]} ·
+                          dia aprox. {p.approxDay} · {p.occurrences}x
+                          {p.isVariable
+                            ? ` · variável (${money(p.minAmount, hidden)} a ${money(p.maxAmount, hidden)})`
+                            : ''}
+                          {' · '}próxima estimativa: {formatDate(p.nextEstimatedDate)}
+                        </span>
                       </div>
-                    </div>
-                    <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-                      <span className={`num ${p.type === 'income' ? 'income' : 'expense'}`}>
-                        ~{money(p.averageAmount, hidden)}
-                      </span>
-                      {p.alreadyRegistered ? (
-                        <span className="chip">Já cadastrada</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn--ghost"
-                          onClick={() => navigate('/fixas/nova')}
-                        >
-                          Criar fixa
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                      <div className="pattern-row__side">
+                        <span className={`num ${p.type === 'income' ? 'income' : 'expense'}`}>
+                          ~{money(p.averageAmount, hidden)}
+                        </span>
+                        {p.alreadyRegistered ? (
+                          <span className="ai-badge">Já cadastrada</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn--ghost"
+                            onClick={() => navigate(`/fixas/nova?${qs}`)}
+                          >
+                            Criar fixa
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
 
           <section className="card card--pad stack">
-            <h2 className="row" style={{ gap: 8, alignItems: 'center' }}>
-              <Calculator size={18} aria-hidden="true" /> Simulador “E se…” (estimativa)
-            </h2>
+            <div className="section-head">
+              <h2 style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <Calculator size={18} aria-hidden="true" /> Simulador “E se…” (estimativa)
+              </h2>
+            </div>
             <div className="field-row">
               <label className="field">
                 <span>Cenário</span>

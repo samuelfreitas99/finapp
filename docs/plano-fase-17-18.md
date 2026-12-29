@@ -8,7 +8,7 @@ Documento de acompanhamento para manter continuidade entre sessões e assistente
   - Seletor "Fatura de" em `ImportPage.tsx` ampliado para os últimos **12 meses**, sempre incluindo `initialMonth` da URL (ex.: `2026-06`) e opção de mês livre (`<input type="month">`).
   - Suporte a `?retorno=` (somente caminho interno começando com `/`) em `ImportPage.tsx` e `CardFormPage.tsx`, voltando automaticamente ao passo certo do `/em-dia` (invalidando `['catch-up']`).
   - Em `CatchUpPage.tsx`: resumo visual no topo do que ainda falta por categoria (`Faturas`, `Contas`, `Vencidos`, `Variáveis`) e botão **"Ver fatura"** em cada fatura pendente para permitir inspecionar/corrigir sem precisar importar o arquivo.
-- [ ] **17.2 Movimentações especiais na UI + pré-preenchimento de fixas + revisão CSS** (`feat/ux-special-movements`)
+- [x] **17.2 Movimentações especiais na UI + pré-preenchimento de fixas + revisão CSS** (`feat/ux-special-movements`)
   - Classes oficiais em `apps/web/src/styles/app.css`: `.inline-bar`, `.ai-badge`, `.chat-*`, `.home-shortcuts`, `.pattern-row`.
   - Alinhamento e espaçamentos revisados em `InsightsPage.tsx`, `AssistantPage.tsx`, `EntryPages.tsx`, `ImportPage.tsx` e `CatchUpPage.tsx`.
   - Seletor de **despesa original** ao lançar/editar **Reembolso** em `EntryForm.tsx` / `EntryPages.tsx` (enviando `reimbursesTransactionId`).

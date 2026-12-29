@@ -24,6 +24,7 @@ import {
   useSettleTransaction,
   useSpaceId,
   useTransaction,
+  useTransactions,
   useUpdateTransaction,
 } from '../../lib/queries';
 import { Attachments } from './Attachments';
@@ -69,6 +70,7 @@ export function NewEntryPage() {
   const accounts = useAccounts();
   const cards = useCards();
   const categories = useCategories();
+  const recentExpensesQuery = useTransactions({ type: 'expense', status: 'settled' });
   const createTx = useCreateTransaction();
   const createTransfer = useCreateTransfer();
   const createPlan = useCreatePlan();
@@ -203,6 +205,9 @@ export function NewEntryPage() {
       ...(cardId ? { cardId } : { accountId: s.accountId }),
       categoryId: s.specialKind ? null : s.categoryId,
       ...(s.specialKind ? { specialKind: s.specialKind } : {}),
+      ...(s.specialKind === 'reimbursement' && s.reimbursesTransactionId
+        ? { reimbursesTransactionId: s.reimbursesTransactionId }
+        : {}),
       description: describe(s, category?.name),
       paymentMethod: cardId ? null : s.pix ? 'pix' : null,
       pixCounterparty: !cardId && s.pix ? s.pixCounterparty.trim() || null : null,
@@ -288,8 +293,7 @@ export function NewEntryPage() {
       <PageHeader title="Novo lançamento" back="/" />
       <section className="card card--pad stack" style={{ marginBottom: 12 }}>
         <form
-          className="row"
-          style={{ gap: 8, alignItems: 'center' }}
+          className="inline-bar"
           onSubmit={(e) => {
             e.preventDefault();
             void parseText();
@@ -297,7 +301,6 @@ export function NewEntryPage() {
         >
           <input
             className="input"
-            style={{ flex: 1 }}
             aria-label="Lançamento por texto"
             placeholder="Ex.: Gastei 52,90 no mercado hoje pelo Nubank"
             value={quickText}
@@ -350,6 +353,7 @@ export function NewEntryPage() {
         accounts={list}
         cards={cardList}
         categories={cats}
+        recentExpenses={recentExpensesQuery.data?.pages.flatMap((p) => p.items) ?? []}
         pending={
           createTx.isPending ||
           createTransfer.isPending ||
@@ -526,6 +530,7 @@ export function EditEntryPage() {
   const accounts = useAccounts({ includeArchived: true });
   const cards = useCards({ includeArchived: true });
   const categories = useCategories();
+  const recentExpensesQuery = useTransactions({ type: 'expense', status: 'settled' });
   const update = useUpdateTransaction(id);
   const remove = useDeleteTransaction();
   const navigate = useNavigate();
@@ -664,9 +669,14 @@ export function EditEntryPage() {
           installments: 1,
           firstDueDate: '',
           adjust: 'none',
+          reimbursesTransactionId: t.reimbursesTransactionId ?? null,
+          specialKind: t.reimbursesTransactionId ? 'reimbursement' : null,
         }}
         accounts={accounts.data ?? []}
         categories={categories.data ?? []}
+        recentExpenses={(recentExpensesQuery.data?.pages.flatMap((p) => p.items) ?? []).filter(
+          (ex) => ex.id !== t.id,
+        )}
         pending={update.isPending}
         error={update.error}
         submitLabel="Salvar alterações"
@@ -686,7 +696,12 @@ export function EditEntryPage() {
                 : {
                     ...common,
                     accountId: s.accountId,
-                    categoryId: s.categoryId,
+                    categoryId: s.specialKind ? null : s.categoryId,
+                    ...(s.specialKind !== undefined ? { specialKind: s.specialKind } : {}),
+                    reimbursesTransactionId:
+                      s.specialKind === 'reimbursement'
+                        ? (s.reimbursesTransactionId ?? null)
+                        : null,
                     paymentMethod: s.pix
                       ? 'pix'
                       : t.paymentMethod === 'pix'
