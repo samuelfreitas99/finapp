@@ -104,3 +104,19 @@ docker compose -f infra/docker-compose.yml up -d api
 - **15.6 (`4cb1096`):** `packages/core/src/quick-entry/`, `packages/shared/src/schemas/quick-entry.ts`, `apps/api/src/modules/quick-entry/`, barra de linguagem natural em `/lancar` (`EntryPages.tsx`) com parser determinístico primeiro e IA como reserva.
 - **15.7 (`d23493f`):** `packages/shared/src/schemas/assistant.ts`, `apps/api/src/modules/assistant/` (8 ferramentas somente-leitura escopadas por `space_id`, zero SQL arbitrário), tela `/assistente` (`AssistantPage.tsx`) com perguntas rápidas, chips de ferramentas e fallback limpo quando desligada/indisponível.
 - **15.8 (`626e07a`):** `unpdf` (bundle CJS single-file verificado), `packages/core/src/import/pdf.ts`, `apps/api/src/modules/import/pdf-extract.ts`, `format: 'pdf'` em `POST /import/preview` (parser determinístico + IA reserva), suporte `.pdf` em `ImportPage.tsx`, `pdf.test.ts` e `pdf-import.test.ts`.
+
+## Evolução — Fase 18 (Visão local, memória individual e chat persistente)
+
+### Benchmark real de visão (`qwen3.5:4b`, comprovante Pix sintético, 29/12/2026)
+
+- Imagem PNG sintética `432×288` (`COMPROVANTE PIX`, `VALOR: R$ 47,50`, `PADARIA CENTRAL`, `DATA: 29/12/2026`, `BANCO: NUBANK`) enviada de `finapp-api` para `http://ollama:11434/api/chat` com `think: false`, `num_ctx: 4096`, `num_predict: 320`.
+- **Latência:** `37,7 s` (incluindo carga do modelo em CPU; `165` tokens de entrada, `56` de saída).
+- **Acurácia:** **4/4 campos exatos** (`valor: 47.5`, `data: "2026-12-29"`, `banco: "Nubank"`, `estabelecimento: "Padaria Central"`).
+- **Memória:** `3,68 GiB / 6 GiB` (`61,37%`), `293% CPU` — folga confortável dentro de `mem_limit: 6g`.
+
+### Resumo de entregas da Fase 18
+
+- **18.1 (`b862193`):** migração `0033_ai_memories_and_chat.sql` (`ai_memories`, `ai_conversations`, `ai_messages` com `DEFAULT gen_random_uuid()`), CRUD `/api/spaces/:spaceId/ai/memories` isolado por `(space_id, user_id)`, aprendizado automático deduplicado e mascarado (PII) na importação, injeção controlada no `ai-import` e no assistente.
+- **18.2 (`84c3992`):** histórico persistente de conversas no `/assistente` (`GET/DELETE /assistant/conversations`), aba **Memória**, atalhos rápidos na Home (`Assistente IA` e `Análises e simulador`) e botão opcional **"Orientação da IA sobre o que falta"** em `/em-dia` (`GET /catch-up/summary-ai`).
+- **18.3 (`889e065`):** `parseReceiptImage` em `AiProvider` (`ollama.ts` com `images: [base64]`, `think: false`, `num_ctx: 4096`, Zod), `POST /quick-entry/parse-image` (retorna apenas prévia; `400 ai_disabled` / `400 receipt_unreadable`), redimensionamento no cliente (`<canvas>`, máx. 1024 px JPEG 0.82) e botão **Comprovante** em `/lancar`.
+- **18.4 (`5fd5ee2`):** função pura `suggestBudgets` em `packages/core/src/insights` (categorias com ≥ 2 dos últimos 3 meses, média +5% arredondada para cima em R$ 10), `GET /budgets/suggestions`, UI **"Sugerir limites"** em `BudgetsPage.tsx`, e enriquecimento opcional de 1 frase curta nos resumos semanal/mensal de push (`apps/api/src/jobs/summaries.ts`, fallback silencioso).

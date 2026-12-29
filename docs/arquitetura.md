@@ -137,8 +137,10 @@ Domínio próprio: roteiro completo em `docs/trocar-dominio.md` (script do túne
 - Toda consulta filtrada por `space_id` do usuário autenticado (testes de autorização obrigatórios por módulo).
 - Repositório privado recomendado.
 
-## IA local opcional (Fase 15, ADR-024)
+## IA local opcional (Fases 15 e 18, ADR-024)
 - Serviço `ollama` em `infra/docker-compose.yml` no perfil `ai`, **sem porta publicada no host** (somente rede interna `http://ollama:11434`), `OLLAMA_NO_CLOUD=1`, `cpus: '4.0'`, `mem_limit: 6g`, volume `ollama_data`.
 - Provedor desacoplado em `apps/api/src/ai/` (`none` padrão, `ollama` com `think: false`, `num_ctx: 4096`, timeout e validação Zod).
-- Mascaramento PII (`redact.ts`) antes de enviar descrições bancárias ao modelo; logs sem valores ou descrições financeiras.
-- Assistente conversacional (`/assistente`) usa exclusivamente 8 ferramentas determinísticas somente-leitura presas ao `space_id` autenticado.
+- Mascaramento PII (`redact.ts`) antes de enviar descrições bancárias ao modelo; logs sem valores, imagens ou descrições financeiras.
+- Assistente conversacional (`/assistente`) usa exclusivamente 8 ferramentas determinísticas somente-leitura presas ao `space_id` autenticado, com histórico persistente e **memória individual por `(space_id, user_id)`** (isolada inclusive em espaços compartilhados).
+- Leitura de comprovantes Pix e cupons fiscais por imagem (`POST /quick-entry/parse-image`) usa visão local do `qwen3.5:4b` com redimensionamento no browser (máx. 1024 px, JPEG 0.82), retornando apenas prévia para confirmação.
+- Sugestões de orçamentos (`GET /budgets/suggestions`) são 100% determinísticas (`packages/core/src/insights`); resumos semanal/mensal de push aceitam 1 frase curta opcional da IA com fallback silencioso para o texto determinístico.

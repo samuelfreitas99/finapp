@@ -92,6 +92,9 @@ Grupos de racha **não** pertencem a um espaço: o acesso é por `split_particip
 | `audit_log` | id, space_id, user_id, entity_type, entity_id, action, before (jsonb, hoje sempre nulo), after (jsonb: corpo enviado sem campos sensíveis), at |
 | `import_batches` (V2) | id, space_id, account_id/card_id, source, file_name, created_at; `transactions.import_batch_id`, `external_id` |
 | `ai_import_batches` | id, space_id, status (`pending`/`done`/`failed`), result_json (jsonb com sugestões da IA), error, created_at, completed_at (migração `0032`) |
+| `ai_memories` | id (`DEFAULT gen_random_uuid()`), space_id, user_id, kind (`preference`/`habit`/`rule_note`/`profile`), content, source (`user`/`learned`), active, created_at, updated_at, deleted_at; índice `(space_id, user_id, deleted_at)` — isolado por usuário mesmo em espaços compartilhados (migração `0033`) |
+| `ai_conversations` | id (`DEFAULT gen_random_uuid()`), space_id, user_id, title, created_at, updated_at, deleted_at; índice `(space_id, user_id, updated_at)` (migração `0033`) |
+| `ai_messages` | id (`DEFAULT gen_random_uuid()`), conversation_id (FK cascade para `ai_conversations`), role (`user`/`assistant`), content, tools_used (jsonb), mode, created_at; índice `(conversation_id, created_at)` (migração `0033`) |
 
 ### Movimentações especiais (migração `0031`)
 - `categories.system_key`: inclui `reimbursement` ("Reembolso (abate despesa)") e `third_party` ("Terceiros (em trânsito)").

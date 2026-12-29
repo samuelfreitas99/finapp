@@ -228,6 +228,7 @@ Para cada mês dos próximos 12 (configurável até 36):
 ## 8. Orçamentos e metas
 
 - **Orçamento**: limite mensal por categoria (ou grupo). `consumido` = despesas da categoria na competência do mês (cartão pela fatura). Alertas em 80% e 100%. Opção de acumular sobra para o mês seguinte.
+- **Sugestão de limites (`suggestBudgets`, Fase 18.4)**: determinística — para cada categoria principal de despesa sem orçamento e com gastos em pelo menos 2 dos últimos 3 meses, calcula a média dos meses com gasto, soma 5% de margem e arredonda para cima no múltiplo de R$ 10 (`1000` centavos). Nunca grava orçamento sem confirmação.
 - **Meta**: valor alvo, data alvo, conta vinculada opcional. `aporte_sugerido = (alvo - guardado) / meses_restantes`. Aportes são transferências para a conta da meta ou marcações manuais.
 
 ---
@@ -285,9 +286,10 @@ Estilo Splitwise, separado das finanças do espaço (os participantes podem nem 
 
 ---
 
-## 13. Movimentações especiais e IA local (Fase 15, ADR-024)
+## 13. Movimentações especiais e IA local (Fases 15 e 18, ADR-024)
 
 - **Reembolso (`reimbursement`)**: entrada ligada a uma despesa original (`reimburses_transaction_id`) abate o valor líquido da categoria e do mês de competência da despesa original nos relatórios e orçamentos, e **não** entra como receita.
 - **Valores de terceiros em trânsito (`third_party`)**: entradas e saídas marcadas com a categoria técnica `third_party` ficam fora de receitas/despesas. No patrimônio líquido, o saldo líquido positivo aparece como passivo ("Valores de terceiros em trânsito") e o negativo como ativo ("A receber de terceiros (em trânsito)").
 - **Padrões recorrentes detectados (`packages/core/src/insights`)**: aceitam valores variáveis (salário, comissões, luz, água, assinaturas), são sempre marcados como estimativa (`estimated: true`) e **nunca** criam lançamentos reais automaticamente.
 - **IA local opcional**: desligada por padrão (`AI_PROVIDER=none`). Nunca executa SQL arbitrário nem altera lançamentos sem confirmação explícita.
+- **Memória e chat individuais (Fase 18.1–18.2)**: memórias aprendidas ou cadastradas (`ai_memories`) e conversas do assistente (`ai_conversations` / `ai_messages`) são isoladas por `(space_id, user_id)` — mesmo em espaços compartilhados, a memória e o histórico de uma pessoa nunca vazam para outra.

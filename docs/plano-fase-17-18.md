@@ -34,6 +34,6 @@ Documento de acompanhamento para manter continuidade entre sessões e assistente
 - [x] **18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA** (`feat/ai-budgets-push`)
   - `suggestBudgets` em `packages/core/src/insights` + `GET /budgets/suggestions` + UI em `BudgetsPage.tsx`.
   - Frase opcional curta da IA nos resumos semanal/mensal de push (`apps/api/src/jobs/summaries.ts`, fallback silencioso).
-- [ ] **18.5 Testes completos, documentação final, push e deploy seguro em produção**
+- [x] **18.5 Testes completos, documentação final, push e deploy seguro em produção**
   - Suite CI local verde (`format:check`, `lint`, `typecheck`, `test`, `build`).
   - Backup + rollback tag + subida de `api` + `ollama` com validação da migração `0033`.
