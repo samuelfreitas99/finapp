@@ -383,7 +383,16 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     if (amount <= 0) throw badRequest('nothing_to_pay', 'Esta fatura não tem valor a pagar.');
     const userId = currentUser(request).id;
     await db.transaction(async (tx) => {
-      await payInvoice(tx, { spaceId, card, month, accountId, amount, date, userId });
+      await payInvoice(tx, {
+        spaceId,
+        card,
+        month,
+        accountId,
+        amount,
+        date,
+        userId,
+        alreadyReflectedInBalance: body.alreadyReflectedInBalance,
+      });
     });
     return reply.code(201).send(await invoiceDetail(card, month));
   });

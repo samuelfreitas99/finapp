@@ -103,6 +103,9 @@ function PayForm({
   const [amount, setAmount] = useState(invoice.remaining);
   const [accountId, setAccountId] = useState(card.paymentAccountId ?? accounts.data?.[0]?.id ?? '');
   const [date, setDate] = useState(defaultDate);
+  const selectedAccount = accounts.data?.find((a) => a.id === accountId);
+  const isBeforeAccountStart = Boolean(selectedAccount && date < selectedAccount.initialDate);
+  const [alreadyReflectedInBalance, setAlreadyReflectedInBalance] = useState(isBeforeAccountStart);
   const partial = amount > 0 && amount < invoice.remaining;
   const olderUnpaid =
     card.unpaidCount > 0 && card.invoiceToPay.referenceMonth < invoice.referenceMonth
@@ -114,10 +117,14 @@ function PayForm({
       onSubmit={(e) => {
         e.preventDefault();
         pay.mutate(
-          { amount, accountId, date },
+          { amount, accountId, date, alreadyReflectedInBalance },
           {
             onSuccess: () => {
-              toast({ text: `Pagamento de ${money(amount)} registrado.` });
+              toast({
+                text: alreadyReflectedInBalance
+                  ? `Fatura marcada como paga (${money(amount)}, sem alterar o saldo).`
+                  : `Pagamento de ${money(amount)} registrado.`,
+              });
               onDone();
             },
           },
@@ -176,7 +183,14 @@ function PayForm({
           id="pay-account"
           className="input"
           value={accountId}
-          onChange={(e) => setAccountId(e.target.value)}
+          onChange={(e) => {
+            const nextId = e.target.value;
+            setAccountId(nextId);
+            const nextAcc = accounts.data?.find((a) => a.id === nextId);
+            if (nextAcc && date < nextAcc.initialDate) {
+              setAlreadyReflectedInBalance(true);
+            }
+          }}
         >
           {(accounts.data ?? []).map((a) => (
             <option key={a.id} value={a.id}>
@@ -193,9 +207,31 @@ function PayForm({
           className="input"
           max={today()}
           value={date}
-          onChange={(e) => e.target.value && setDate(e.target.value)}
+          onChange={(e) => {
+            const nextDate = e.target.value;
+            if (!nextDate) return;
+            setDate(nextDate);
+            if (selectedAccount && nextDate < selectedAccount.initialDate) {
+              setAlreadyReflectedInBalance(true);
+            }
+          }}
         />
       </div>
+      {(mode === 'already_paid' || isBeforeAccountStart) && (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={alreadyReflectedInBalance}
+            onChange={(e) => setAlreadyReflectedInBalance(e.target.checked)}
+          />
+          <span>
+            <strong>Já estava paga antes do início do app (não mexer no saldo)</strong>
+            <span className="muted">
+              Use para faturas antigas cujo pagamento já está incluído no saldo inicial da conta.
+            </span>
+          </span>
+        </label>
+      )}
       <div className="form-actions">
         <button type="button" className="btn" onClick={onDone}>
           Cancelar
@@ -303,6 +339,7 @@ function InvoiceView({
                   <span className="row-link__title num">{money(p.amount, hidden)}</span>
                   <span className="row-link__meta">
                     {formatDate(p.date)}, de {accName.get(p.accountId) ?? 'conta'}
+                    {p.transactionId === null ? ' · sem alterar saldo da conta' : ''}
                   </span>
                 </span>
                 <button

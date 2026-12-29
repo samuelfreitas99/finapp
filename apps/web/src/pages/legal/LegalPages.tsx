@@ -60,10 +60,10 @@ export function PrivacyPage() {
         O FinApp <strong>não</strong> acessa seu banco (não usa Open Finance), não usa rastreadores,
         anúncios nem análise de comportamento comercial. Quando os recursos opcionais de
         inteligência artificial estão ativados, o processamento acontece{' '}
-        <strong>exclusivamente no próprio servidor</strong> (modelo local via Ollama), sem enviar
-        seus dados financeiros a serviços externos de IA; descrições bancárias têm dados pessoais
-        (CPF, CNPJ, chaves Pix e nomes próprios) mascarados antes da análise. Os únicos cookies são
-        os de sessão, necessários para você continuar conectado.
+        <strong>exclusivamente no próprio servidor</strong> do aplicativo, sem enviar seus dados
+        financeiros a serviços externos de IA; descrições bancárias têm dados pessoais (CPF, CNPJ,
+        chaves Pix e nomes próprios) mascarados antes da análise. Os únicos cookies são os de
+        sessão, necessários para você continuar conectado.
       </p>
 
       <h2>Para que usamos</h2>

@@ -98,7 +98,7 @@ export function InsightsPage() {
             </div>
             {data.narrative && (
               <p className="alert" role="status">
-                <strong>Explicação da IA local (estimativa):</strong> {data.narrative}
+                <strong>Resumo inteligente (estimativa):</strong> {data.narrative}
               </p>
             )}
           </section>

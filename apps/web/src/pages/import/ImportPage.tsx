@@ -766,7 +766,7 @@ export function ImportPage() {
           )}
           {aiPolling && (
             <p className="muted" role="status" style={{ padding: '0 0 8px' }}>
-              Analisando descrições sem categoria com IA local…
+              Analisando descrições sem categoria automaticamente…
             </p>
           )}
           <ul className="import-lines">

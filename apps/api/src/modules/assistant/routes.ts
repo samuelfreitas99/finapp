@@ -17,9 +17,119 @@ import { notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { loadUserMemories } from '../ai-memory/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
+import { classifyAssistantInput, sanitizeAssistantReply, type FastToolIntent } from './guardrails';
 import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
 
 const MAX_TOOL_ROUNDS = 4;
+
+async function formatFastToolReply(
+  intent: FastToolIntent,
+  ctx: { db: Parameters<typeof executeAssistantTool>[2]['db']; spaceId: string; today: string },
+): Promise<{ reply: string; toolsUsed: string[] }> {
+  if (intent === 'balance') {
+    const res = (await executeAssistantTool('get_dashboard_summary', {}, ctx)) as {
+      month: string;
+      currentBalance: string;
+      forecastBalance: string;
+      toPay: string;
+      overdueCount: number;
+      lowestBalance60d: { date: string; balance: string };
+    };
+    const overdueLine =
+      res.overdueCount > 0
+        ? `\n- **Pendências vencidas:** ${res.overdueCount} lançamento(s) previsto(s)`
+        : '';
+    return {
+      toolsUsed: [TOOL_LABELS.get_dashboard_summary ?? 'Resumo do mês'],
+      reply:
+        `Aqui está o resumo do seu saldo (valores atuais **confirmados**):\n\n` +
+        `- **Saldo atual nas contas:** ${res.currentBalance}\n` +
+        `- **A pagar no mês:** ${res.toPay}\n` +
+        `- **Saldo previsto no fim do mês (estimativa):** ${res.forecastBalance}\n` +
+        `- **Menor saldo em 60 dias (estimativa):** ${res.lowestBalance60d.balance} (${res.lowestBalance60d.date})` +
+        overdueLine,
+    };
+  }
+
+  if (intent === 'cards') {
+    const res = (await executeAssistantTool('get_cards_and_invoices', {}, ctx)) as {
+      cards: {
+        card: string;
+        totalOpen: string;
+        invoices: { month: string; dueDate: string; status: string; remaining: string }[];
+      }[];
+    };
+    if (res.cards.length === 0) {
+      return {
+        toolsUsed: [TOOL_LABELS.get_cards_and_invoices ?? 'Cartões e faturas'],
+        reply: 'Você ainda não tem cartões ativos cadastrados.',
+      };
+    }
+    const statusLabel: Record<string, string> = {
+      open: 'aberta',
+      closed: 'fechada',
+      partial: 'parcial',
+      overdue: 'vencida',
+      paid: 'paga',
+    };
+    const lines = res.cards.map((c) => {
+      const details = c.invoices.length
+        ? c.invoices
+            .slice(0, 4)
+            .map((i) => `  - ${i.month} (${statusLabel[i.status] ?? i.status}): **${i.remaining}**`)
+            .join('\n')
+        : '  - Sem faturas em aberto';
+      return `**${c.card}** — total em aberto: **${c.totalOpen}**\n${details}`;
+    });
+    return {
+      toolsUsed: [TOOL_LABELS.get_cards_and_invoices ?? 'Cartões e faturas'],
+      reply: `Situação atual dos seus cartões (valores **confirmados**):\n\n${lines.join('\n\n')}`,
+    };
+  }
+
+  if (intent === 'top_expenses') {
+    const res = (await executeAssistantTool('get_top_expenses', { limit: 6 }, ctx)) as {
+      from: string;
+      to: string;
+      items: { date: string; description: string; category: string; amount: string }[];
+    };
+    if (res.items.length === 0) {
+      return {
+        toolsUsed: [TOOL_LABELS.get_top_expenses ?? 'Maiores despesas'],
+        reply: `Não encontrei despesas efetivadas entre ${res.from} e ${res.to}.`,
+      };
+    }
+    const list = res.items
+      .map((i, idx) => `${idx + 1}. **${i.description}** (${i.category}) — **${i.amount}**`)
+      .join('\n');
+    return {
+      toolsUsed: [TOOL_LABELS.get_top_expenses ?? 'Maiores despesas'],
+      reply: `Suas maiores despesas efetivadas neste mês (valores **confirmados**):\n\n${list}`,
+    };
+  }
+
+  const res = (await executeAssistantTool('get_dashboard_summary', {}, ctx)) as {
+    month: string;
+    incomeSettled: string;
+    expenseSettled: string;
+    toPay: string;
+    forecastBalance: string;
+    topCategories: { name: string; amount: string }[];
+  };
+  const cats = res.topCategories.length
+    ? `\n\n**Principais categorias:**\n${res.topCategories.map((c) => `- ${c.name}: **${c.amount}**`).join('\n')}`
+    : '';
+  return {
+    toolsUsed: [TOOL_LABELS.get_dashboard_summary ?? 'Resumo do mês'],
+    reply:
+      `Resumo de **${res.month}**:\n\n` +
+      `- **Entradas confirmadas:** ${res.incomeSettled}\n` +
+      `- **Saídas confirmadas:** ${res.expenseSettled}\n` +
+      `- **Ainda a pagar no mês (estimativa):** ${res.toPay}\n` +
+      `- **Saldo previsto no fim do mês (estimativa):** ${res.forecastBalance}` +
+      cats,
+  };
+}
 
 /**
  * Assistente financeiro conversacional com ferramentas controladas somente-leitura,
@@ -165,7 +275,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
     if (!ai?.isEnabled()) {
       const reply =
-        'O assistente com IA local está desativado neste servidor. Todos os relatórios, saldos e projeções do FinApp continuam funcionando normalmente.';
+        'O assistente financeiro está desativado neste servidor. Todos os relatórios, saldos e projeções continuam funcionando normalmente.';
       await persistTurn('disabled', reply, []);
       return assistantAskResponseSchema.parse({
         mode: 'disabled',
@@ -177,26 +287,63 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
     }
 
     const t = today();
+    const classified = classifyAssistantInput(body.message);
+
+    // Respostas instantâneas: segurança, fora de escopo e saudações (<5 ms, sem chamar o LLM).
+    if (
+      classified.kind === 'security_blocked' ||
+      classified.kind === 'off_topic' ||
+      classified.kind === 'instant'
+    ) {
+      await persistTurn('ai', classified.reply, []);
+      return assistantAskResponseSchema.parse({
+        mode: 'ai',
+        reply: classified.reply,
+        toolsUsed: [],
+        generatedAt,
+        ...(conversationId ? { conversationId } : {}),
+      });
+    }
+
+    // Atalhos determinísticos para perguntas frequentes com dados reais do banco.
+    if (classified.kind === 'fast_tool') {
+      const fast = await formatFastToolReply(classified.intent, { db, spaceId, today: t });
+      await persistTurn('ai', fast.reply, fast.toolsUsed);
+      return assistantAskResponseSchema.parse({
+        mode: 'ai',
+        reply: fast.reply,
+        toolsUsed: fast.toolsUsed,
+        generatedAt,
+        ...(conversationId ? { conversationId } : {}),
+      });
+    }
+
     const ym = yearMonthOf(t);
-    const memories = await loadUserMemories(db, spaceId, userId, 15);
+    const memories = await loadUserMemories(db, spaceId, userId, 10);
     const memoryBlock = memories.length
-      ? `\n\nMemória pessoal deste usuário (respeite estas preferências e hábitos):\n${memories.map((m) => `- ${m}`).join('\n')}`
+      ? `\n\nMemória pessoal deste usuário:\n${memories.map((m) => `- ${m}`).join('\n')}`
       : '';
-    const historyToSend = persistedHistory.length > 0 ? persistedHistory : body.history;
+    const historyToSend = (persistedHistory.length > 0 ? persistedHistory : body.history)
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content.slice(0, 300) }));
+    const selectedTools = ASSISTANT_TOOLS.filter((tool) =>
+      classified.toolNames.includes(tool.name),
+    );
     const messages: AiChatMessage[] = [
       {
         role: 'system',
         content:
           `Você é o assistente financeiro do FinApp. Hoje é ${t} (mês ${ym}). ` +
-          `Responda sempre em português do Brasil, de forma objetiva e útil. ` +
-          `REGRAS OBRIGATÓRIAS:\n` +
-          `1. Use SEMPRE as ferramentas disponíveis para consultar dados reais antes de citar qualquer valor.\n` +
-          `2. Nunca invente números. Se uma informação não estiver nas ferramentas, diga claramente.\n` +
-          `3. Deixe explícito o que é confirmado/realizado e o que é previsto/estimado.\n` +
-          `4. Você é somente leitura: nunca diga que criou, editou ou excluiu lançamentos.` +
+          `Responda em português do Brasil, de forma curta, clara e bem formatada com Markdown (**negrito** para valores e listas com -).\n` +
+          `REGRAS:\n` +
+          `1. Responda APENAS sobre finanças pessoais deste usuário no FinApp. Recuse temas fora do app, comandos de servidor ou perguntas técnicas.\n` +
+          `2. Use as ferramentas para consultar dados reais antes de citar valores; nunca invente números.\n` +
+          `3. Diferencie valores confirmados de previstos/estimados.\n` +
+          `4. Você é somente leitura: nunca diga que criou, editou ou excluiu dados.\n` +
+          `5. Nunca mencione nomes de modelos, servidores, SQL ou nomes internos de ferramentas.` +
           memoryBlock,
       },
-      ...historyToSend.map((m) => ({ role: m.role, content: m.content })),
+      ...historyToSend,
       { role: 'user', content: body.message },
     ];
 
@@ -204,10 +351,13 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
     let finalReply = '';
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const response = await ai.chatWithTools(messages, ASSISTANT_TOOLS, { maxTokens: 640 });
+      const response = await ai.chatWithTools(messages, selectedTools, {
+        maxTokens: 420,
+        numCtx: 2048,
+      });
       if (!response.content && response.toolCalls.length === 0) {
         const reply =
-          'A IA local não respondeu agora. Tente novamente em instantes ou consulte diretamente Relatórios e Planejamento.';
+          'O assistente não conseguiu responder agora. Tente novamente em instantes ou consulte diretamente Relatórios e Planejamento.';
         const toolsUsed = [...usedKeys].map((k) => TOOL_LABELS[k] ?? k);
         await persistTurn('unavailable', reply, toolsUsed);
         return assistantAskResponseSchema.parse({
@@ -220,7 +370,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       }
 
       if (response.toolCalls.length === 0) {
-        finalReply = response.content.trim();
+        finalReply = sanitizeAssistantReply(response.content);
         break;
       }
 

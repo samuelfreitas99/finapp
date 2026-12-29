@@ -8,25 +8,27 @@ import type {
 } from '@finapp/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Brain, MessageSquare, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
 import { api, spacePath } from '../../lib/api';
 import { useSpaceId } from '../../lib/queries';
+import { FormattedMessage } from './format-message';
 
 interface ChatItem {
   role: 'user' | 'assistant';
   content: string;
   toolsUsed?: string[];
   mode?: AssistantAskResponse['mode'] | string | null;
+  createdAt?: string;
 }
 
 const SUGGESTIONS = [
-  'Quanto gastei com alimentação este mês?',
   'Quanto tenho disponível atualmente?',
   'Quais foram minhas maiores despesas?',
   'Quanto ainda tenho para pagar no cartão?',
-  'Estou gastando mais do que no mês passado?',
+  'Quanto gastei este mês?',
+  'Quanto gastei com alimentação este mês?',
   'Quanto provavelmente terei no final do mês?',
 ];
 
@@ -36,6 +38,13 @@ const MEMORY_KIND_LABEL: Record<AiMemoryKind, string> = {
   rule_note: 'Regra / Estabelecimento',
   profile: 'Perfil',
 };
+
+function formatTime(iso?: string) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
 
 export function AssistantPage() {
   const spaceId = useSpaceId();
@@ -47,6 +56,7 @@ export function AssistantPage() {
   const [messages, setMessages] = useState<ChatItem[]>([]);
   const [memKind, setMemKind] = useState<AiMemoryKind>('preference');
   const [memContent, setMemContent] = useState('');
+  const endRef = useRef<HTMLDivElement>(null);
 
   const status = useQuery({
     queryKey: ['ai-status'],
@@ -65,6 +75,47 @@ export function AssistantPage() {
     enabled: Boolean(spaceId),
   });
 
+  const ask = useMutation({
+    mutationFn: (text: string) =>
+      api<AssistantAskResponse>(spacePath(spaceId, '/assistant/ask'), {
+        method: 'POST',
+        body: {
+          message: text,
+          ...(activeConvId ? { conversationId: activeConvId } : {}),
+          history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+        },
+      }),
+    onSuccess: (res) => {
+      if (res.conversationId) setActiveConvId(res.conversationId);
+      setMessages((cur) => [
+        ...cur,
+        {
+          role: 'assistant',
+          content: res.reply,
+          toolsUsed: res.toolsUsed,
+          mode: res.mode,
+          createdAt: res.generatedAt,
+        },
+      ]);
+      void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
+    },
+    onError: () => {
+      setMessages((cur) => [
+        ...cur,
+        {
+          role: 'assistant',
+          content: 'Não foi possível enviar sua pergunta agora. Tente novamente.',
+          mode: 'unavailable',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    },
+  });
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, ask.isPending]);
+
   const loadConversation = async (id: string) => {
     if (!id) {
       setActiveConvId(null);
@@ -82,6 +133,7 @@ export function AssistantPage() {
           content: m.content,
           toolsUsed: m.toolsUsed,
           mode: m.mode,
+          createdAt: m.createdAt,
         })),
       );
     } catch {
@@ -97,36 +149,6 @@ export function AssistantPage() {
       setMessages([]);
       void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
       toast({ text: 'Conversa removida.' });
-    },
-  });
-
-  const ask = useMutation({
-    mutationFn: (text: string) =>
-      api<AssistantAskResponse>(spacePath(spaceId, '/assistant/ask'), {
-        method: 'POST',
-        body: {
-          message: text,
-          ...(activeConvId ? { conversationId: activeConvId } : {}),
-          history: messages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-        },
-      }),
-    onSuccess: (res) => {
-      if (res.conversationId) setActiveConvId(res.conversationId);
-      setMessages((cur) => [
-        ...cur,
-        { role: 'assistant', content: res.reply, toolsUsed: res.toolsUsed, mode: res.mode },
-      ]);
-      void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
-    },
-    onError: () => {
-      setMessages((cur) => [
-        ...cur,
-        {
-          role: 'assistant',
-          content: 'Não foi possível enviar sua pergunta agora. Tente novamente.',
-          mode: 'unavailable',
-        },
-      ]);
     },
   });
 
@@ -154,7 +176,10 @@ export function AssistantPage() {
   const send = (text: string) => {
     const clean = text.trim();
     if (!clean || ask.isPending) return;
-    setMessages((cur) => [...cur, { role: 'user', content: clean }]);
+    setMessages((cur) => [
+      ...cur,
+      { role: 'user', content: clean, createdAt: new Date().toISOString() },
+    ]);
     setInput('');
     ask.mutate(clean);
   };
@@ -164,9 +189,11 @@ export function AssistantPage() {
     send(input);
   };
 
+  const isOnline = Boolean(status.data?.enabled && status.data?.available);
+
   return (
     <div className="stack">
-      <PageHeader title="Assistente financeiro" back="/mais" />
+      <PageHeader title="Assistente financeiro" back="/" />
 
       <div className="segmented" role="tablist" aria-label="Assistente">
         <button
@@ -189,28 +216,28 @@ export function AssistantPage() {
 
       {status.data && !status.data.enabled && (
         <p className="alert" role="status">
-          A IA local está desativada neste servidor. Os relatórios, saldos e projeções continuam
+          O assistente está desativado neste servidor. Os relatórios, saldos e projeções continuam
           funcionando normalmente.
         </p>
       )}
       {status.data && status.data.enabled && !status.data.available && (
         <p className="alert" role="status">
-          O modelo local ({status.data.model ?? 'ollama'}) não respondeu ao teste de disponibilidade
-          agora.
-        </p>
-      )}
-      {status.data && status.data.enabled && status.data.available && (
-        <p className="muted" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <Sparkles size={14} aria-hidden="true" /> IA local ativa ({status.data.model}) · seus
-          dados não saem do servidor.
+          O assistente está temporariamente indisponível. Perguntas rápidas de saldo e faturas
+          continuam funcionando normalmente.
         </p>
       )}
 
       {tab === 'chat' ? (
-        <>
-          <section className="card card--pad inline-bar">
+        <section className="card chat-shell" aria-label="Conversa com o assistente">
+          <header className="chat-header">
+            <span
+              className={`chat-status ${isOnline ? 'chat-status--online' : 'chat-status--offline'}`}
+            >
+              <span className="chat-status__dot" aria-hidden="true" />
+              {isOnline ? 'Online' : 'Indisponível'}
+            </span>
             <select
-              className="input"
+              className="input chat-header__select"
               aria-label="Conversas salvas"
               value={activeConvId ?? ''}
               onChange={(e) => void loadConversation(e.target.value)}
@@ -246,54 +273,77 @@ export function AssistantPage() {
                 <Trash2 size={16} aria-hidden="true" />
               </button>
             )}
-          </section>
+          </header>
 
-          {messages.length === 0 && (
-            <section className="card card--pad stack">
-              <h2>Perguntas rápidas</h2>
-              <div className="chips">
-                {SUGGESTIONS.map((s) => (
-                  <button key={s} type="button" className="chip" onClick={() => send(s)}>
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {messages.length > 0 && (
-            <section className="card card--pad chat-thread" aria-live="polite">
-              {messages.map((m, idx) => (
-                <div key={idx} className={`chat-bubble chat-bubble--${m.role}`}>
-                  <p>{m.content}</p>
-                  {m.toolsUsed && m.toolsUsed.length > 0 && (
-                    <div className="chat-tools">
-                      {m.toolsUsed.map((tool) => (
-                        <span key={tool} className="ai-badge">
-                          {tool}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+          <div className="chat-thread" aria-live="polite">
+            {messages.length === 0 ? (
+              <div className="chat-welcome">
+                <div className="chat-avatar chat-avatar--lg" aria-hidden="true">
+                  <Sparkles size={24} />
                 </div>
-              ))}
-              {ask.isPending && (
-                <p
-                  className="muted"
-                  role="status"
-                  style={{ display: 'flex', gap: 6, alignItems: 'center' }}
-                >
-                  <MessageSquare size={14} aria-hidden="true" /> Consultando seus dados e preparando
-                  a resposta…
+                <h2>Como posso ajudar nas suas finanças?</h2>
+                <p className="muted">
+                  Consulto seus saldos, faturas, despesas e previsões com privacidade — seus dados
+                  não saem do servidor e nada é alterado sem sua confirmação.
                 </p>
-              )}
-            </section>
-          )}
+                <div className="chips chat-welcome__chips">
+                  {SUGGESTIONS.map((s) => (
+                    <button key={s} type="button" className="chip" onClick={() => send(s)}>
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              messages.map((m, idx) => (
+                <div key={idx} className={`chat-row chat-row--${m.role}`}>
+                  {m.role === 'assistant' && (
+                    <span className="chat-avatar" aria-hidden="true">
+                      <Sparkles size={15} />
+                    </span>
+                  )}
+                  <div className={`chat-bubble chat-bubble--${m.role}`}>
+                    {m.role === 'assistant' ? (
+                      <FormattedMessage content={m.content} />
+                    ) : (
+                      <p className="chat-bubble__text">{m.content}</p>
+                    )}
+                    {m.toolsUsed && m.toolsUsed.length > 0 && (
+                      <div className="chat-tools">
+                        {m.toolsUsed.map((tool) => (
+                          <span key={tool} className="ai-badge">
+                            {tool}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {m.createdAt && <span className="chat-meta">{formatTime(m.createdAt)}</span>}
+                  </div>
+                </div>
+              ))
+            )}
 
-          <form className="card card--pad inline-bar" onSubmit={onSubmit}>
+            {ask.isPending && (
+              <div className="chat-row chat-row--assistant" role="status" aria-label="Digitando">
+                <span className="chat-avatar" aria-hidden="true">
+                  <Sparkles size={15} />
+                </span>
+                <div className="chat-bubble chat-bubble--assistant">
+                  <span className="typing-dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                </div>
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          <form className="chat-composer" onSubmit={onSubmit}>
             <input
               className="input"
-              placeholder="Pergunte sobre gastos, faturas, projeção…"
+              placeholder="Pergunte sobre gastos, faturas, saldo ou previsão…"
               aria-label="Pergunta para o assistente"
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -306,14 +356,14 @@ export function AssistantPage() {
               <Send size={16} aria-hidden="true" /> Enviar
             </button>
           </form>
-        </>
+        </section>
       ) : (
         <>
           <section className="card card--pad stack">
-            <h2>Ensinar preferência à IA</h2>
+            <h2>Ensinar preferência ao assistente</h2>
             <p className="muted">
               A memória é <strong>individual do seu perfil</strong> (ninguém mais vê, mesmo em
-              espaços compartilhados) e ajuda a IA nas respostas e na importação de extratos.
+              espaços compartilhados) e ajuda nas respostas e na classificação de extratos.
             </p>
             <form
               className="form"
@@ -340,7 +390,7 @@ export function AssistantPage() {
                   </select>
                 </div>
                 <div className="field" style={{ flex: 2 }}>
-                  <label htmlFor="mem-content">O que a IA deve lembrar</label>
+                  <label htmlFor="mem-content">O que o assistente deve lembrar</label>
                   <input
                     id="mem-content"
                     className="input"
@@ -364,11 +414,11 @@ export function AssistantPage() {
           </section>
 
           <section className="card card--pad stack">
-            <h2>O que a IA lembra de você</h2>
+            <h2>O que o assistente lembra de você</h2>
             {(memories.data?.items ?? []).length === 0 ? (
               <p className="muted">
                 Nenhuma memória salva ainda. Conforme você confirmar regras ou naturezas especiais
-                na importação, a IA aprende automaticamente aqui.
+                na importação, o assistente aprende automaticamente aqui.
               </p>
             ) : (
               <ul className="list">

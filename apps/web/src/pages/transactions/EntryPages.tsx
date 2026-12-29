@@ -66,7 +66,7 @@ function NoAccounts() {
   );
 }
 
-/** Redimensiona a foto do comprovante no cliente (máx. 1024 px, JPEG 0.82) antes de enviar à IA local. */
+/** Redimensiona a foto do comprovante no cliente (máx. 1024 px, JPEG 0.82) antes de enviar ao assistente. */
 async function resizeReceiptImage(file: File, maxDim = 1024, quality = 0.82): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
   try {
@@ -312,7 +312,7 @@ export function NewEntryPage() {
       applyParsedPreview(
         res,
         res.source === 'ai'
-          ? 'Prévia preenchida com ajuda da IA local. Confira e clique em salvar.'
+          ? 'Prévia preenchida com ajuda do assistente. Confira e clique em salvar.'
           : 'Prévia preenchida automaticamente. Confira e clique em salvar.',
       );
     } catch (err) {
@@ -324,7 +324,7 @@ export function NewEntryPage() {
 
   const parseImage = async (file: File) => {
     setImageBusy(true);
-    setQuickHint('Lendo comprovante com a IA local (pode levar alguns segundos)…');
+    setQuickHint('Lendo comprovante (pode levar alguns segundos)…');
     try {
       const imageBase64 = await resizeReceiptImage(file);
       const res = await api<QuickEntryParseResponse>(
@@ -333,7 +333,7 @@ export function NewEntryPage() {
       );
       applyParsedPreview(
         res,
-        'Prévia extraída da imagem pela IA local. Confira todos os campos e clique em salvar.',
+        'Prévia extraída da imagem. Confira todos os campos e clique em salvar.',
       );
     } catch (err) {
       setQuickHint(errorText(err));

@@ -379,7 +379,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
     async chatWithTools(
       messages: readonly AiChatMessage[],
       tools: readonly AiToolDefinition[],
-      chatOpts?: { maxTokens?: number },
+      chatOpts?: { maxTokens?: number; numCtx?: number },
     ): Promise<AiChatResponse> {
       if (!opts.model.trim()) return { content: '', toolCalls: [] };
       const ollamaTools = tools.map((t) => ({
@@ -394,7 +394,10 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
         {
           messages,
           ...(ollamaTools.length ? { tools: ollamaTools } : {}),
-          options: { num_predict: chatOpts?.maxTokens ?? 768 },
+          options: {
+            num_predict: chatOpts?.maxTokens ?? 768,
+            num_ctx: chatOpts?.numCtx ?? DEFAULT_NUM_CTX,
+          },
         },
         'chatWithTools',
       );

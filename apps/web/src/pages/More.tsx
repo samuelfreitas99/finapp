@@ -109,7 +109,7 @@ const sections: { title: string; items: MenuItem[] }[] = [
       {
         to: '/assistente',
         label: 'Assistente financeiro',
-        hint: 'Converse sobre gastos, faturas e projeções (IA local)',
+        hint: 'Converse sobre gastos, faturas e projeções',
         icon: MessageSquare,
       },
       {

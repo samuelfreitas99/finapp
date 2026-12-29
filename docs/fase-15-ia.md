@@ -120,3 +120,14 @@ docker compose -f infra/docker-compose.yml up -d api
 - **18.2 (`84c3992`):** histórico persistente de conversas no `/assistente` (`GET/DELETE /assistant/conversations`), aba **Memória**, atalhos rápidos na Home (`Assistente IA` e `Análises e simulador`) e botão opcional **"Orientação da IA sobre o que falta"** em `/em-dia` (`GET /catch-up/summary-ai`).
 - **18.3 (`889e065`):** `parseReceiptImage` em `AiProvider` (`ollama.ts` com `images: [base64]`, `think: false`, `num_ctx: 4096`, Zod), `POST /quick-entry/parse-image` (retorna apenas prévia; `400 ai_disabled` / `400 receipt_unreadable`), redimensionamento no cliente (`<canvas>`, máx. 1024 px JPEG 0.82) e botão **Comprovante** em `/lancar`.
 - **18.4 (`5fd5ee2`):** função pura `suggestBudgets` em `packages/core/src/insights` (categorias com ≥ 2 dos últimos 3 meses, média +5% arredondada para cima em R$ 10), `GET /budgets/suggestions`, UI **"Sugerir limites"** em `BudgetsPage.tsx`, e enriquecimento opcional de 1 frase curta nos resumos semanal/mensal de push (`apps/api/src/jobs/summaries.ts`, fallback silencioso).
+
+### Otimização de velocidade, guardrails e UX do chat (29/12/2026)
+
+- **Ollama tuning (`infra/docker-compose.yml`):** `OLLAMA_KEEP_ALIVE=30m` (reduz recargas a frio), `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0`.
+- **Fast-paths e guardrails (`apps/api/src/modules/assistant/guardrails.ts`):**
+  - Bloqueio imediato de prompt injection, comandos de servidor, SQL, credenciais, probes de modelo (`qwen`/`ollama`) e acesso a dados de terceiros.
+  - Redirecionamento educado para perguntas claramente fora de escopo (receitas, código, esportes, clima, etc.).
+  - Respostas instantâneas (<5 ms) para saudações, agradecimentos, ajuda e 4 intenções frequentes (`saldo`, `faturas`, `maiores despesas`, `resumo do mês`) usando dados determinísticos reais.
+  - Roteamento inteligente de ferramentas (1–4 em vez de todas as 8), histórico limitado a 6 turnos e `num_ctx: 2048` / `maxTokens: 420` nas chamadas ao LLM.
+  - Sanitização defensiva removendo eventuais vazamentos de nomes internos de modelo/ferramentas.
+- **UX do chat (`AssistantPage.tsx`, `format-message.tsx`, `AppLayout.tsx`, `Home.tsx`):** renderizador Markdown seguro (sem `dangerouslySetInnerHTML`), indicador `Online`/`Indisponível` sem expor modelo interno, avatar, horários, indicador de digitação animado, auto-scroll, composer fixo, atalho **Assistente** no topo/sidebar e cards em destaque logo abaixo do saldo na Home.

@@ -17,7 +17,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { creditCards, invoicePayments, invoices, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
-import { accountForEntry } from '../accounts/service';
+import { accountForEntry, findAccount } from '../accounts/service';
 import { systemCategoryId } from '../categories/routes';
 
 const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
@@ -229,8 +229,9 @@ export async function payInvoice(
     transactionId?: string | null;
     description?: string | null;
     importKey?: string | null;
+    alreadyReflectedInBalance?: boolean;
   },
-): Promise<{ paymentId: string; transactionId: string }> {
+): Promise<{ paymentId: string; transactionId: string | null }> {
   const { spaceId, card, month, accountId, amount, date, userId } = input;
   const inv = await ensureInvoice(tx, card, month, userId);
   const invPayCatId = await systemCategoryId(tx, spaceId, 'invoice_payment');
@@ -257,6 +258,11 @@ export async function payInvoice(
       })
       .where(and(eq(transactions.id, input.transactionId), eq(transactions.spaceId, spaceId)));
     return { paymentId: payment.id, transactionId: input.transactionId };
+  }
+
+  if (input.alreadyReflectedInBalance) {
+    await findAccount(tx, spaceId, accountId);
+    return { paymentId: payment.id, transactionId: null };
   }
 
   await accountForEntry(tx, spaceId, accountId, date);
