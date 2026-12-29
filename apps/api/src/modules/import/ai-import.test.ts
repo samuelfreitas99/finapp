@@ -132,8 +132,22 @@ describe.skipIf(!testDatabaseUrl)('AI-assisted import suggestions (15.4)', () =>
     const preview = previewRes.json();
     expect(preview.aiBatchId).toBeTruthy();
 
-    // Aguarda execução assíncrona do job (setImmediate/enqueue).
-    await new Promise((r) => setTimeout(r, 80));
+    // Aguarda execução assíncrona do job sem flakiness sob carga paralela.
+    let batch: { status: string; suggestions: { categoryId: string | null }[] } = {
+      status: 'pending',
+      suggestions: [],
+    };
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const sugRes = await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/import/suggestions/${preview.aiBatchId}`,
+        headers: { cookie: cookieA },
+      });
+      expect(sugRes.statusCode).toBe(200);
+      batch = sugRes.json();
+      if (batch.status !== 'pending') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
 
     // Isolamento: usuário B não vê batch do espaço A.
     const crossSpace = await app.inject({
@@ -144,16 +158,9 @@ describe.skipIf(!testDatabaseUrl)('AI-assisted import suggestions (15.4)', () =>
     expect(crossSpace.statusCode).toBe(404);
 
     // Espaço A recebe sugestão pronta.
-    const sugRes = await app.inject({
-      method: 'GET',
-      url: `/api/spaces/${spaceA}/import/suggestions/${preview.aiBatchId}`,
-      headers: { cookie: cookieA },
-    });
-    expect(sugRes.statusCode).toBe(200);
-    const batch = sugRes.json();
     expect(batch.status).toBe('done');
     expect(batch.suggestions).toHaveLength(1);
-    expect(batch.suggestions[0].categoryId).toBe(marketCatId);
+    expect(batch.suggestions[0]?.categoryId).toBe(marketCatId);
     expect(db).toBeDefined();
   });
 

@@ -12,7 +12,7 @@ Acompanhamento completo da implementação da inteligência artificial local, gr
 - [x] **15.6 Lançamento por linguagem natural** (`feat/quick-entry`)
 - [x] **15.7 Assistente financeiro conversacional com ferramentas controladas** (`feat/ai-assistant`)
 - [x] **15.8 Importação inteligente de extratos em PDF** (`feat/pdf-import`)
-- [ ] **15.9 Testes completos, documentação final, deploy e ativação da IA**
+- [x] **15.9 Testes completos, documentação final, deploy e ativação da IA**
 
 ## Ambiente do servidor (baseline medido em 28–29/12/2026)
 
@@ -94,3 +94,13 @@ docker compose -f infra/docker-compose.yml up -d api
 - `apps/web/src/pages/legal/LegalPages.tsx` — atualização da política de privacidade (IA local opcional)
 - `docs/decisoes.md` — ADR-024
 - `docs/fase-15-ia.md` — este acompanhamento
+
+## Resumo de entregas das Etapas 15.2–15.8
+
+- **15.2 (`6e7a1ce`):** `apps/api/src/ai/` (`provider.ts`, `none.ts`, `ollama.ts` com `think: false` e `num_ctx: 4096`, `redact.ts`, `schemas.ts`, `constants.ts`, `index.ts`), `packages/shared/src/schemas/ai.ts`, `GET /api/ai/status`, `provider.test.ts` (6/6).
+- **15.3 (`a2d88b4`):** migração `0031_special_movements.sql` (categorias técnicas `reimbursement` e `third_party`, colunas `reimburses_transaction_id` e `linked_transaction_id`), abatimento líquido em `totalsByMonth`, neutralização patrimonial de terceiros em `reports/net-worth`, classificador determinístico ampliado, suporte em `transactions`, `import/commit` e `EntryForm`, `special-movements.test.ts` cobrindo os 5 exemplos do usuário.
+- **15.4 (`3912883`):** migração `0032_ai_import_batches.sql`, `apps/api/src/db/schema/ai.ts`, job `ai-import-suggest` em `apps/api/src/jobs/ai-import.ts` (pacotes de 10 linhas, mascaramento PII), `GET /import/suggestions/:batchId`, polling + selo `"Sugestão da IA"` em `ImportPage.tsx`, `ai-import.test.ts` (idempotência + isolamento de espaço).
+- **15.5 (`6cd858c`):** `packages/core/src/insights/`, `packages/shared/src/schemas/insights.ts`, `apps/api/src/modules/insights/`, tela `/analises` (`InsightsPage.tsx`) com padrões recorrentes variáveis (sem auto-criação), alertas comportamentais e simulador "E se…".
+- **15.6 (`4cb1096`):** `packages/core/src/quick-entry/`, `packages/shared/src/schemas/quick-entry.ts`, `apps/api/src/modules/quick-entry/`, barra de linguagem natural em `/lancar` (`EntryPages.tsx`) com parser determinístico primeiro e IA como reserva.
+- **15.7 (`d23493f`):** `packages/shared/src/schemas/assistant.ts`, `apps/api/src/modules/assistant/` (8 ferramentas somente-leitura escopadas por `space_id`, zero SQL arbitrário), tela `/assistente` (`AssistantPage.tsx`) com perguntas rápidas, chips de ferramentas e fallback limpo quando desligada/indisponível.
+- **15.8 (`626e07a`):** `unpdf` (bundle CJS single-file verificado), `packages/core/src/import/pdf.ts`, `apps/api/src/modules/import/pdf-extract.ts`, `format: 'pdf'` em `POST /import/preview` (parser determinístico + IA reserva), suporte `.pdf` em `ImportPage.tsx`, `pdf.test.ts` e `pdf-import.test.ts`.

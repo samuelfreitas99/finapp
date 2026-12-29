@@ -91,3 +91,9 @@ Grupos de racha **não** pertencem a um espaço: o acesso é por `split_particip
 | `reminders` | id, user_id, title, notes, due_at (timestamptz, opcional: sem horário = checklist), repeat (`none`/`daily`/`weekly`/`monthly`/`yearly`), done_at, notified_for, deleted_at (migração `0008`) |
 | `audit_log` | id, space_id, user_id, entity_type, entity_id, action, before (jsonb, hoje sempre nulo), after (jsonb: corpo enviado sem campos sensíveis), at |
 | `import_batches` (V2) | id, space_id, account_id/card_id, source, file_name, created_at; `transactions.import_batch_id`, `external_id` |
+| `ai_import_batches` | id, space_id, status (`pending`/`done`/`failed`), result_json (jsonb com sugestões da IA), error, created_at, completed_at (migração `0032`) |
+
+### Movimentações especiais (migração `0031`)
+- `categories.system_key`: inclui `reimbursement` ("Reembolso (abate despesa)") e `third_party` ("Terceiros (em trânsito)").
+- `transactions.reimburses_transaction_id`: FK opcional para a despesa original abatida pelo reembolso.
+- `transactions.linked_transaction_id`: FK opcional ligando entrada e saída de valores de terceiros em trânsito.

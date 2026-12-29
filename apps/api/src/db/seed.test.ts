@@ -62,7 +62,7 @@ describe.skipIf(!testDatabaseUrl)('seed (integration)', () => {
       .from(categories)
       .where(and(eq(categories.spaceId, space.id), eq(categories.isSystem, true)));
     expect(system.map((c) => c.key).sort()).toEqual(
-      ['adjustment', 'invoice_payment', 'loan', 'transfer'].sort(),
+      ['adjustment', 'invoice_payment', 'loan', 'reimbursement', 'third_party', 'transfer'].sort(),
     );
   });
 

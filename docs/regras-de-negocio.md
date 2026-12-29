@@ -280,4 +280,14 @@ Estilo Splitwise, separado das finanças do espaço (os participantes podem nem 
 - **Já importado**: chave `import_key` (FITID do OFX ou data+valor+descrição) única por conta e por cartão; vale mesmo para o que foi excluído depois.
 - **Conciliação** (`reconcileStatement` no core), um lançamento existente por item: (1) **lançado à mão** (efetivado sem `import_key`), mesmo valor e até 2 dias → não cria outro, só grava a chave nele (a próxima importação reconhece direto); (2) **previsto** (salário, conta fixa, parcela), mesmo valor até 10 dias (salário que cai antes, boleto pago depois), ou até 30% de diferença se o previsto é estimado **ou é parcela de dívida/carnê** (correção por índice, juros de atraso, desconto) → confirma o previsto com o valor e a data do banco (parcela de dívida conta como paga); (3) efetivado que veio de outra importação → "parece repetido", desmarcado. Prefere o lançado à mão, depois valor exato, depois a data mais próxima. Na fatura, compara só os itens daquela fatura e ignora a data (o arquivo traz a data da compra original de parcelados). A tela mostra com o quê cada item casou e permite "Não é o mesmo: lançar como novo".
 - Regras automáticas de categoria aplicadas na importação.
+- **Importação de PDF (15.8)**: aceita `.pdf` via extração de texto (`unpdf`), aplicando parser brasileiro determinístico (`parseBrazilianPdfStatement`) e, se não reconhecer linhas e a IA local estiver ligada, recorre à IA como reserva validada por Zod — sempre exibindo prévia para conferência antes de gravar.
 - **Fora de escopo**: Open Finance/agregadores pagos.
+
+---
+
+## 13. Movimentações especiais e IA local (Fase 15, ADR-024)
+
+- **Reembolso (`reimbursement`)**: entrada ligada a uma despesa original (`reimburses_transaction_id`) abate o valor líquido da categoria e do mês de competência da despesa original nos relatórios e orçamentos, e **não** entra como receita.
+- **Valores de terceiros em trânsito (`third_party`)**: entradas e saídas marcadas com a categoria técnica `third_party` ficam fora de receitas/despesas. No patrimônio líquido, o saldo líquido positivo aparece como passivo ("Valores de terceiros em trânsito") e o negativo como ativo ("A receber de terceiros (em trânsito)").
+- **Padrões recorrentes detectados (`packages/core/src/insights`)**: aceitam valores variáveis (salário, comissões, luz, água, assinaturas), são sempre marcados como estimativa (`estimated: true`) e **nunca** criam lançamentos reais automaticamente.
+- **IA local opcional**: desligada por padrão (`AI_PROVIDER=none`). Nunca executa SQL arbitrário nem altera lançamentos sem confirmação explícita.

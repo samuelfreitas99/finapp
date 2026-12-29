@@ -145,7 +145,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 15.6 Lançamento por linguagem natural (parser determinístico + IA reserva)
 - [x] 15.7 Assistente financeiro conversacional com ferramentas controladas
 - [x] 15.8 Extrato em PDF (extrator determinístico + IA reserva)
-- [ ] 15.9 Testes completos, documentação final, deploy e ativação da IA
+- [x] 15.9 Testes completos, documentação final, deploy e ativação da IA
 
 ## Fase 16: Limpeza dos dados reais (Samuel, pelo app; checklist em `plano-fase-11.md`)
 - [ ] Dados de produção conferidos e em dia
@@ -286,3 +286,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 14.2: `GET /commitments?from=&to=` agregando faturas (com parcelas dentro), carnês, dívidas e fixas; tela `/compromissos` (`CommitmentsPage.tsx`) com seção Atrasados no topo, agrupamento por mês e filtros em chips; `PlansPage.tsx` com resumo mensal, filtros por situação/cartão/conta e ordenação ("Termina primeiro", "Maior parcela").
 - 28/12/2026: 14.3: Planejamento mais honesto (`averageSpotCardSpend` e `applyPropertyWorstCase` no core; `GET /projection` e `GET /projection/month/:ym` aceitam `includeCardAverage` e `propertyWorstCase`; `PlanningPage` com opção "Incluir gasto médio do cartão" ligada por padrão, opção "Pior caso do imóvel" quando aplicável, selo "Estimado" nos itens e seção recolhida "Como calculamos").
 - 28/12/2026: 14.4: Lançamentos com filtro "Atrasados" (`GET /transactions?overdue=true` e `?atrasados=1`) e seleção múltipla (`POST /transactions/batch` com confirmar, trocar categoria e excluir em lote). **Fase 14 concluída.**
+- 29/12/2026: 15.1–15.9 (ADR-024, detalhe em `docs/fase-15-ia.md`): Ollama local no compose (`profiles: ['ai']`, `cpus: '4.0'`, `mem_limit: 6g`, `OLLAMA_NO_CLOUD=1`, somente rede interna), benchmark real elegendo `qwen3.5:4b` com `think: false`; camada de provedor desacoplada (`none`/`ollama`) com mascaramento PII e `GET /api/ai/status`; migração `0031_special_movements.sql` (reembolso líquido abatendo despesa original, terceiros em trânsito neutralizados no patrimônio, empréstimos via `import/commit`); migração `0032_ai_import_batches.sql` (sugestões assíncronas em pacotes de 10 linhas na importação e `/em-dia`); reconhecimento de recorrências variáveis, alertas comportamentais e simulador "E se…" (`/analises`); lançamento por linguagem natural determinístico + IA reserva (`/lancar`); assistente conversacional com 8 ferramentas somente-leitura (`/assistente`); importação de extratos em PDF (`unpdf` + parser brasileiro + IA reserva). **Fase 15 concluída.**
