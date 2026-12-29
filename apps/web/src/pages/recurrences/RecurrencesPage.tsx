@@ -5,14 +5,16 @@ import { PageHeader } from '../../components/PageHeader';
 import { categoryIcon } from '../../lib/category-icons';
 import { formatDate, money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useCategories, useRecurrences } from '../../lib/queries';
+import { useAccounts, useCategories, useRecurrences } from '../../lib/queries';
 import { recurrenceText } from '../../lib/recurrence-text';
 import { errorText } from '../transactions/EntryForm';
 
 function Group({ title, items }: { title: string; items: Recurrence[] }) {
   const { hidden } = useHiddenValues();
   const categories = useCategories();
+  const accounts = useAccounts();
   const catById = new Map((categories.data ?? []).map((c) => [c.id, c]));
+  const accById = new Map((accounts.data ?? []).map((a) => [a.id, a.name]));
   if (!items.length) return null;
   const monthly = items
     .filter((r) => r.frequency === 'monthly' && !r.endDate)
@@ -26,8 +28,12 @@ function Group({ title, items }: { title: string; items: Recurrence[] }) {
       <ul className="list card">
         {items.map((r) => {
           const cat = r.categoryId ? catById.get(r.categoryId) : undefined;
-          const Icon = categoryIcon(cat?.icon);
+          const Icon = r.type === 'transfer' ? Repeat : categoryIcon(cat?.icon);
           const next = r.next[0];
+          const route =
+            r.type === 'transfer' && r.accountId && r.toAccountId
+              ? `${accById.get(r.accountId) ?? 'Conta'} → ${accById.get(r.toAccountId) ?? 'Conta'} · `
+              : '';
           return (
             <li key={r.id}>
               <Link to={`/fixas/${r.id}`} className="row-link">
@@ -41,6 +47,7 @@ function Group({ title, items }: { title: string; items: Recurrence[] }) {
                 <span className="row-link__main">
                   <span className="row-link__title">{r.description}</span>
                   <span className="row-link__meta">
+                    {route}
                     {recurrenceText(r)}
                     {r.variableAmount ? ', valor variável' : ''}
                     {next ? `. Próxima: ${formatDate(next.date)}` : ''}
@@ -101,6 +108,7 @@ export function RecurrencesPage() {
       )}
       <Group title="Receitas" items={items.filter((r) => r.type === 'income')} />
       <Group title="Despesas" items={items.filter((r) => r.type === 'expense')} />
+      <Group title="Transferências" items={items.filter((r) => r.type === 'transfer')} />
     </>
   );
 }

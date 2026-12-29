@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { BUSINESS_DAY_ADJUSTS, PAYMENT_METHODS, RECURRENCE_FREQUENCIES } from '../enums';
+import {
+  BUSINESS_DAY_ADJUSTS,
+  PAYMENT_METHODS,
+  RECURRENCE_FREQUENCIES,
+  RECURRENCE_TYPES,
+} from '../enums';
 import { isoDateSchema, nameSchema } from './common';
 
 export const dayRuleSchema = z.discriminatedUnion('kind', [
@@ -23,7 +28,7 @@ export const recurrencePartSchema = z
   });
 
 const recurrenceFields = {
-  type: z.enum(['income', 'expense']),
+  type: z.enum(RECURRENCE_TYPES),
   description: nameSchema,
   amount: z.int().positive(),
   frequency: z.enum(RECURRENCE_FREQUENCIES),
@@ -36,6 +41,8 @@ const recurrenceFields = {
   startDate: isoDateSchema,
   endDate: isoDateSchema.nullish(),
   accountId: z.uuid().optional(),
+  /** Conta de destino quando `type === 'transfer'` (13.2). */
+  toAccountId: z.uuid().nullish(),
   cardId: z.uuid().optional(),
   categoryId: z.uuid().nullish(),
   paymentMethod: z.enum(PAYMENT_METHODS).nullish(),
@@ -43,8 +50,9 @@ const recurrenceFields = {
 };
 
 /**
- * Corpo de `POST /recurrences` e `/recurrences/preview`. Conta **ou** cartão; regra do dia
- * (exceto semanal, que usa o dia da semana da data inicial) **ou** partes.
+ * Corpo de `POST /recurrences` e `/recurrences/preview`. Conta **ou** cartão (ou conta
+ * origem + destino na transferência); regra do dia (exceto semanal, que usa o dia da semana
+ * da data inicial) **ou** partes.
  * @see RN 3
  */
 export const recurrenceBodySchema = z
@@ -52,6 +60,26 @@ export const recurrenceBodySchema = z
   .refine((b) => Boolean(b.accountId) !== Boolean(b.cardId), {
     message: 'informe a conta ou o cartão (só um)',
     path: ['accountId'],
+  })
+  .refine(
+    (b) =>
+      b.type !== 'transfer' ||
+      (Boolean(b.accountId) &&
+        Boolean(b.toAccountId) &&
+        !b.cardId &&
+        b.accountId !== b.toAccountId),
+    {
+      message: 'transferência recorrente exige conta de origem e conta de destino diferentes',
+      path: ['toAccountId'],
+    },
+  )
+  .refine((b) => b.type === 'transfer' || !b.toAccountId, {
+    message: 'conta de destino só vale para transferência recorrente',
+    path: ['toAccountId'],
+  })
+  .refine((b) => b.type !== 'transfer' || !b.parts?.length, {
+    message: 'transferência recorrente não aceita partes',
+    path: ['parts'],
   })
   .refine((b) => b.frequency === 'weekly' || Boolean(b.dayRule) !== Boolean(b.parts?.length), {
     message: 'informe a regra do dia ou as partes (só um)',
@@ -109,7 +137,7 @@ export type OccurrencePreview = z.infer<typeof occurrenceSchema>;
 
 export const recurrenceSchema = z.object({
   id: z.uuid(),
-  type: z.enum(['income', 'expense']),
+  type: z.enum(RECURRENCE_TYPES),
   description: z.string(),
   amount: z.int(),
   frequency: z.enum(RECURRENCE_FREQUENCIES),
@@ -120,6 +148,7 @@ export const recurrenceSchema = z.object({
   startDate: isoDateSchema,
   endDate: isoDateSchema.nullable(),
   accountId: z.uuid().nullable(),
+  toAccountId: z.uuid().nullable(),
   cardId: z.uuid().nullable(),
   categoryId: z.uuid().nullable(),
   paymentMethod: z.enum(PAYMENT_METHODS).nullable(),

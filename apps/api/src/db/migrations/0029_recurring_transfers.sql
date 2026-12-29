@@ -1,0 +1,5 @@
+ALTER TABLE "recurrences" DROP CONSTRAINT "recurrences_type_check";--> statement-breakpoint
+ALTER TABLE "recurrences" ADD COLUMN "to_account_id" uuid;--> statement-breakpoint
+ALTER TABLE "recurrences" ADD CONSTRAINT "recurrences_to_account_id_accounts_id_fk" FOREIGN KEY ("to_account_id") REFERENCES "public"."accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "recurrences" ADD CONSTRAINT "recurrences_transfer_check" CHECK (("recurrences"."type" <> 'transfer' and "recurrences"."to_account_id" is null) or ("recurrences"."type" = 'transfer' and "recurrences"."account_id" is not null and "recurrences"."to_account_id" is not null and "recurrences"."card_id" is null and "recurrences"."account_id" <> "recurrences"."to_account_id"));--> statement-breakpoint
+ALTER TABLE "recurrences" ADD CONSTRAINT "recurrences_type_check" CHECK ("recurrences"."type" in ('income', 'expense', 'transfer'));

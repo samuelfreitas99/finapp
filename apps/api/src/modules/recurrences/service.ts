@@ -10,11 +10,13 @@ import {
   type RecurrenceRule,
 } from '@finapp/core';
 import { and, eq, gte, isNull, sql } from 'drizzle-orm';
+import { uuidv7 } from 'uuidv7';
 import { recurrences, transactions, type RecurrencePartJson } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest } from '../../http/errors';
 import { findAccount } from '../accounts/service';
 import { ensureInvoice, findCard, invoiceMonthFor } from '../cards/service';
+import { systemCategoryId } from '../categories/routes';
 
 export type RecurrenceRow = typeof recurrences.$inferSelect;
 
@@ -108,10 +110,62 @@ export async function materialize(
   const occurrences = occurrencesOf(rule, windowStart(rule, today), to);
   const card = row.cardId ? await findCard(db, row.spaceId, row.cardId) : null;
   const account = row.accountId ? await findAccount(db, row.spaceId, row.accountId) : null;
+  const toAccount = row.toAccountId ? await findAccount(db, row.spaceId, row.toAccountId) : null;
+  const transferCatId =
+    row.type === 'transfer' ? await systemCategoryId(db, row.spaceId, 'transfer') : null;
   let created = 0;
   for (const occ of occurrences) {
     // Antes do saldo inicial da conta, o valor já está no saldo inicial.
     if (account && occ.date < account.initialDate) continue;
+    if (toAccount && occ.date < toAccount.initialDate) continue;
+    const baseKey = occurrenceKey(rule, occ);
+    if (row.type === 'transfer' && account && toAccount) {
+      const transferId = uuidv7();
+      const desc = occurrenceDescription(row, occ);
+      const insertedOut = await db
+        .insert(transactions)
+        .values({
+          spaceId: row.spaceId,
+          createdBy: userId,
+          type: 'transfer_out',
+          status: 'planned',
+          amount: occ.amount,
+          date: occ.date,
+          description: desc,
+          accountId: account.id,
+          categoryId: transferCatId,
+          paymentMethod: row.paymentMethod,
+          transferId,
+          recurrenceId: row.id,
+          recurrenceKey: `${baseKey}#out`,
+          estimated: row.variableAmount,
+        })
+        .onConflictDoNothing()
+        .returning({ id: transactions.id });
+      if (insertedOut.length > 0) {
+        await db
+          .insert(transactions)
+          .values({
+            spaceId: row.spaceId,
+            createdBy: userId,
+            type: 'transfer_in',
+            status: 'planned',
+            amount: occ.amount,
+            date: occ.date,
+            description: desc,
+            accountId: toAccount.id,
+            categoryId: transferCatId,
+            paymentMethod: row.paymentMethod,
+            transferId,
+            recurrenceId: row.id,
+            recurrenceKey: `${baseKey}#in`,
+            estimated: row.variableAmount,
+          })
+          .onConflictDoNothing();
+        created++;
+      }
+      continue;
+    }
     const invoiceId = card
       ? (await ensureInvoice(db, card, await invoiceMonthFor(db, card, occ.date), userId)).id
       : null;
@@ -121,7 +175,7 @@ export async function materialize(
       .values({
         spaceId: row.spaceId,
         createdBy: userId,
-        type: row.type,
+        type: row.type === 'income' ? 'income' : 'expense',
         status: settled ? 'settled' : 'planned',
         amount: occ.amount,
         date: occ.date,
@@ -132,7 +186,7 @@ export async function materialize(
         categoryId: row.categoryId,
         paymentMethod: card ? 'credit' : row.paymentMethod,
         recurrenceId: row.id,
-        recurrenceKey: occurrenceKey(rule, occ),
+        recurrenceKey: baseKey,
         estimated: row.variableAmount,
         settledAt: settled ? new Date() : null,
       })
