@@ -24,3 +24,4 @@ export * from './simulators';
 export * from './summaries';
 export * from './catchup';
 export * from './insights';
+export * from './quick-entry';
