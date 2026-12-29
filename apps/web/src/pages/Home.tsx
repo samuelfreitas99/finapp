@@ -4,7 +4,9 @@ import {
   CalendarCheck,
   CreditCard,
   Landmark,
+  MessageSquare,
   Plus,
+  Sparkles,
   TrendingDown,
 } from 'lucide-react';
 import { Link } from 'react-router';
@@ -348,7 +350,7 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* 6) Menor saldo previsto nos próximos 60 dias */}
+      {/* 6) Menor saldo previsto nos próximos 60 dias + atalhos de IA */}
       <section className="card card--pad" aria-labelledby="lowest-60d-title">
         <Link to="/planejamento" className="row-link" style={{ padding: 0 }}>
           <TrendingDown
@@ -367,6 +369,21 @@ export function HomePage() {
           <strong className={`num ${d.lowestBalance60d.balance < 0 ? 'expense' : ''}`}>
             {money(d.lowestBalance60d.balance, hidden)}
           </strong>
+        </Link>
+      </section>
+
+      <section className="home-shortcuts" aria-label="Ferramentas inteligentes">
+        <Link to="/assistente" className="home-shortcut">
+          <span className="home-shortcut__head">
+            <MessageSquare size={18} aria-hidden="true" /> Assistente IA
+          </span>
+          <span className="home-shortcut__hint">Pergunte sobre gastos, faturas e previsões</span>
+        </Link>
+        <Link to="/analises" className="home-shortcut">
+          <span className="home-shortcut__head">
+            <Sparkles size={18} aria-hidden="true" /> Análises e simulador
+          </span>
+          <span className="home-shortcut__hint">Recorrências, alertas e cenários</span>
         </Link>
       </section>
     </>

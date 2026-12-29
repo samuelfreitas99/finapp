@@ -22,7 +22,7 @@ Documento de acompanhamento para manter continuidade entre sessões e assistente
   - CRUD em `/api/spaces/:spaceId/ai/memories` estritamente isolado por `(space_id, user_id)` — seguro inclusive em espaços compartilhados.
   - Aprendizado automático deduplicado ao salvar regra ou confirmar natureza especial na importação (com mascaramento PII).
   - Injeção controlada das memórias ativas do usuário no `ai-import` e no system prompt do assistente.
-- [ ] **18.2 Chat persistente, aba Memória, atalhos na Home e orientação IA no `/em-dia`** (`feat/ai-chat-persistence`)
+- [x] **18.2 Chat persistente, aba Memória, atalhos na Home e orientação IA no `/em-dia`** (`feat/ai-chat-persistence`)
   - Persistência de conversas em `/assistente` (`GET/DELETE /assistant/conversations`, histórico salvo em `POST /assistant/ask`).
   - Abas **Conversa** e **Memória da IA** em `AssistantPage.tsx`.
   - Atalhos rápidos **Assistente IA** e **Análises e simulador** na `Home.tsx`.

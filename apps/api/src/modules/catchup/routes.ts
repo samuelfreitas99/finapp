@@ -11,7 +11,7 @@ import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { transferLegs } from '../transactions/service';
 
 /** Assistente "Colocar em dia" (`/em-dia`, 12.6). */
-export function catchUpRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
   app.get('/catch-up', async (request): Promise<CatchUpStatus> => {
     const spaceId = spaceIdOf(request);
     const t = today();
@@ -245,5 +245,70 @@ export function catchUpRoutes(app: FastifyInstance, { db, today }: SpaceContext)
     });
 
     return { confirmed };
+  });
+
+  /** Orientação proativa curta sobre o que ainda falta no "Colocar em dia" (18.2). */
+  app.get('/catch-up/summary-ai', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const t = today();
+    const [pendingCountRow, overdueRow, cardsNoAcc] = await Promise.all([
+      db
+        .select({ count: sql<string>`count(*)` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.status, 'planned'),
+            isNotNull(transactions.accountId),
+            isNull(transactions.invoiceId),
+            lt(transactions.date, t),
+            isNull(transactions.deletedAt),
+          ),
+        ),
+      db
+        .select({ count: sql<string>`count(*)` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.status, 'planned'),
+            eq(transactions.estimated, true),
+            isNull(transactions.deletedAt),
+          ),
+        ),
+      db
+        .select({ name: creditCards.name })
+        .from(creditCards)
+        .where(
+          and(
+            eq(creditCards.spaceId, spaceId),
+            isNull(creditCards.paymentAccountId),
+            isNull(creditCards.deletedAt),
+            isNull(creditCards.archivedAt),
+          ),
+        ),
+    ]);
+    const overdue = Number(pendingCountRow[0]?.count ?? 0);
+    const variable = Number(overdueRow[0]?.count ?? 0);
+    const missingCards = cardsNoAcc.map((c) => c.name);
+
+    const fallback =
+      overdue === 0 && variable === 0 && missingCards.length === 0
+        ? 'Você não tem pendências vencidas. Vale apenas conferir o saldo final de cada conta.'
+        : `Priorize ${missingCards.length ? `definir a conta de pagamento de ${missingCards.join(', ')}, ` : ''}conferir faturas abertas, depois os ${overdue} previstos vencidos e ${variable} valores variáveis.`;
+
+    if (!ai?.isEnabled()) {
+      return { source: 'deterministic' as const, summary: fallback };
+    }
+    const aiText = await ai.summarizeInsights({
+      context: 'Orientação para colocar as finanças em dia',
+      overduePlannedCount: overdue,
+      variableEstimatedCount: variable,
+      cardsWithoutPaymentAccount: missingCards,
+    });
+    return {
+      source: aiText ? ('ai' as const) : ('deterministic' as const),
+      summary: aiText ?? fallback,
+    };
   });
 }
