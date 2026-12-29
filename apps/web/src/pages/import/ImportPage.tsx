@@ -7,7 +7,7 @@ import type {
   ImportRow,
 } from '@finapp/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { FileUp, Trash2 } from 'lucide-react';
+import { FileUp, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { api, spacePath } from '../../lib/api';
@@ -23,6 +23,7 @@ import {
   useAccounts,
   useCards,
   useCategories,
+  useCategoryMutations,
   useCategoryRules,
   useDeleteCategoryRule,
   useImport,
@@ -159,6 +160,7 @@ export function ImportPage() {
   const accounts = useAccounts();
   const cards = useCards();
   const categories = useCategories();
+  const categoryMutations = useCategoryMutations();
   const recentExpensesQuery = useTransactions({ type: 'expense', status: 'settled' });
   const recentExpenses = useMemo(
     () => recentExpensesQuery.data?.pages.flatMap((p) => p.items) ?? [],
@@ -193,6 +195,62 @@ export function ImportPage() {
   const [extendStart, setExtendStart] = useState(false);
   const [aiBatchId, setAiBatchId] = useState<string | null>(null);
   const [aiPolling, setAiPolling] = useState(false);
+  const [creatingCatRow, setCreatingCatRow] = useState<number | null>(null);
+  const [newCatName, setNewCatName] = useState('');
+
+  const normalizeCatName = (s: string) =>
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+  const createAndSelectCategory = async (
+    lineIdx: number,
+    rawName: string,
+    kind: 'income' | 'expense',
+  ) => {
+    const name = rawName.trim();
+    if (!name) return;
+    const norm = normalizeCatName(name);
+    const existing = (categories.data ?? []).find(
+      (c) => c.kind === kind && !c.isSystem && normalizeCatName(c.name) === norm,
+    );
+    try {
+      const cat = existing ?? (await categoryMutations.create.mutateAsync({ name, kind }));
+      setLines((cur) =>
+        cur
+          ? cur.map((line, idx) => {
+              const sameSuggested =
+                line.type === kind &&
+                !line.chosenCategory &&
+                line.aiSuggestion?.suggestedNewCategory &&
+                normalizeCatName(line.aiSuggestion.suggestedNewCategory) === norm;
+              if (idx === lineIdx || sameSuggested) {
+                return {
+                  ...line,
+                  chosenCategory: cat.id,
+                  saveRule: idx === lineIdx ? true : line.saveRule,
+                  ...(line.aiSuggestion
+                    ? { aiSuggestion: { ...line.aiSuggestion, suggestedNewCategory: null } }
+                    : {}),
+                };
+              }
+              return line;
+            })
+          : cur,
+      );
+      setCreatingCatRow(null);
+      setNewCatName('');
+      toast({
+        text: existing
+          ? `Categoria “${cat.name}” selecionada.`
+          : `Categoria “${cat.name}” criada e aplicada.`,
+      });
+    } catch (err) {
+      toast({ text: errorText(err) });
+    }
+  };
 
   const target = targetValue || (accounts.data?.[0] ? `acc:${accounts.data[0].id}` : '');
   const isCard = target.startsWith('card:');
@@ -885,7 +943,11 @@ export function ImportPage() {
                     {!l.match && l.aiSuggestion && (
                       <span className="import-line__match">
                         <strong>Sugestão da IA</strong>
-                        {l.aiSuggestion.categoryName ? ` · ${l.aiSuggestion.categoryName}` : ''}
+                        {l.aiSuggestion.categoryName
+                          ? ` · ${l.aiSuggestion.categoryName}`
+                          : l.aiSuggestion.suggestedNewCategory
+                            ? ` · nova categoria “${l.aiSuggestion.suggestedNewCategory}”`
+                            : ''}
                         {l.aiSuggestion.reason ? ` — ${l.aiSuggestion.reason}` : ''}
                       </span>
                     )}
@@ -1086,13 +1148,37 @@ export function ImportPage() {
                   !l.linkInvoice &&
                   l.installmentAction !== 'replan' && (
                     <div className="import-line__cat">
+                      {!l.chosenCategory &&
+                        !l.specialKind &&
+                        l.aiSuggestion?.suggestedNewCategory && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost import-suggest-cat-btn"
+                            disabled={categoryMutations.create.isPending}
+                            onClick={() =>
+                              void createAndSelectCategory(
+                                i,
+                                l.aiSuggestion?.suggestedNewCategory ?? '',
+                                l.type,
+                              )
+                            }
+                          >
+                            <Sparkles size={14} aria-hidden="true" />
+                            Criar categoria “{l.aiSuggestion.suggestedNewCategory}”
+                          </button>
+                        )}
                       <select
                         className="input"
                         aria-label={`Categoria de ${l.description}`}
                         value={l.chosenCategory}
-                        onChange={(e) =>
-                          update(i, { chosenCategory: e.target.value, saveRule: false })
-                        }
+                        onChange={(e) => {
+                          if (e.target.value === '__new__') {
+                            setCreatingCatRow(i);
+                            setNewCatName(l.aiSuggestion?.suggestedNewCategory ?? '');
+                            return;
+                          }
+                          update(i, { chosenCategory: e.target.value, saveRule: false });
+                        }}
                       >
                         {!isCard && l.invoicePayment && l.categoryId && (
                           <option value={l.categoryId}>Pagamento de fatura (técnica)</option>
@@ -1103,7 +1189,41 @@ export function ImportPage() {
                             {c.name}
                           </option>
                         ))}
+                        {!l.invoicePayment && (
+                          <option value="__new__">+ Criar nova categoria…</option>
+                        )}
                       </select>
+                      {creatingCatRow === i && (
+                        <div className="import-new-cat">
+                          <input
+                            type="text"
+                            className="input"
+                            placeholder="Nome da nova categoria"
+                            maxLength={40}
+                            value={newCatName}
+                            onChange={(e) => setNewCatName(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn--primary"
+                            disabled={categoryMutations.create.isPending || !newCatName.trim()}
+                            onClick={() => void createAndSelectCategory(i, newCatName, l.type)}
+                          >
+                            <Plus size={14} aria-hidden="true" />
+                            Criar
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--ghost"
+                            onClick={() => {
+                              setCreatingCatRow(null);
+                              setNewCatName('');
+                            }}
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
                       {l.chosenCategory !== '' &&
                         (l.chosenCategory !== (l.categoryId ?? '') ||
                           Boolean(l.historySuggestion)) && (

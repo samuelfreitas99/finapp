@@ -207,6 +207,18 @@ const ALIASES = {
     'detalhes',
     'nome',
   ],
+  typeHistory: ['historico', 'tipo', 'operacao', 'transaction type'],
+  detail: [
+    'descricao',
+    'favorecido',
+    'beneficiario',
+    'estabelecimento',
+    'detalhes',
+    'nome',
+    'title',
+    'memo',
+    'reference id',
+  ],
   amount: ['valor', 'amount', 'quantia', 'valor (r$)', 'valor r$'],
   debit: ['debito', 'saida', 'saidas', 'debit', 'valor debito'],
   credit: ['credito', 'entrada', 'entradas', 'credit', 'valor credito'],
@@ -220,8 +232,8 @@ function findColumn(headers: string[], aliases: readonly string[]): number {
 
 /**
  * Extrato em CSV com cabeçalho. Reconhece colunas de data, descrição e valor (ou
- * débito/crédito) pelos nomes comuns dos bancos. `invert` troca o sinal (extratos que
- * mostram a saída como positiva).
+ * débito/crédito) pelos nomes comuns dos bancos. Quando há coluna de histórico/tipo
+ * e outra de descrição/favorecido, combina ambas para preservar quem recebeu o Pix.
  */
 export function parseCSVStatement(text: string, { invert = false } = {}): ParsedStatement {
   const rows = splitCSV(text, detectDelimiter(text));
@@ -232,6 +244,8 @@ export function parseCSVStatement(text: string, { invert = false } = {}): Parsed
   const headers = headerRow.map(normalizeText);
   const dateCol = findColumn(headers, ALIASES.date);
   const descCol = findColumn(headers, ALIASES.description);
+  const typeCol = findColumn(headers, ALIASES.typeHistory);
+  const detailCol = findColumn(headers, ALIASES.detail);
   const amountCol = findColumn(headers, ALIASES.amount);
   const debitCol = findColumn(headers, ALIASES.debit);
   const creditCol = findColumn(headers, ALIASES.credit);
@@ -257,12 +271,28 @@ export function parseCSVStatement(text: string, { invert = false } = {}): Parsed
       amount = Math.abs(credit) - Math.abs(debit);
     }
     if (amount === null || amount === 0) continue;
+    const typePart = typeCol >= 0 ? (row[typeCol] ?? '').replace(/\s+/g, ' ').trim() : '';
+    const detailPart = detailCol >= 0 ? (row[detailCol] ?? '').replace(/\s+/g, ' ').trim() : '';
+    let description: string;
+    if (typePart && detailPart && typeCol !== detailCol) {
+      const normType = normalizeText(typePart);
+      const normDetail = normalizeText(detailPart);
+      description =
+        normDetail === normType || normDetail.includes(normType)
+          ? detailPart
+          : normType.includes(normDetail)
+            ? typePart
+            : `${typePart} - ${detailPart}`;
+    } else {
+      description =
+        typePart ||
+        detailPart ||
+        (descCol >= 0 ? (row[descCol] ?? '') : '').replace(/\s+/g, ' ').trim();
+    }
     entries.push({
       date,
       amount: invert ? -amount : amount,
-      description:
-        (descCol >= 0 ? (row[descCol] ?? '') : '').replace(/\s+/g, ' ').trim() ||
-        'Lançamento importado',
+      description: description || 'Lançamento importado',
       fitId: null,
     });
   }
@@ -388,69 +418,108 @@ const DEBT_TOLERANCE = 0.6;
 const dayDistance = (a: ISODate, b: ISODate) =>
   Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 
-function hasTokenOverlap(a?: string, b?: string): boolean {
-  if (!a || !b) return false;
+const NOISE_TOKENS = new Set([
+  'pix',
+  'transferencia',
+  'enviada',
+  'recebida',
+  'pagamento',
+  'pagto',
+  'pgto',
+  'compra',
+  'debito',
+  'credito',
+  'banco',
+  'ltda',
+  'para',
+  'pelo',
+  'pela',
+  'conta',
+  'valor',
+  'parcela',
+  'mensal',
+  'chave',
+  'ted',
+  'doc',
+  'boleto',
+  'fatura',
+  'saque',
+  'deposito',
+  'outro',
+  'outra',
+  'servicos',
+  'brasil',
+]);
+
+const FINANCING_ENTRY_RE =
+  /\b(juros\s+(de\s+)?obra|evolucao\s+(de\s+)?obra|prest(?:acao)?\s+hab(?:it(?:ac(?:ao)?)?)?|deb(?:ito)?\s+hab(?:it(?:ac(?:ao)?)?)?|habitac(?:ao)?|caixa\s+hab(?:it)?|financiamento(?:\s+imob)?|prest(?:acao)?\s+financ|parcela\s+financ|sfh|sfi|consorcio|emprestimo|amortizacao)\b/;
+
+function hasStrongDescriptionMatch(entryDesc?: string, candDesc?: string, isDebt = false): boolean {
+  if (!entryDesc || !candDesc) return false;
+  const normEntry = normalizeText(entryDesc);
+  if (isDebt && FINANCING_ENTRY_RE.test(normEntry)) return true;
   const tokensA = new Set(
-    normalizeText(a)
-      .split(/\s+/)
-      .filter((t) => t.length >= 4),
+    normEntry.split(/\s+/).filter((t) => t.length >= 4 && !NOISE_TOKENS.has(t)),
   );
   if (tokensA.size === 0) return false;
-  return normalizeText(b)
+  return normalizeText(candDesc)
     .split(/\s+/)
-    .some((t) => t.length >= 4 && tokensA.has(t));
+    .some((t) => t.length >= 4 && !NOISE_TOKENS.has(t) && tokensA.has(t));
 }
 
 /**
- * Conciliação do extrato com o que já existe na conta. Lançado à mão: mesmo valor até 2
- * dias. Previsto: mesmo valor até 10 dias (salário antes, boleto depois); se estimado, até 30%
- * de diferença (ou até 60% para parcelas de financiamento/dívida). Mesmo sentido (entrada/saída)
- * sempre. Cada lançamento existente casa com um item só; prefere o já lançado, depois valor exato,
- * bônus leve para descrição semelhante e a data mais próxima.
+ * Conciliação conservadora do extrato com o que já existe na conta:
+ * - Lançado à mão (`settled`): mesmo valor até 2 dias na mesma conta.
+ * - Previsto em outra conta (`otherAccount`): exige descrição compatível (nunca casa só pelo valor).
+ * - Previsto na mesma conta (`planned`): com descrição compatível, aceita ±10 dias (e variação
+ *   para estimados/dívidas); sem descrição compatível, NUNCA casa valor aproximado e só casa valor
+ *   exato dentro de ±2 dias do vencimento.
+ * Na fatura do cartão (`plannedDays = Infinity`), todos os itens já pertencem à mesma fatura.
  * @see RN 8 (Importação)
  */
 export function reconcileStatement(
   entries: readonly ReconcileEntry[],
   existing: readonly ReconcileCandidate[],
-  /**
-   * Janela em dias para previsto e para lançado à mão. Na fatura do cartão, quem chama já
-   * filtrou os itens da mesma fatura e passa `Infinity` (a data do arquivo pode ser a da
-   * compra original de um parcelado).
-   */
   { plannedDays = PLANNED_DAYS, settledDays = SETTLED_DAYS } = {},
 ): (ReconcileMatch | null)[] {
   const used = new Set<string>();
+  const isCardInvoiceMode = !Number.isFinite(plannedDays);
+
   return entries.map((entry) => {
     let best: { c: ReconcileCandidate; score: number } | null = null;
     for (const c of existing) {
       if (used.has(c.id) || Math.sign(c.amount) !== Math.sign(entry.amount)) continue;
       const days = dayDistance(c.date, entry.date);
       const exact = c.amount === entry.amount;
+      const bothHaveDesc = Boolean(entry.description?.trim() && c.description?.trim());
+      const strongDesc = hasStrongDescriptionMatch(
+        entry.description,
+        c.description,
+        Boolean(c.isDebt),
+      );
+      const tolerance = c.isDebt ? DEBT_TOLERANCE : ESTIMATED_TOLERANCE;
+      const withinTolerance =
+        c.estimated &&
+        Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <= Math.abs(c.amount) * tolerance;
+
       let ok: boolean;
-      const overlap = hasTokenOverlap(entry.description, c.description);
-      if (c.status === 'settled') ok = !c.otherAccount && exact && days <= settledDays;
-      else if (c.otherAccount) {
-        const closeDebt =
-          Boolean(c.isDebt) &&
-          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <=
-            Math.abs(c.amount) * DEBT_TOLERANCE;
-        const closeEstWithName =
-          c.estimated &&
-          overlap &&
-          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <=
-            Math.abs(c.amount) * ESTIMATED_TOLERANCE;
-        ok = days <= plannedDays && (exact || closeDebt || closeEstWithName);
+      if (c.status === 'settled') {
+        ok = !c.otherAccount && exact && days <= settledDays;
+      } else if (c.otherAccount) {
+        // Outra conta: NUNCA casa apenas pelo valor.
+        ok = days <= plannedDays && strongDesc && (exact || withinTolerance);
+      } else if (isCardInvoiceMode || !bothHaveDesc) {
+        ok = days <= plannedDays && (exact || withinTolerance);
+      } else if (strongDesc) {
+        ok = days <= plannedDays && (exact || withinTolerance);
       } else {
-        const tolerance = c.isDebt ? DEBT_TOLERANCE : ESTIMATED_TOLERANCE;
-        const close =
-          c.estimated &&
-          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <= Math.abs(c.amount) * tolerance;
-        ok = days <= plannedDays && (exact || close);
+        // Mesma conta sem descrição compatível: nunca casa valor estimado/aproximado,
+        // e só aceita valor exato muito próximo do vencimento (±2 dias).
+        ok = exact && days <= 2;
       }
       if (!ok) continue;
-      const descBonus = overlap ? -25 : 0;
+      const descBonus = strongDesc ? -25 : 0;
       const crossAccountPenalty = c.otherAccount ? 500 : 0;
-      // Menor é melhor: já lançado < previsto; mesma conta < outra conta; exato < aproximado; descrição; dias.
       const score =
         (c.status === 'settled' ? 0 : 1000) +
         crossAccountPenalty +

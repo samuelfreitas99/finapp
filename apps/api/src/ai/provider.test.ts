@@ -123,9 +123,77 @@ describe('AI provider layer (15.2)', () => {
         importKey: 'k1',
         categoryId: '11111111-1111-4111-8111-111111111111',
         categoryName: 'Mercado',
+        suggestedNewCategory: null,
         specialKind: 'expense',
         confidence: 0.92,
         reason: 'Compra em supermercado.',
+      },
+    ]);
+  });
+
+  it('suggestImportLines preserves novel suggestedNewCategory and collapses existing ones', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            message: {
+              content: JSON.stringify({
+                items: [
+                  {
+                    id: 'k1',
+                    category: null,
+                    suggestedNewCategory: 'Pet',
+                    specialKind: 'expense',
+                    confidence: 0.88,
+                    reason: 'Compra em petshop.',
+                  },
+                  {
+                    id: 'k2',
+                    category: null,
+                    suggestedNewCategory: 'mercado',
+                    specialKind: 'expense',
+                    confidence: 0.9,
+                    reason: 'Supermercado.',
+                  },
+                ],
+              }),
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    const ai = createOllamaAiProvider({
+      url: 'http://ollama:11434',
+      model: 'qwen3.5:4b',
+      timeoutMs: 5000,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+    const res = await ai.suggestImportLines(
+      [
+        { id: 'k1', date: '2026-12-20', description: 'PETZ', amount: 8500, type: 'expense' },
+        { id: 'k2', date: '2026-12-20', description: 'EXTRA', amount: 5000, type: 'expense' },
+      ],
+      [{ id: '11111111-1111-4111-8111-111111111111', name: 'Mercado', kind: 'expense' }],
+      [],
+    );
+    expect(res).toEqual([
+      {
+        importKey: 'k1',
+        categoryId: null,
+        categoryName: null,
+        suggestedNewCategory: 'Pet',
+        specialKind: 'expense',
+        confidence: 0.88,
+        reason: 'Compra em petshop.',
+      },
+      {
+        importKey: 'k2',
+        categoryId: '11111111-1111-4111-8111-111111111111',
+        categoryName: 'Mercado',
+        suggestedNewCategory: null,
+        specialKind: 'expense',
+        confidence: 0.9,
+        reason: 'Supermercado.',
       },
     ]);
   });
