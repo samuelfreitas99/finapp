@@ -31,7 +31,7 @@ Documento de acompanhamento para manter continuidade entre sessões e assistente
   - Teste real de visão no `finapp-ollama` antes de ativar: `37,7 s` (com carga do modelo), `3,68 GiB / 6 GiB` RAM, 4/4 campos exatos.
   - `parseReceiptImage` em `AiProvider` (`ollama.ts` usando `images: [base64]`, `think: false`, `num_ctx: 4096`, Zod).
   - Rota `POST /quick-entry/parse-image` + botão **"Comprovante"** em `/lancar` com redimensionamento no browser (máx. 1024 px, JPEG 0.82).
-- [ ] **18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA** (`feat/ai-budgets-push`)
+- [x] **18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA** (`feat/ai-budgets-push`)
   - `suggestBudgets` em `packages/core/src/insights` + `GET /budgets/suggestions` + UI em `BudgetsPage.tsx`.
   - Frase opcional curta da IA nos resumos semanal/mensal de push (`apps/api/src/jobs/summaries.ts`, fallback silencioso).
 - [ ] **18.5 Testes completos, documentação final, push e deploy seguro em produção**

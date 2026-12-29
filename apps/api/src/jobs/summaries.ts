@@ -11,6 +11,7 @@ import {
   type ISODate,
 } from '@finapp/core';
 import { and, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
+import type { AiProvider } from '../ai';
 import type { Db } from '../db/client';
 import {
   accounts,
@@ -150,12 +151,21 @@ const top = (t: Totals) =>
 
 const dateBR = (d: ISODate) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
 
+function shortAiTip(raw: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  const firstSentence = cleaned.split(/(?<=[.!?])\s+/)[0] ?? cleaned;
+  if (firstSentence.length <= 140) return firstSentence;
+  return `${firstSentence.slice(0, 137).trimEnd()}…`;
+}
+
 /**
  * Resumos por push, para quem ligou o aviso: toda segunda-feira o da semana que passou
  * (com o que vence nos próximos 7 dias) e todo dia 1º o do mês anterior. Cada resumo reúne
  * todos os espaços do usuário e sai uma vez por período (chave `tipo:período`).
  */
-export async function generateSummaries(db: Db, today: ISODate): Promise<number> {
+export async function generateSummaries(db: Db, today: ISODate, ai?: AiProvider): Promise<number> {
   const weekly = weekdayOf(today) === 1;
   const monthly = parseISODate(today).day === 1;
   if (!weekly && !monthly) return 0;
@@ -175,6 +185,7 @@ export async function generateSummaries(db: Db, today: ISODate): Promise<number>
     if (mine.length === 0) continue;
     let summary;
     let dedupeKey: string;
+    let aiPayload: Record<string, unknown>;
     if (type === 'weekly_summary') {
       const from = addDays(today, -7);
       const to = addDays(today, -1);
@@ -185,18 +196,30 @@ export async function generateSummaries(db: Db, today: ISODate): Promise<number>
         ).then(sum),
         Promise.all(mine.map((s) => upcomingDues(db, s.id, today, addDays(today, 6)))),
       ]);
+      const upcoming = {
+        count: dues.reduce((a, d) => a + d.count, 0),
+        total: dues.reduce((a, d) => a + d.total, 0),
+      };
+      const topCategories = top(now);
+      const periodLabel = `${dateBR(from)} a ${dateBR(to)}`;
       summary = buildSummary({
         kind: 'weekly',
-        periodLabel: `${dateBR(from)} a ${dateBR(to)}`,
+        periodLabel,
         income: now.income,
         expense: now.expense,
         previousExpense: before.expense,
-        topCategories: top(now),
-        upcoming: {
-          count: dues.reduce((a, d) => a + d.count, 0),
-          total: dues.reduce((a, d) => a + d.total, 0),
-        },
+        topCategories,
+        upcoming,
       });
+      aiPayload = {
+        kind: type,
+        periodLabel,
+        incomeCents: now.income,
+        expenseCents: now.expense,
+        previousExpenseCents: before.expense,
+        topCategories,
+        upcoming,
+      };
       dedupeKey = `${userId}:weekly_summary:${isoWeekKey(today)}`;
     } else {
       const month = addYearMonths(yearMonthOf(today), -1);
@@ -210,15 +233,34 @@ export async function generateSummaries(db: Db, today: ISODate): Promise<number>
           sum,
         ),
       ]);
+      const topCategories = top(now);
+      const periodLabel = monthName(month);
       summary = buildSummary({
         kind: 'monthly',
-        periodLabel: monthName(month),
+        periodLabel,
         income: now.income,
         expense: now.expense,
         previousExpense: before.expense,
-        topCategories: top(now),
+        topCategories,
       });
+      aiPayload = {
+        kind: type,
+        periodLabel,
+        incomeCents: now.income,
+        expenseCents: now.expense,
+        previousExpenseCents: before.expense,
+        topCategories,
+      };
       dedupeKey = `${userId}:monthly_summary:${month}`;
+    }
+    let body = summary.body;
+    if (ai?.isEnabled()) {
+      try {
+        const tip = shortAiTip(await ai.summarizeInsights(aiPayload));
+        if (tip) body = `${body}\n${tip}`;
+      } catch {
+        // Fallback silencioso: mantém o resumo determinístico exato.
+      }
     }
     const inserted = await db
       .insert(notifications)
@@ -226,7 +268,7 @@ export async function generateSummaries(db: Db, today: ISODate): Promise<number>
         userId,
         type,
         title: summary.title,
-        body: summary.body,
+        body,
         url: summary.url,
         entityType: 'space',
         entityId: null,

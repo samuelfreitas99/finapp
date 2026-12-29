@@ -203,4 +203,27 @@ describe.skipIf(!testDatabaseUrl)('budgets API (integration)', () => {
     });
     expect(other.statusCode).toBe(404);
   });
+
+  it('suggests limits for categories with spend in at least 2 of last 3 months and skips existing budgets (18.4)', async () => {
+    const budgetedCat = catAt(0);
+    const suggestedCat = catAt(1); // já tem gasto de 77777 em 2026-10 do primeiro teste
+    const rareCat = catAt(2);
+
+    await api('PUT', '/budgets', { categoryId: budgetedCat, amount: 100000 });
+    await spend(suggestedCat, 40000, '2026-08-12');
+    await spend(suggestedCat, 45000, '2026-09-12');
+    await spend(rareCat, 20000, '2026-10-05');
+
+    const res = await api('GET', '/budgets/suggestions?month=2026-10');
+    expect(res.statusCode).toBe(200);
+    const data = res.json() as {
+      items: { categoryId: string; averageSpent: number; suggestedAmount: number }[];
+    };
+    expect(data.items.some((i) => i.categoryId === budgetedCat)).toBe(false);
+    expect(data.items.some((i) => i.categoryId === rareCat)).toBe(false);
+    const match = data.items.find((i) => i.categoryId === suggestedCat);
+    expect(match).toBeDefined();
+    expect(match?.averageSpent).toBe(54259);
+    expect(match?.suggestedAmount).toBe(57000);
+  });
 });

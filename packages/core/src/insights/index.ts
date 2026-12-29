@@ -360,3 +360,53 @@ export function simulateScenario(
     estimated: true,
   };
 }
+
+export interface BudgetSuggestion {
+  categoryId: string;
+  categoryName: string;
+  averageSpent: Cents;
+  suggestedAmount: Cents;
+  monthsCount: number;
+}
+
+/**
+ * Sugere limites mensais determinísticos para categorias de despesa sem orçamento ainda:
+ * considera categorias com gasto em pelo menos 2 meses da janela, adiciona margem de 5%
+ * e arredonda para cima no múltiplo de R$ 10 (1000 centavos).
+ */
+export function suggestBudgets(params: {
+  monthlyByCategory: Map<YearMonth, Map<string, Cents>>;
+  months: readonly YearMonth[];
+  categoryNames: Map<string, string>;
+  existingCategoryIds: ReadonlySet<string>;
+}): BudgetSuggestion[] {
+  const { monthlyByCategory, months, categoryNames, existingCategoryIds } = params;
+  const collected = new Map<string, Cents[]>();
+
+  for (const month of months) {
+    const map = monthlyByCategory.get(month);
+    if (!map) continue;
+    for (const [categoryId, amount] of map) {
+      if (categoryId === 'none' || existingCategoryIds.has(categoryId)) continue;
+      if (!categoryNames.has(categoryId) || amount <= 0) continue;
+      collected.set(categoryId, [...(collected.get(categoryId) ?? []), amount]);
+    }
+  }
+
+  const out: BudgetSuggestion[] = [];
+  for (const [categoryId, amounts] of collected) {
+    if (amounts.length < 2) continue;
+    const sum = amounts.reduce((s, v) => s + v, 0);
+    const averageSpent = Math.round(sum / amounts.length);
+    const suggestedAmount = Math.max(1000, Math.ceil((averageSpent * 1.05) / 1000) * 1000);
+    out.push({
+      categoryId,
+      categoryName: categoryNames.get(categoryId) ?? 'Categoria',
+      averageSpent,
+      suggestedAmount,
+      monthsCount: amounts.length,
+    });
+  }
+
+  return out.sort((a, b) => b.averageSpent - a.averageSpent);
+}
