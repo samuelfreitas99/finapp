@@ -70,4 +70,3 @@ export const catchUpSettleBatchBodySchema = z.object({
   ids: z.array(z.uuid()).min(1).max(200),
 });
 export type CatchUpSettleBatchBody = z.infer<typeof catchUpSettleBatchBodySchema>;
-

@@ -136,4 +136,3 @@ describe('projectionItemHref & categoryReportHref', () => {
     );
   });
 });
-

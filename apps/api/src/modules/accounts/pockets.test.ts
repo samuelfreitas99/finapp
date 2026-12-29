@@ -177,4 +177,3 @@ describe.skipIf(!testDatabaseUrl)('account pockets / caixinhas (13.1)', () => {
     expect((await api('GET', `/accounts/${viagem.id}`)).json().includeInTotals).toBe(false);
   });
 });
-

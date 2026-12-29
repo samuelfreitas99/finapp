@@ -255,4 +255,3 @@ export function BalanceCheckCard({
     </div>
   );
 }
-
