@@ -124,6 +124,7 @@ describe('AI provider layer (15.2)', () => {
         categoryId: '11111111-1111-4111-8111-111111111111',
         categoryName: 'Mercado',
         suggestedNewCategory: null,
+        suggestedParentCategory: null,
         specialKind: 'expense',
         confidence: 0.92,
         reason: 'Compra em supermercado.',
@@ -182,6 +183,7 @@ describe('AI provider layer (15.2)', () => {
         categoryId: null,
         categoryName: null,
         suggestedNewCategory: 'Pet',
+        suggestedParentCategory: null,
         specialKind: 'expense',
         confidence: 0.88,
         reason: 'Compra em petshop.',
@@ -191,9 +193,119 @@ describe('AI provider layer (15.2)', () => {
         categoryId: '11111111-1111-4111-8111-111111111111',
         categoryName: 'Mercado',
         suggestedNewCategory: null,
+        suggestedParentCategory: null,
         specialKind: 'expense',
         confidence: 0.9,
         reason: 'Supermercado.',
+      },
+    ]);
+  });
+
+  it('suggestImportLines matches hierarchical subcategories and validates suggestedParentCategory', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            message: {
+              content: JSON.stringify({
+                items: [
+                  {
+                    id: 'k1',
+                    category: 'Transporte > Combustível',
+                    specialKind: 'expense',
+                    confidence: 0.94,
+                    reason: 'Abastecimento.',
+                  },
+                  {
+                    id: 'k2',
+                    category: null,
+                    suggestedNewCategory: 'Seguro Moto',
+                    suggestedParentCategory: 'Transporte',
+                    specialKind: 'expense',
+                    confidence: 0.85,
+                    reason: 'Seguro veicular.',
+                  },
+                  {
+                    id: 'k3',
+                    category: null,
+                    suggestedNewCategory: 'Ração',
+                    suggestedParentCategory: 'Categoria Inexistente',
+                    specialKind: 'expense',
+                    confidence: 0.8,
+                    reason: 'Petshop.',
+                  },
+                ],
+              }),
+            },
+          }),
+          { status: 200 },
+        ),
+    );
+    const ai = createOllamaAiProvider({
+      url: 'http://ollama:11434',
+      model: 'qwen3.5:4b',
+      timeoutMs: 5000,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+    const res = await ai.suggestImportLines(
+      [
+        {
+          id: 'k1',
+          date: '2026-11-10',
+          description: 'POSTO SHELL',
+          amount: 15000,
+          type: 'expense',
+        },
+        {
+          id: 'k2',
+          date: '2026-11-16',
+          description: 'SEGURO INOVAR',
+          amount: 6800,
+          type: 'expense',
+        },
+        { id: 'k3', date: '2026-11-20', description: 'PETZ', amount: 9000, type: 'expense' },
+      ],
+      [
+        { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Transporte', kind: 'expense' },
+        {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          name: 'Combustível',
+          kind: 'expense',
+          parentName: 'Transporte',
+        },
+      ],
+      [],
+    );
+    expect(res).toEqual([
+      {
+        importKey: 'k1',
+        categoryId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        categoryName: 'Transporte › Combustível',
+        suggestedNewCategory: null,
+        suggestedParentCategory: null,
+        specialKind: 'expense',
+        confidence: 0.94,
+        reason: 'Abastecimento.',
+      },
+      {
+        importKey: 'k2',
+        categoryId: null,
+        categoryName: null,
+        suggestedNewCategory: 'Seguro Moto',
+        suggestedParentCategory: 'Transporte',
+        specialKind: 'expense',
+        confidence: 0.85,
+        reason: 'Seguro veicular.',
+      },
+      {
+        importKey: 'k3',
+        categoryId: null,
+        categoryName: null,
+        suggestedNewCategory: 'Ração',
+        suggestedParentCategory: null,
+        specialKind: 'expense',
+        confidence: 0.8,
+        reason: 'Petshop.',
       },
     ]);
   });

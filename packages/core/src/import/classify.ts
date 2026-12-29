@@ -100,6 +100,72 @@ const padBankCode = (code: string) => {
   const d = onlyDigits(code);
   return d ? d.padStart(4, '0') : '';
 };
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Extrai trechos de CPF presentes na descrição (mascarados `•••.123.456-••` ou completos),
+ * ignorando CNPJs (`XX.XXX.XXX/XXXX-XX`).
+ */
+export function extractCpfFragments(description: string): string[] {
+  const found: string[] = [];
+  const maskedRe = /[•*]{3}\.?(\d{3})\.?(\d{3})-?[•*]{2}/g;
+  let m: RegExpExecArray | null;
+  while ((m = maskedRe.exec(description)) !== null) {
+    found.push(`${m[1]}${m[2]}`);
+  }
+  const fullRe = /(?<![/\d])(\d{3})\.?(\d{3})\.?(\d{3})-?(\d{2})(?![/\d])/g;
+  while ((m = fullRe.exec(description)) !== null) {
+    // Evita confundir dígitos de agência/conta longos sem pontuação com CPF.
+    const raw = m[0];
+    if (!/[.-]/.test(raw) && raw.length !== 11) continue;
+    found.push(`${m[2]}${m[3]}`);
+  }
+  return [...new Set(found)];
+}
+
+/**
+ * Casa o nome do próprio titular de forma conservadora:
+ * - Entradas multi-palavra (ex.: "Fulano Freitas Silva"): bastam para match forte.
+ * - Entradas de palavra única (ex.: ["Fulano", "Freitas", "Abreu"]): exige ao menos 2 tokens
+ *   distintos quando houver ≥ 2 palavras cadastradas; se só houver 1 palavra, devolve
+ *   `strong: false` (exigindo CPF ou dica de conta para confirmar).
+ */
+function matchSelfName(
+  normDesc: string,
+  selfNames: readonly string[],
+): { matched: string; strong: boolean } | undefined {
+  const entries = selfNames
+    .map((raw) => ({ raw: raw.trim(), norm: normalizeText(raw) }))
+    .filter((e) => e.norm.length >= 3);
+
+  const multiWord = entries.filter((e) => e.norm.includes(' ') && e.norm.length >= 5);
+  for (const e of multiWord) {
+    if (normDesc.includes(e.norm)) return { matched: e.raw, strong: true };
+  }
+
+  const singleWordMap = new Map<string, { raw: string; norm: string }>();
+  for (const e of entries) {
+    if (!e.norm.includes(' ') && !singleWordMap.has(e.norm)) {
+      singleWordMap.set(e.norm, e);
+    }
+  }
+  const singleWords = [...singleWordMap.values()];
+  if (singleWords.length === 0) return undefined;
+
+  const matchedSingles = singleWords.filter((e) =>
+    new RegExp(`(?:^|\\W)${escapeRegExp(e.norm)}(?:$|\\W)`).test(normDesc),
+  );
+  if (singleWords.length >= 2) {
+    if (matchedSingles.length >= 2) {
+      return { matched: matchedSingles.map((e) => e.raw).join(' '), strong: true };
+    }
+    return undefined;
+  }
+  if (matchedSingles[0]) {
+    return { matched: matchedSingles[0].raw, strong: false };
+  }
+  return undefined;
+}
 
 /**
  * Extrai indicação de parcelamento na descrição da fatura ("Parcela 5/6", "PARC 05/06",
@@ -301,29 +367,40 @@ export function classifyStatementLine(
     ctx.accounts ?? [],
     ctx.sourceAccountId,
   );
-  const matchedName = (ctx.selfNames ?? [])
-    .map((n) => n.trim())
-    .filter((n) => normalizeText(n).length >= 5)
-    .find((n) => norm.includes(normalizeText(n)));
-
+  const nameMatch = matchSelfName(norm, ctx.selfNames ?? []);
   const descDigits = onlyDigits(line.description);
-  const matchedCpf = (ctx.cpfFragments ?? [])
-    .map((f) => onlyDigits(f))
-    .filter((d) => d.length >= 6)
-    .find((d) => descDigits.includes(d));
+  const normCpfs = (ctx.cpfFragments ?? []).map((f) => onlyDigits(f)).filter((d) => d.length >= 6);
+  const matchedCpf = normCpfs.find((d) => descDigits.includes(d));
+  const extractedCpfs = extractCpfFragments(line.description);
+  const hasConflictingCpf = normCpfs.length > 0 && extractedCpfs.length > 0 && !matchedCpf;
 
-  if (matchedName || matchedCpf || targetMatch?.matchedByHint) {
-    const reasons: string[] = [];
-    if (matchedName) reasons.push(`o nome ${matchedName} é o seu`);
-    else if (matchedCpf) reasons.push('o trecho do CPF é o seu');
-    if (targetMatch) reasons.push(`conta ${targetMatch.account.name}`);
+  if (
+    !hasConflictingCpf &&
+    (Boolean(matchedCpf) ||
+      Boolean(targetMatch?.matchedByHint) ||
+      Boolean(nameMatch?.strong) ||
+      Boolean(nameMatch && targetMatch))
+  ) {
     const hints: StatementLineHints = {
       ...(targetMatch ? { targetAccountId: targetMatch.account.id } : {}),
       ...(bankCode ? { bankCode } : {}),
     };
+    if (line.amount > 0 && !targetMatch) {
+      return {
+        kind: 'own_transfer',
+        confidence: nameMatch && matchedCpf ? 0.92 : 0.85,
+        reason:
+          'Mesmo titular, mas o banco de origem não está cadastrado no app (pode ser portabilidade de salário ou conta externa).',
+        hints,
+      };
+    }
+    const reasons: string[] = [];
+    if (nameMatch) reasons.push(`o nome ${nameMatch.matched} é o seu`);
+    else if (matchedCpf) reasons.push('o trecho do CPF é o seu');
+    if (targetMatch) reasons.push(`conta ${targetMatch.account.name}`);
     return {
       kind: 'own_transfer',
-      confidence: matchedName && matchedCpf ? 0.98 : targetMatch?.matchedByHint ? 0.95 : 0.9,
+      confidence: nameMatch && matchedCpf ? 0.98 : targetMatch?.matchedByHint ? 0.95 : 0.9,
       reason: `Reconhecido como transferência entre suas contas: ${reasons.join(' · ')}.`,
       hints,
     };

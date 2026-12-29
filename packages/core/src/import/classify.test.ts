@@ -60,6 +60,65 @@ describe('classifyStatementLine (12.1)', () => {
     expect(res.hints).toEqual({ targetAccountId: 'acc-caixa', bankCode: '0104' });
   });
 
+  it('does not confuse Pix to another person with the same first name or conflicting CPF', () => {
+    const splitNamesCtx: ClassifyContext = {
+      ...accountCtx,
+      selfNames: ['Fulano', 'Freitas', 'Abreu'],
+      cpfFragments: ['111.222'],
+    };
+    // Mesmo primeiro nome + CPF diferente -> NUNCA é transferência própria.
+    expect(
+      classifyStatementLine(
+        {
+          description:
+            'Transferência enviada pelo Pix - FULANO FELIPE FERREIRA MENDES - •••.451.716-•• - BCO SANTANDER (0033)',
+          amount: -900,
+        },
+        splitNamesCtx,
+      ).kind,
+    ).toBe('regular');
+
+    // Apenas um token de nome (sem CPF) -> NUNCA é transferência própria.
+    expect(
+      classifyStatementLine(
+        {
+          description: 'Transferência enviada pelo Pix - FULANO SOUZA - BCO SANTANDER (0033)',
+          amount: -1500,
+        },
+        splitNamesCtx,
+      ).kind,
+    ).toBe('regular');
+
+    // Dois tokens do nome sem CPF conflitante -> transferência própria.
+    expect(
+      classifyStatementLine(
+        {
+          description: 'Transferência enviada pelo Pix - FULANO FREITAS - PAGSEGURO (0290)',
+          amount: -1500,
+        },
+        splitNamesCtx,
+      ),
+    ).toMatchObject({
+      kind: 'own_transfer',
+      hints: { targetAccountId: 'acc-pag', bankCode: '0290' },
+    });
+  });
+
+  it('flags incoming transfer from unregistered own bank as possible salary portability', () => {
+    const res = classifyStatementLine(
+      {
+        description:
+          'Transferência Recebida - FULANO FREITAS SILVA - •••.111.222-•• - BANCO SICOOB S.A. (0756) Agência: 3327 Conta: 8892-7',
+        amount: 66000,
+      },
+      accountCtx,
+    );
+    expect(res.kind).toBe('own_transfer');
+    expect(res.hints).toEqual({ bankCode: '0756' });
+    expect(res.hints.targetAccountId).toBeUndefined();
+    expect(res.reason).toContain('portabilidade de salário');
+  });
+
   it('does not confuse Pix to another person on Mercado Pago as own_transfer', () => {
     const res = classifyStatementLine(
       {

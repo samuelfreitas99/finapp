@@ -197,6 +197,7 @@ export function ImportPage() {
   const [aiPolling, setAiPolling] = useState(false);
   const [creatingCatRow, setCreatingCatRow] = useState<number | null>(null);
   const [newCatName, setNewCatName] = useState('');
+  const [newCatParentId, setNewCatParentId] = useState('');
 
   const normalizeCatName = (s: string) =>
     s
@@ -209,15 +210,37 @@ export function ImportPage() {
     lineIdx: number,
     rawName: string,
     kind: 'income' | 'expense',
+    parentId?: string | null,
   ) => {
     const name = rawName.trim();
     if (!name) return;
     const norm = normalizeCatName(name);
-    const existing = (categories.data ?? []).find(
-      (c) => c.kind === kind && !c.isSystem && normalizeCatName(c.name) === norm,
-    );
+    const resolvedParentId = parentId || null;
+    const existing =
+      (categories.data ?? []).find(
+        (c) =>
+          c.kind === kind &&
+          !c.isSystem &&
+          normalizeCatName(c.name) === norm &&
+          (c.parentId ?? null) === resolvedParentId,
+      ) ??
+      (!resolvedParentId
+        ? (categories.data ?? []).find(
+            (c) => c.kind === kind && !c.isSystem && normalizeCatName(c.name) === norm,
+          )
+        : undefined);
+    const parentCat = resolvedParentId
+      ? (categories.data ?? []).find((c) => c.id === resolvedParentId)
+      : undefined;
     try {
-      const cat = existing ?? (await categoryMutations.create.mutateAsync({ name, kind }));
+      const cat =
+        existing ??
+        (await categoryMutations.create.mutateAsync({
+          name,
+          kind,
+          parentId: resolvedParentId,
+        }));
+      const displayName = parentCat ? `${parentCat.name} › ${cat.name}` : cat.name;
       setLines((cur) =>
         cur
           ? cur.map((line, idx) => {
@@ -232,7 +255,13 @@ export function ImportPage() {
                   chosenCategory: cat.id,
                   saveRule: idx === lineIdx ? true : line.saveRule,
                   ...(line.aiSuggestion
-                    ? { aiSuggestion: { ...line.aiSuggestion, suggestedNewCategory: null } }
+                    ? {
+                        aiSuggestion: {
+                          ...line.aiSuggestion,
+                          suggestedNewCategory: null,
+                          suggestedParentCategory: null,
+                        },
+                      }
                     : {}),
                 };
               }
@@ -242,10 +271,11 @@ export function ImportPage() {
       );
       setCreatingCatRow(null);
       setNewCatName('');
+      setNewCatParentId('');
       toast({
         text: existing
-          ? `Categoria “${cat.name}” selecionada.`
-          : `Categoria “${cat.name}” criada e aplicada.`,
+          ? `${parentCat ? 'Subcategoria' : 'Categoria'} “${displayName}” selecionada.`
+          : `${parentCat ? 'Subcategoria' : 'Categoria'} “${displayName}” criada e aplicada.`,
       });
     } catch (err) {
       toast({ text: errorText(err) });
@@ -281,6 +311,37 @@ export function ImportPage() {
   const cats = categories.data ?? [];
   const optionsFor = (type: 'income' | 'expense') =>
     cats.filter((c) => c.kind === type && !c.isSystem && !c.archived);
+  const topLevelFor = (type: 'income' | 'expense') =>
+    optionsFor(type)
+      .filter((c) => !c.parentId)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const groupedOptionsFor = (type: 'income' | 'expense') => {
+    const all = optionsFor(type);
+    const parents = topLevelFor(type);
+    const parentIds = new Set(parents.map((p) => p.id));
+    const items: { id: string; label: string }[] = [];
+    for (const p of parents) {
+      items.push({ id: p.id, label: p.name });
+      const children = all
+        .filter((c) => c.parentId === p.id)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      for (const ch of children) {
+        items.push({ id: ch.id, label: `↳ ${ch.name}` });
+      }
+    }
+    const orphans = all
+      .filter((c) => c.parentId && !parentIds.has(c.parentId))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    for (const o of orphans) {
+      items.push({ id: o.id, label: o.name });
+    }
+    return items;
+  };
+  const findParentIdByName = (type: 'income' | 'expense', name?: string | null) => {
+    if (!name) return '';
+    const norm = normalizeCatName(name);
+    return topLevelFor(type).find((c) => normalizeCatName(c.name) === norm)?.id ?? '';
+  };
   const error = preview.error ?? commit.error ?? checkBalance.error;
 
   const runManualBalanceCheck = (amount: number, date = todayIn()) => {
@@ -321,8 +382,9 @@ export function ImportPage() {
               const isOwnTransfer =
                 !isCard &&
                 !r.match &&
-                (r.classification?.kind === 'own_transfer' ||
-                  r.classification?.kind === 'reserve_move');
+                (r.classification?.kind === 'reserve_move' ||
+                  (r.classification?.kind === 'own_transfer' &&
+                    (r.type === 'expense' || Boolean(r.classification.targetAccountId))));
               const invCand = !isCard && !r.match ? r.classification?.invoiceCandidate : null;
               const shifted = isCard && !r.match ? r.classification?.shiftedPlan : null;
               const detectedInst =
@@ -946,7 +1008,9 @@ export function ImportPage() {
                         {l.aiSuggestion.categoryName
                           ? ` · ${l.aiSuggestion.categoryName}`
                           : l.aiSuggestion.suggestedNewCategory
-                            ? ` · nova categoria “${l.aiSuggestion.suggestedNewCategory}”`
+                            ? l.aiSuggestion.suggestedParentCategory
+                              ? ` · nova subcategoria “${l.aiSuggestion.suggestedParentCategory} › ${l.aiSuggestion.suggestedNewCategory}”`
+                              : ` · nova categoria “${l.aiSuggestion.suggestedNewCategory}”`
                             : ''}
                         {l.aiSuggestion.reason ? ` — ${l.aiSuggestion.reason}` : ''}
                       </span>
@@ -1150,23 +1214,34 @@ export function ImportPage() {
                     <div className="import-line__cat">
                       {!l.chosenCategory &&
                         !l.specialKind &&
-                        l.aiSuggestion?.suggestedNewCategory && (
-                          <button
-                            type="button"
-                            className="btn btn--ghost import-suggest-cat-btn"
-                            disabled={categoryMutations.create.isPending}
-                            onClick={() =>
-                              void createAndSelectCategory(
-                                i,
-                                l.aiSuggestion?.suggestedNewCategory ?? '',
-                                l.type,
-                              )
-                            }
-                          >
-                            <Sparkles size={14} aria-hidden="true" />
-                            Criar categoria “{l.aiSuggestion.suggestedNewCategory}”
-                          </button>
-                        )}
+                        l.aiSuggestion?.suggestedNewCategory &&
+                        (() => {
+                          const suggestedName = l.aiSuggestion.suggestedNewCategory;
+                          const suggestedParentName =
+                            l.aiSuggestion.suggestedParentCategory ?? null;
+                          const suggestedParentId = findParentIdByName(l.type, suggestedParentName);
+                          const isSub = Boolean(suggestedParentId && suggestedParentName);
+                          return (
+                            <button
+                              type="button"
+                              className="btn btn--ghost import-suggest-cat-btn"
+                              disabled={categoryMutations.create.isPending}
+                              onClick={() =>
+                                void createAndSelectCategory(
+                                  i,
+                                  suggestedName,
+                                  l.type,
+                                  suggestedParentId || null,
+                                )
+                              }
+                            >
+                              <Sparkles size={14} aria-hidden="true" />
+                              {isSub
+                                ? `Criar subcategoria “${suggestedParentName} › ${suggestedName}”`
+                                : `Criar categoria “${suggestedName}”`}
+                            </button>
+                          );
+                        })()}
                       <select
                         className="input"
                         aria-label={`Categoria de ${l.description}`}
@@ -1175,6 +1250,9 @@ export function ImportPage() {
                           if (e.target.value === '__new__') {
                             setCreatingCatRow(i);
                             setNewCatName(l.aiSuggestion?.suggestedNewCategory ?? '');
+                            setNewCatParentId(
+                              findParentIdByName(l.type, l.aiSuggestion?.suggestedParentCategory),
+                            );
                             return;
                           }
                           update(i, { chosenCategory: e.target.value, saveRule: false });
@@ -1184,9 +1262,9 @@ export function ImportPage() {
                           <option value={l.categoryId}>Pagamento de fatura (técnica)</option>
                         )}
                         <option value="">Sem categoria</option>
-                        {optionsFor(l.type).map((c) => (
+                        {groupedOptionsFor(l.type).map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.name}
+                            {c.label}
                           </option>
                         ))}
                         {!l.invoicePayment && (
@@ -1195,10 +1273,27 @@ export function ImportPage() {
                       </select>
                       {creatingCatRow === i && (
                         <div className="import-new-cat">
+                          <select
+                            className="input"
+                            aria-label="Categoria principal (opcional)"
+                            value={newCatParentId}
+                            onChange={(e) => setNewCatParentId(e.target.value)}
+                          >
+                            <option value="">Categoria principal (sem pai)</option>
+                            {topLevelFor(l.type).map((p) => (
+                              <option key={p.id} value={p.id}>
+                                Subcategoria de {p.name}
+                              </option>
+                            ))}
+                          </select>
                           <input
                             type="text"
                             className="input"
-                            placeholder="Nome da nova categoria"
+                            placeholder={
+                              newCatParentId
+                                ? 'Nome da nova subcategoria'
+                                : 'Nome da nova categoria'
+                            }
                             maxLength={40}
                             value={newCatName}
                             onChange={(e) => setNewCatName(e.target.value)}
@@ -1207,7 +1302,14 @@ export function ImportPage() {
                             type="button"
                             className="btn btn--primary"
                             disabled={categoryMutations.create.isPending || !newCatName.trim()}
-                            onClick={() => void createAndSelectCategory(i, newCatName, l.type)}
+                            onClick={() =>
+                              void createAndSelectCategory(
+                                i,
+                                newCatName,
+                                l.type,
+                                newCatParentId || null,
+                              )
+                            }
                           >
                             <Plus size={14} aria-hidden="true" />
                             Criar
@@ -1218,6 +1320,7 @@ export function ImportPage() {
                             onClick={() => {
                               setCreatingCatRow(null);
                               setNewCatName('');
+                              setNewCatParentId('');
                             }}
                           >
                             Cancelar

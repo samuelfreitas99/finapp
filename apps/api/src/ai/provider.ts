@@ -8,6 +8,7 @@ export interface AiCategoryOption {
   id: string;
   name: string;
   kind: 'income' | 'expense';
+  parentName?: string | null;
 }
 
 export interface AiImportLineInput {

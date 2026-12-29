@@ -444,46 +444,6 @@ export function importRoutes(
             )
         ).flatMap((r) => (r.key ? [r.key] : [])),
       );
-      const allCandidates = [...existing, ...otherAccountPlanned];
-      const byId = new Map(allCandidates.map((e) => [e.id, e]));
-      // Conciliação: só itens novos (não importados antes) procuram o lançamento existente.
-      const matches = reconcileStatement(
-        // Valor 0 nunca casa: já importado, ou pagamento da fatura anterior.
-        parsed.entries.map((e, i) =>
-          knownKeys.has(keys[i] ?? '') || (card && isInvoicePaymentLine(e.description, e.amount))
-            ? { date: e.date, amount: 0, description: e.description }
-            : { date: e.date, amount: e.amount, description: e.description },
-        ),
-        [
-          ...existing
-            .filter((e) => e.status === 'planned' || e.status === 'settled')
-            .map((e) => ({
-              id: e.id,
-              date: e.date,
-              amount: e.type === 'income' || e.type === 'transfer_in' ? e.amount : -e.amount,
-              status: e.status as 'planned' | 'settled',
-              description: e.description,
-              isDebt: Boolean(e.debtInstallmentId),
-              otherAccount: false,
-              // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
-              estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
-              imported: Boolean(e.key),
-            })),
-          ...otherAccountPlanned.map((e) => ({
-            id: e.id,
-            date: e.date,
-            amount: e.type === 'income' ? e.amount : -e.amount,
-            status: 'planned' as const,
-            description: e.description,
-            isDebt: Boolean(e.debtInstallmentId),
-            otherAccount: true,
-            estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
-            imported: Boolean(e.key),
-          })),
-        ],
-        // Na fatura, só os itens dela entram e a data pode ser a da compra original.
-        card ? { plannedDays: Infinity, settledDays: Infinity } : {},
-      );
       const user = currentUser(request);
       const [rules, invoicePayCatId, [settings], spaceAccounts, spaceCards, activeDebts] =
         await Promise.all([
@@ -546,6 +506,58 @@ export function importRoutes(
             debts: activeDebts,
           },
         ),
+      );
+      const isUnregisteredOwnIncome = (
+        type: 'income' | 'expense',
+        cls: { kind: string; hints: { targetAccountId?: string | undefined } },
+      ) => type === 'income' && cls.kind === 'own_transfer' && !cls.hints.targetAccountId;
+
+      const allCandidates = [...existing, ...otherAccountPlanned];
+      const byId = new Map(allCandidates.map((e) => [e.id, e]));
+      // Conciliação: só itens novos (não importados antes) procuram o lançamento existente.
+      const matches = reconcileStatement(
+        // Valor 0 nunca casa: já importado, ou pagamento da fatura anterior.
+        parsed.entries.map((e, i) => {
+          const cls = classifications[i];
+          const skip =
+            knownKeys.has(keys[i] ?? '') || (card && isInvoicePaymentLine(e.description, e.amount));
+          return {
+            date: e.date,
+            amount: skip ? 0 : e.amount,
+            description: e.description,
+            isSalaryPortability:
+              !card && e.amount > 0 && Boolean(cls && isUnregisteredOwnIncome('income', cls)),
+          };
+        }),
+        [
+          ...existing
+            .filter((e) => e.status === 'planned' || e.status === 'settled')
+            .map((e) => ({
+              id: e.id,
+              date: e.date,
+              amount: e.type === 'income' || e.type === 'transfer_in' ? e.amount : -e.amount,
+              status: e.status as 'planned' | 'settled',
+              description: e.description,
+              isDebt: Boolean(e.debtInstallmentId),
+              otherAccount: false,
+              // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
+              estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
+              imported: Boolean(e.key),
+            })),
+          ...otherAccountPlanned.map((e) => ({
+            id: e.id,
+            date: e.date,
+            amount: e.type === 'income' ? e.amount : -e.amount,
+            status: 'planned' as const,
+            description: e.description,
+            isDebt: Boolean(e.debtInstallmentId),
+            otherAccount: true,
+            estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
+            imported: Boolean(e.key),
+          })),
+        ],
+        // Na fatura, só os itens dela entram e a data pode ser a da compra original.
+        card ? { plannedDays: Infinity, settledDays: Infinity } : {},
       );
 
       // Para `reserve_move` em extrato de conta, tenta identificar a caixinha (nome, histórico ou única; 13.1).
@@ -731,7 +743,7 @@ export function importRoutes(
           item.invoicePayment ||
           item.duplicate === 'exact' ||
           item.matched ||
-          item.cls.kind === 'own_transfer'
+          (item.cls.kind === 'own_transfer' && !isUnregisteredOwnIncome(item.type, item.cls))
         ) {
           continue;
         }
@@ -806,7 +818,10 @@ export function importRoutes(
           rule,
         }) => {
           const hist =
-            !rule && !invoicePayment && !matched && cls.kind !== 'own_transfer'
+            !rule &&
+            !invoicePayment &&
+            !matched &&
+            (cls.kind !== 'own_transfer' || isUnregisteredOwnIncome(type, cls))
               ? (historyCache.get(`${type}|${lookupDesc.trim().toLowerCase()}`) ?? null)
               : null;
           return {
@@ -912,7 +927,10 @@ export function importRoutes(
               !r.match &&
               !r.invoicePayment &&
               !r.categoryId &&
-              r.classification?.kind === 'regular',
+              (r.classification?.kind === 'regular' ||
+                (r.type === 'income' &&
+                  r.classification?.kind === 'own_transfer' &&
+                  !r.classification.targetAccountId)),
           )
           .slice(0, AI_IMPORT_MAX_LINES)
           .map((r) => ({

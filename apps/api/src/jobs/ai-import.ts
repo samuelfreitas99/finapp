@@ -43,7 +43,12 @@ export async function processAiImportBatch(
 
     const [catRows, exampleRows, settingsRows, userMemories] = await Promise.all([
       db
-        .select({ id: categories.id, name: categories.name, kind: categories.kind })
+        .select({
+          id: categories.id,
+          name: categories.name,
+          kind: categories.kind,
+          parentId: categories.parentId,
+        })
         .from(categories)
         .where(
           and(
@@ -58,6 +63,7 @@ export async function processAiImportBatch(
           description: transactions.description,
           type: transactions.type,
           categoryName: categories.name,
+          categoryParentId: categories.parentId,
         })
         .from(transactions)
         .innerJoin(categories, eq(categories.id, transactions.categoryId))
@@ -80,6 +86,14 @@ export async function processAiImportBatch(
       loadUserMemories(db, payload.spaceId, payload.userId, 10),
     ]);
 
+    const parentNameById = new Map(catRows.filter((c) => !c.parentId).map((c) => [c.id, c.name]));
+    const catOptions = catRows.map((c) => ({
+      id: c.id,
+      name: c.name,
+      kind: c.kind,
+      parentName: c.parentId ? (parentNameById.get(c.parentId) ?? null) : null,
+    }));
+
     const redactOpts = {
       selfNames: settingsRows[0]?.selfIdentifiers?.names ?? [],
       cpfFragments: settingsRows[0]?.selfIdentifiers?.cpfFragments ?? [],
@@ -87,11 +101,16 @@ export async function processAiImportBatch(
     const examples = [
       ...exampleRows
         .filter((e) => e.type === 'income' || e.type === 'expense')
-        .map((e) => ({
-          description: maskSensitiveText(e.description, redactOpts),
-          type: e.type as 'income' | 'expense',
-          categoryName: e.categoryName,
-        })),
+        .map((e) => {
+          const parentName = e.categoryParentId
+            ? parentNameById.get(e.categoryParentId)
+            : undefined;
+          return {
+            description: maskSensitiveText(e.description, redactOpts),
+            type: e.type as 'income' | 'expense',
+            categoryName: parentName ? `${parentName} › ${e.categoryName}` : e.categoryName,
+          };
+        }),
       ...userMemories.map((m) => ({
         description: `[Nota do perfil] ${maskSensitiveText(m, redactOpts)}`,
         type: 'expense' as const,
@@ -107,7 +126,7 @@ export async function processAiImportBatch(
     const suggestions: AiImportSuggestion[] = [];
     for (let i = 0; i < maskedLines.length; i += AI_IMPORT_CHUNK_SIZE) {
       const chunk = maskedLines.slice(i, i + AI_IMPORT_CHUNK_SIZE);
-      const chunkSuggestions = await ai.suggestImportLines(chunk, catRows, examples);
+      const chunkSuggestions = await ai.suggestImportLines(chunk, catOptions, examples);
       suggestions.push(...chunkSuggestions);
     }
 
