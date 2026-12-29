@@ -1,5 +1,6 @@
-import { adjustmentAmount, compareDates, type ISODate } from '@finapp/core';
+import { adjustmentAmount, compareDates, isPastDue, type ISODate } from '@finapp/core';
 import {
+  batchTransactionsBodySchema,
   convertToInvoicePaymentBodySchema,
   convertToTransferBodySchema,
   createAdjustmentBodySchema,
@@ -40,7 +41,7 @@ import {
   invoiceMonthFor,
   payInvoice,
 } from '../cards/service';
-import { categoryForEntry, systemCategoryId } from '../categories/routes';
+import { findCategory, categoryForEntry, systemCategoryId } from '../categories/routes';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import {
@@ -78,6 +79,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
   app.get('/transactions', async (request): Promise<TransactionList> => {
     const spaceId = spaceIdOf(request);
     const q = listTransactionsQuerySchema.parse(request.query);
+    const t = today();
     const filters: (SQL | undefined)[] = [
       eq(transactions.spaceId, spaceId),
       isNull(transactions.deletedAt),
@@ -87,7 +89,13 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       q.cardId ? eq(transactions.cardId, q.cardId) : undefined,
       q.categoryId ? eq(transactions.categoryId, q.categoryId) : undefined,
       q.type ? eq(transactions.type, q.type) : undefined,
-      q.status ? eq(transactions.status, q.status) : undefined,
+      q.overdue
+        ? eq(transactions.status, 'planned')
+        : q.status
+          ? eq(transactions.status, q.status)
+          : undefined,
+      q.overdue ? isNull(transactions.invoiceId) : undefined,
+      q.overdue ? lt(transactions.date, t) : undefined,
       q.paymentMethod ? eq(transactions.paymentMethod, q.paymentMethod) : undefined,
       q.tag
         ? exists(
@@ -119,18 +127,131 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         ),
       );
     }
-    const rows = await db
+    const rawRows = await db
       .select()
       .from(transactions)
       .where(and(...filters))
       .orderBy(desc(transactions.date), desc(transactions.id))
       .limit(q.limit + 1);
+    const rows = q.overdue ? rawRows.filter((r) => isPastDue(r.date, t)) : rawRows;
     const page = rows.slice(0, q.limit);
     const last = page.at(-1);
     return {
       items: await withTags(page),
-      nextCursor: rows.length > q.limit && last ? encodeCursor(last) : null,
+      nextCursor: rawRows.length > q.limit && last ? encodeCursor(last) : null,
     };
+  });
+
+  /** Ações em lote (confirmar, trocar categoria, excluir) sobre lançamentos selecionados (14.4). */
+  app.post('/transactions/batch', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const userId = currentUser(request).id;
+    const body = batchTransactionsBodySchema.parse(request.body ?? {});
+    const t = today();
+    const now = new Date();
+
+    let affected = 0;
+    await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            inArray(transactions.id, body.ids),
+          ),
+        );
+      if (rows.length === 0) return;
+
+      if (body.action === 'settle') {
+        const doneTransfers = new Set<string>();
+        for (const row of rows) {
+          if (row.status !== 'planned' || row.invoiceId) continue;
+          if (row.transferId) {
+            if (doneTransfers.has(row.transferId)) continue;
+            doneTransfers.add(row.transferId);
+            const legs = await transferLegs(tx, spaceId, row.transferId);
+            await tx
+              .update(transactions)
+              .set({ status: 'settled', settledAt: now, estimated: false })
+              .where(
+                inArray(
+                  transactions.id,
+                  legs.map((l) => l.id),
+                ),
+              );
+            affected++;
+            continue;
+          }
+          await tx
+            .update(transactions)
+            .set({ status: 'settled', settledAt: now, estimated: false })
+            .where(eq(transactions.id, row.id));
+          if (row.debtInstallmentId) {
+            await recordInstallmentPayment(tx, {
+              installmentId: row.debtInstallmentId,
+              amount: row.amount,
+              date: row.date,
+              transactionId: row.id,
+              today: t,
+              userId,
+            });
+          }
+          affected++;
+        }
+        return;
+      }
+
+      if (body.action === 'delete') {
+        const doneTransfers = new Set<string>();
+        const touchedCardIds = new Set<string>();
+        for (const row of rows) {
+          if (row.invoicePaymentId) continue;
+          if (row.transferId) {
+            if (doneTransfers.has(row.transferId)) continue;
+            doneTransfers.add(row.transferId);
+            const legs = await transferLegs(tx, spaceId, row.transferId);
+            await tx
+              .update(transactions)
+              .set({ deletedAt: now })
+              .where(
+                inArray(
+                  transactions.id,
+                  legs.map((l) => l.id),
+                ),
+              );
+            affected++;
+            continue;
+          }
+          await tx.update(transactions).set({ deletedAt: now }).where(eq(transactions.id, row.id));
+          if (row.cardId) touchedCardIds.add(row.cardId);
+          affected++;
+        }
+        for (const cId of touchedCardIds) {
+          const card = await findCard(tx, spaceId, cId);
+          await cardLedger(tx, card, t);
+        }
+        return;
+      }
+
+      // action === 'categorize'
+      const cat = body.categoryId ? await findCategory(tx, spaceId, body.categoryId) : null;
+      if (cat && (cat.isSystem || cat.archivedAt)) {
+        throw badRequest('invalid_category', `A categoria "${cat.name}" não pode ser usada.`);
+      }
+      for (const row of rows) {
+        if (row.transferId || row.invoicePaymentId || row.type === 'adjustment') continue;
+        if (cat && row.type !== cat.kind) continue;
+        await tx
+          .update(transactions)
+          .set({ categoryId: cat?.id ?? null })
+          .where(eq(transactions.id, row.id));
+        affected++;
+      }
+    });
+
+    return { affected };
   });
 
   app.get('/transactions/:id', async (request) => {
