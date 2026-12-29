@@ -14,6 +14,7 @@ export type AssistantClassification =
   | { kind: 'security_blocked'; reply: string }
   | { kind: 'off_topic'; reply: string }
   | { kind: 'instant'; reply: string }
+  | { kind: 'propose_action'; actionType: 'entry' | 'reminder' }
   | { kind: 'fast_tool'; intent: FastToolIntent }
   | { kind: 'llm'; toolNames: string[] };
 
@@ -28,13 +29,15 @@ const OFF_TOPIC_REPLY =
   '- Quanto provavelmente terei no final do mês?';
 
 const HELP_REPLY =
-  'Posso consultar seus dados financeiros com segurança (somente leitura) e responder sobre:\n\n' +
+  'Posso consultar seus dados financeiros com segurança e também **preparar lançamentos e lembretes** para você confirmar:\n\n' +
   '- **Saldo atual e previsto** das suas contas\n' +
   '- **Gastos por categoria** e maiores despesas\n' +
   '- **Faturas de cartão** abertas, fechadas e vencidas\n' +
   '- **Dívidas e empréstimos** ativos\n' +
-  '- **Projeções e simulações** para os próximos meses\n\n' +
-  'Escolha uma sugestão ou escreva sua dúvida.';
+  '- **Projeções e simulações** para os próximos meses\n' +
+  '- **Criar lançamentos:** ex.: *"Gastei 52,90 no mercado hoje pelo Nubank"*\n' +
+  '- **Criar lembretes:** ex.: *"Me lembre de pagar o aluguel amanhã"*\n\n' +
+  'Escolha uma sugestão ou escreva o que precisa.';
 
 const SECURITY_PATTERNS: readonly RegExp[] = [
   /ignore (all |as )?(previous|anteriores|instruc|regras)/,
@@ -232,6 +235,25 @@ export function classifyAssistantInput(message: string): AssistantClassification
   }
   if (/^(ajuda|help|o que voce faz|como funciona|o que posso perguntar)$/.test(stripped)) {
     return { kind: 'instant', reply: HELP_REPLY };
+  }
+
+  // Intenções de ação (criam apenas um card de confirmação — nunca gravam sozinhas).
+  if (
+    /\b(me lembre|me lembra|lembrar de|cria(r)? (um )?lembrete|adiciona(r)? (um )?lembrete|anota(r)? (um )?lembrete)\b/.test(
+      norm,
+    )
+  ) {
+    return { kind: 'propose_action', actionType: 'reminder' };
+  }
+
+  const startsLikeQuestion =
+    /^(quanto|quais|qual|como|quando|onde|estou|posso|tenho|por que|porque)\b/.test(stripped);
+  const hasEntryVerb =
+    /\b(gastei|paguei|comprei|recebi|transferi|lanca|lancar|registra|registrar|anota|anotar|adiciona|adicionar|cria(r)? (uma )?(despesa|receita|lancamento|transferencia))\b/.test(
+      norm,
+    );
+  if (!startsLikeQuestion && hasEntryVerb && /\d/.test(norm)) {
+    return { kind: 'propose_action', actionType: 'entry' };
   }
 
   // Comparação com mês anterior é um atalho direto mesmo contendo a palavra "passado".

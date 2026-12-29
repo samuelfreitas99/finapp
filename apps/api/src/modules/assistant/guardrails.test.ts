@@ -73,6 +73,18 @@ describe('assistant guardrails and fast-paths', () => {
     expect(classifyAssistantInput('Quanto gastei em novembro?').kind).toBe('llm');
   });
 
+  it('detects conversational action intents for entries and reminders', () => {
+    expect(classifyAssistantInput('Gastei 52,90 no mercado hoje pelo Nubank')).toEqual({
+      kind: 'propose_action',
+      actionType: 'entry',
+    });
+    expect(classifyAssistantInput('Me lembre de pagar o aluguel amanhã')).toEqual({
+      kind: 'propose_action',
+      actionType: 'reminder',
+    });
+    expect(classifyAssistantInput('Quanto gastei com mercado?').kind).toBe('llm');
+  });
+
   it('selects only relevant tools and sanitizes leaked internal names', () => {
     expect(selectToolsForMessage('Minhas faturas do Nubank')).toContain('get_cards_and_invoices');
     expect(selectToolsForMessage('Minhas faturas do Nubank').length).toBeLessThanOrEqual(4);

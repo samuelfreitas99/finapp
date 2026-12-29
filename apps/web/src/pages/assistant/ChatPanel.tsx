@@ -1,10 +1,12 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   BarChart3,
   Check,
   Copy,
   CreditCard,
   HandCoins,
+  History,
   Plus,
   Send,
   Sparkles,
@@ -13,9 +15,22 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Link } from 'react-router';
 import { useToast } from '../../components/Toast';
 import { useAssistant } from '../../lib/assistant-context';
+import { ActionConfirmCard } from './ActionConfirmCard';
 import { FormattedMessage } from './format-message';
+
+const TOOL_ROUTES: Record<string, string> = {
+  'Resumo do mês': '/',
+  'Gastos por categoria': '/relatorios',
+  'Maiores despesas': '/lancamentos',
+  'Cartões e faturas': '/cartoes',
+  'Projeção de saldo': '/planejamento',
+  'Dívidas e empréstimos': '/dividas',
+  'Análises e recorrências': '/analises',
+  'Simulação “E se…”': '/analises',
+};
 
 const QUICK_CARDS = [
   {
@@ -77,13 +92,17 @@ export function ChatPanel({
     loadConversation,
     newConversation,
     deleteConversation,
+    updateActionStatus,
+    setWidgetOpen,
     deletingConv,
   } = useAssistant();
   const toast = useToast();
   const [input, setInput] = useState('');
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -95,6 +114,17 @@ export function ChatPanel({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [input]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (historyRef.current && !historyRef.current.contains(e.target as Node)) {
+        setHistoryOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [historyOpen]);
 
   const handleSend = () => {
     const clean = input.trim();
@@ -135,41 +165,69 @@ export function ChatPanel({
             <span className="chat-status__dot" aria-hidden="true" />
             {isOnline ? 'Online' : 'Indisponível'}
           </span>
-          <select
-            className="input chat-header__select"
-            aria-label="Conversas salvas"
-            value={activeConvId ?? ''}
-            onChange={(e) => void loadConversation(e.target.value)}
-          >
-            <option value="">Nova conversa</option>
-            {conversations.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="btn btn--ghost chat-header__btn"
-            onClick={newConversation}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>Nova</span>
-          </button>
-          {activeConvId && (
+          <div className="chat-header__actions">
+            <div className="chat-history-wrap" ref={historyRef}>
+              <button
+                type="button"
+                className="btn btn--ghost chat-header__btn chat-history-btn"
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen((o) => !o)}
+              >
+                <History size={15} aria-hidden="true" />
+                <span>Histórico</span>
+              </button>
+              {historyOpen && (
+                <div className="chat-history-popover" role="menu" aria-label="Conversas salvas">
+                  {conversations.length === 0 ? (
+                    <p className="muted chat-history-popover__empty">
+                      Nenhuma conversa salva ainda.
+                    </p>
+                  ) : (
+                    <ul className="chat-history-popover__list">
+                      {conversations.map((c) => (
+                        <li key={c.id} className="chat-history-popover__item">
+                          <button
+                            type="button"
+                            className={
+                              c.id === activeConvId
+                                ? 'chat-sidebar__btn chat-sidebar__btn--active'
+                                : 'chat-sidebar__btn'
+                            }
+                            onClick={() => {
+                              void loadConversation(c.id);
+                              setHistoryOpen(false);
+                            }}
+                          >
+                            {c.title}
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Excluir conversa ${c.title}`}
+                            disabled={deletingConv}
+                            onClick={() => {
+                              if (!window.confirm('Excluir esta conversa?')) return;
+                              deleteConversation(c.id);
+                            }}
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
             <button
               type="button"
-              className="icon-btn"
-              aria-label="Excluir conversa"
-              disabled={deletingConv}
-              onClick={() => {
-                if (!window.confirm('Excluir esta conversa?')) return;
-                deleteConversation(activeConvId);
-              }}
+              className="btn btn--ghost chat-header__btn"
+              onClick={newConversation}
             >
-              <Trash2 size={16} aria-hidden="true" />
+              <Plus size={16} aria-hidden="true" />
+              <span>Nova</span>
             </button>
-          )}
+          </div>
         </header>
       )}
 
@@ -181,8 +239,8 @@ export function ChatPanel({
             </div>
             <h2>Como posso ajudar hoje?</h2>
             <p className="muted">
-              Consulto seus saldos, faturas, despesas e previsões com privacidade. Nada é alterado
-              sem sua confirmação.
+              Consulto seus saldos, faturas e previsões — e também preparo lançamentos e lembretes
+              para você confirmar.
             </p>
             <div
               className={
@@ -222,13 +280,34 @@ export function ChatPanel({
                 ) : (
                   <p className="chat-bubble__text">{m.content}</p>
                 )}
+                {m.role === 'assistant' && m.proposedAction && (
+                  <ActionConfirmCard
+                    action={m.proposedAction}
+                    status={m.actionStatus ?? 'pending'}
+                    onStatusChange={(next) => updateActionStatus(idx, next)}
+                    onNavigate={() => setWidgetOpen(false)}
+                  />
+                )}
                 {m.toolsUsed && m.toolsUsed.length > 0 && (
                   <div className="chat-tools">
-                    {m.toolsUsed.map((tool) => (
-                      <span key={tool} className="ai-badge">
-                        {tool}
-                      </span>
-                    ))}
+                    {m.toolsUsed.map((tool) => {
+                      const route = TOOL_ROUTES[tool];
+                      return route ? (
+                        <Link
+                          key={tool}
+                          to={route}
+                          className="ai-badge ai-badge--link"
+                          onClick={() => setWidgetOpen(false)}
+                        >
+                          {tool}
+                          <ArrowUpRight size={12} aria-hidden="true" />
+                        </Link>
+                      ) : (
+                        <span key={tool} className="ai-badge">
+                          {tool}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
                 <div className="chat-meta">
@@ -288,7 +367,7 @@ export function ChatPanel({
           ref={textareaRef}
           rows={1}
           className="input chat-composer__input"
-          placeholder="Pergunte sobre gastos, faturas, saldo…"
+          placeholder="Pergunte ou peça: “Gastei 52,90 no mercado”…"
           aria-label="Pergunta para o assistente"
           value={input}
           onChange={(e) => setInput(e.target.value)}

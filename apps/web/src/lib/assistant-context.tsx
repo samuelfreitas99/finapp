@@ -3,6 +3,7 @@ import type {
   AiConversationDetail,
   AiStatus,
   AssistantAskResponse,
+  AssistantProposedAction,
 } from '@finapp/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -25,6 +26,8 @@ export interface ChatItem {
   toolsUsed?: string[];
   mode?: AssistantAskResponse['mode'] | string | null;
   createdAt?: string;
+  proposedAction?: AssistantProposedAction | null;
+  actionStatus?: 'pending' | 'saved' | 'cancelled';
 }
 
 interface AssistantContextValue {
@@ -46,6 +49,7 @@ interface AssistantContextValue {
   loadConversation: (id: string) => Promise<void>;
   newConversation: () => void;
   deleteConversation: (id: string) => void;
+  updateActionStatus: (idx: number, status: 'saved' | 'cancelled') => void;
   deletingConv: boolean;
 }
 
@@ -96,6 +100,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const prevSpaceRef = useRef(spaceId);
   const activeConvRef = useRef(activeConvId);
   const messagesRef = useRef(messages);
+  const startedNewRef = useRef(false);
+  const autoLoadedRef = useRef<string | null>(null);
 
   const setWidgetOpen = useCallback((open: boolean) => {
     setWidgetOpenRaw(open);
@@ -122,6 +128,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (prevSpaceRef.current !== spaceId) {
       prevSpaceRef.current = spaceId;
+      startedNewRef.current = false;
+      autoLoadedRef.current = null;
       setActiveConvId(null);
       setMessages([]);
       setStreamingText('');
@@ -167,9 +175,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const clearUnread = useCallback(() => setUnreadCount(0), []);
 
   const newConversation = useCallback(() => {
+    startedNewRef.current = true;
     setActiveConvId(null);
     setMessages([]);
     setStreamingText('');
+  }, []);
+
+  const updateActionStatus = useCallback((idx: number, next: 'saved' | 'cancelled') => {
+    setMessages((cur) => cur.map((m, i) => (i === idx ? { ...m, actionStatus: next } : m)));
   }, []);
 
   const loadConversation = useCallback(
@@ -178,6 +191,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         newConversation();
         return;
       }
+      startedNewRef.current = false;
       try {
         const detail = await api<AiConversationDetail>(
           spacePath(spaceId, `/assistant/conversations/${id}`),
@@ -198,6 +212,23 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     },
     [spaceId, newConversation, toast],
   );
+
+  // Continuidade estilo WhatsApp: retoma automaticamente a conversa mais recente.
+  useEffect(() => {
+    const first = conversations.data?.items[0];
+    if (
+      !spaceId ||
+      !first ||
+      autoLoadedRef.current === spaceId ||
+      startedNewRef.current ||
+      activeConvId !== null ||
+      messages.length > 0
+    ) {
+      return;
+    }
+    autoLoadedRef.current = spaceId;
+    void loadConversation(first.id);
+  }, [spaceId, conversations.data?.items, activeConvId, messages.length, loadConversation]);
 
   const notifyIfBackground = useCallback(() => {
     const viewingChat = locationRef.current === '/assistente' || widgetOpenRef.current;
@@ -284,9 +315,22 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                     typeof evt.data.generatedAt === 'string'
                       ? evt.data.generatedAt
                       : new Date().toISOString();
+                  const proposedAction =
+                    evt.data.proposedAction && typeof evt.data.proposedAction === 'object'
+                      ? (evt.data.proposedAction as AssistantProposedAction)
+                      : null;
                   setMessages((cur) => [
                     ...cur,
-                    { role: 'assistant', content: finalReply, toolsUsed, mode, createdAt },
+                    {
+                      role: 'assistant',
+                      content: finalReply,
+                      toolsUsed,
+                      mode,
+                      createdAt,
+                      ...(proposedAction
+                        ? { proposedAction, actionStatus: 'pending' as const }
+                        : {}),
+                    },
                   ]);
                   setStreamingText('');
                   void queryClient.invalidateQueries({
@@ -336,6 +380,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                     toolsUsed: fallback.toolsUsed,
                     mode: fallback.mode,
                     createdAt: fallback.generatedAt,
+                    ...(fallback.proposedAction
+                      ? {
+                          proposedAction: fallback.proposedAction,
+                          actionStatus: 'pending' as const,
+                        }
+                      : {}),
                   },
                 ]);
                 void queryClient.invalidateQueries({
@@ -405,6 +455,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         loadConversation,
         newConversation,
         deleteConversation: (id) => deleteConvMutation.mutate(id),
+        updateActionStatus,
         deletingConv: deleteConvMutation.isPending,
       }}
     >

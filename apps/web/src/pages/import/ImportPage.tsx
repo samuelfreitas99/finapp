@@ -388,8 +388,8 @@ export function ImportPage() {
         : 'csv';
     const content = format === 'pdf' ? await readBase64File(f) : await readTextFile(f);
     const next = { name: f.name, content, format } as const;
-    // Fatura em CSV costuma trazer a compra como valor positivo.
-    const inv = format === 'csv' && isCard ? true : invert;
+    // Fatura em CSV ou PDF costuma trazer a compra como valor positivo.
+    const inv = (format === 'csv' || format === 'pdf') && isCard ? true : false;
     setInvert(inv);
     setFile(next);
     load(next, inv);
@@ -606,7 +606,7 @@ export function ImportPage() {
           Aceita PDF (Mercado Pago, Caixa, Nubank…), OFX ou CSV. Se o banco gera apenas 1 mês por
           arquivo, envie um período depois do outro — o app nunca duplica lançamentos já importados.
         </p>
-        {file?.format === 'csv' && (
+        {(file?.format === 'csv' || file?.format === 'pdf') && (
           <label className="toggle">
             <input
               type="checkbox"

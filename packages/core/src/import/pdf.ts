@@ -67,6 +67,7 @@ function normalizeDate(token: string, referenceYear: number): string | null {
 export function parseBrazilianPdfStatement(
   rawText: string,
   referenceYear = new Date().getUTCFullYear(),
+  opts: { invert?: boolean } = {},
 ): ParsedStatement {
   const lines = rawText
     .split(/\r?\n/)
@@ -97,7 +98,7 @@ export function parseBrazilianPdfStatement(
       const amount = parseBrlCents(m2[3]);
       const runningBal = parseBrlCents(m2[4]);
       if (!date || !description || amount === null) continue;
-      entries.push({ date, description, amount, fitId: null });
+      entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
       if (runningBal !== null) {
         ledgerBalance = { amount: runningBal, date };
       }
@@ -110,7 +111,7 @@ export function parseBrazilianPdfStatement(
     const description = m1[2].replace(/[|]+/g, ' ').trim();
     const amount = parseBrlCents(m1[3]);
     if (!date || !description || amount === null) continue;
-    entries.push({ date, description, amount, fitId: null });
+    entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
   }
 
   return { entries, ledgerBalance, error: null };

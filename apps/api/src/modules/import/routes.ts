@@ -269,7 +269,7 @@ export function importRoutes(
           throw badRequest('invalid_statement', 'Não foi possível ler este arquivo PDF.');
         }
         const year = Number(today().slice(0, 4));
-        parsed = parseBrazilianPdfStatement(pdfText, year);
+        parsed = parseBrazilianPdfStatement(pdfText, year, { invert: body.invert });
         if (parsed.entries.length === 0 && ai?.isEnabled() && pdfText.trim().length > 0) {
           const aiRows = await ai.extractPdfRows(maskSensitiveText(pdfText));
           parsed = {
