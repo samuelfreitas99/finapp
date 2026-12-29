@@ -624,9 +624,11 @@ export function NewRecurrencePage() {
   const { create } = useRecurrenceMutations();
   const navigate = useNavigate();
   const toast = useToast();
-  // `?tipo=receita` (vindo dos primeiros passos) já abre como receita.
+  // `?tipo=receita` (primeiros passos) ou pré-preenchimento vindo de `/analises` (17.2).
   const [params] = useSearchParams();
   if (accounts.isPending) return <div className="skeleton" style={{ height: 480 }} />;
+  const preAmount = Number(params.get('valor') ?? '0');
+  const preDay = Number(params.get('dia') ?? todayIn().slice(8, 10));
   return (
     <>
       <PageHeader title="Nova recorrência" back="/fixas" />
@@ -638,19 +640,24 @@ export function NewRecurrencePage() {
               : params.get('tipo') === 'transferencia'
                 ? 'transfer'
                 : 'expense',
-          description: '',
-          amount: 0,
+          description: params.get('desc') ?? '',
+          amount: Number.isFinite(preAmount) && preAmount > 0 ? Math.round(preAmount) : 0,
           frequency: 'monthly',
           interval: 1,
-          rule: { kind: 'fixed_day', day: Number(todayIn().slice(8, 10)), n: 5, adjust: 'none' },
+          rule: {
+            kind: 'fixed_day',
+            day: Number.isFinite(preDay) && preDay >= 1 && preDay <= 31 ? Math.round(preDay) : 10,
+            n: 5,
+            adjust: 'none',
+          },
           split: false,
           parts: SALARY_PARTS,
           startDate: todayIn(),
           endDate: '',
           target: accounts.data?.[0]?.id ?? '',
           toAccountId: accounts.data?.[1]?.id ?? '',
-          categoryId: null,
-          variableAmount: false,
+          categoryId: params.get('cat') || null,
+          variableAmount: params.get('variavel') === '1',
         }}
         editing={false}
         pending={create.isPending}

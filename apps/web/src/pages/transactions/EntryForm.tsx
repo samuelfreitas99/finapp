@@ -1,5 +1,5 @@
 import { addDays, addMonths, compareDates } from '@finapp/core';
-import type { Account, Card, Category } from '@finapp/shared';
+import type { Account, Card, Category, Transaction } from '@finapp/shared';
 import { ChevronDown, ChevronUp, Layers, Repeat, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { MoneyInput } from '../../components/MoneyInput';
@@ -44,6 +44,8 @@ export interface EntryState {
   amountIs?: 'total' | 'installment';
   /** Natureza especial (reembolso ou dinheiro de terceiro em trânsito, Fase 15.3). */
   specialKind?: 'reimbursement' | 'third_party' | null;
+  /** Despesa original abatida quando `specialKind = 'reimbursement'` (Fase 17.2). */
+  reimbursesTransactionId?: string | null;
 }
 
 /**
@@ -111,6 +113,7 @@ export function EntryForm({
   accounts,
   cards = [],
   categories,
+  recentExpenses = [],
   lockKind = false,
   transferAccountsLocked = false,
   pending,
@@ -122,6 +125,7 @@ export function EntryForm({
   accounts: Account[];
   cards?: Card[];
   categories: Category[];
+  recentExpenses?: Transaction[];
   lockKind?: boolean;
   transferAccountsLocked?: boolean;
   pending: boolean;
@@ -665,7 +669,12 @@ export function EntryForm({
               value={form.specialKind ?? ''}
               onChange={(e) => {
                 const v = e.target.value;
-                set('specialKind', v === 'reimbursement' || v === 'third_party' ? v : null);
+                const nextSpecial = v === 'reimbursement' || v === 'third_party' ? v : null;
+                setForm((f) => ({
+                  ...f,
+                  specialKind: nextSpecial,
+                  ...(nextSpecial !== 'reimbursement' ? { reimbursesTransactionId: null } : {}),
+                }));
               }}
             >
               <option value="">{form.kind === 'income' ? 'Receita comum' : 'Despesa comum'}</option>
@@ -676,6 +685,32 @@ export function EntryForm({
             </select>
           </div>
         )}
+        {!isTransfer &&
+          !onCard &&
+          !splitting &&
+          form.kind === 'income' &&
+          form.specialKind === 'reimbursement' &&
+          recentExpenses.length > 0 && (
+            <div className="field" style={{ marginBottom: 12 }}>
+              <label htmlFor="reimbursesTx">Qual despesa está sendo reembolsada? (opcional)</label>
+              <select
+                id="reimbursesTx"
+                className="input"
+                value={form.reimbursesTransactionId ?? ''}
+                onChange={(e) => set('reimbursesTransactionId', e.target.value || null)}
+              >
+                <option value="">Não vincular agora</option>
+                {recentExpenses.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {formatDate(ex.date)} · {ex.description} ({formatBRL(ex.amount)})
+                  </option>
+                ))}
+              </select>
+              <span className="muted field-hint">
+                Vincular abate o valor líquido nos relatórios e orçamentos do mês da compra.
+              </span>
+            </div>
+          )}
         <textarea
           className="input"
           maxLength={2000}

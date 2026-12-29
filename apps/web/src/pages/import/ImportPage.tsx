@@ -26,6 +26,7 @@ import {
   useDeleteCategoryRule,
   useImport,
   useSpaceId,
+  useTransactions,
 } from '../../lib/queries';
 import { readTextFile } from '../../lib/read-text';
 import { errorText } from '../transactions/EntryForm';
@@ -41,6 +42,9 @@ interface Line extends ImportRow {
   invoiceRefMonth: string;
   /** Fatura de cartão: criar parcelamento k..N ou reposicionar plano deslocado (12.4). */
   installmentAction: 'none' | 'create' | 'replan';
+  /** Movimentação especial confirmada pelo usuário na conta (17.2). */
+  specialKind: '' | 'reimbursement' | 'third_party' | 'loan_given' | 'loan_received';
+  reimbursesTransactionId: string;
   /** Sugestão opcional da IA local (15.4). */
   aiSuggestion?: AiImportSuggestion | null;
 }
@@ -151,6 +155,11 @@ export function ImportPage() {
   const accounts = useAccounts();
   const cards = useCards();
   const categories = useCategories();
+  const recentExpensesQuery = useTransactions({ type: 'expense', status: 'settled' });
+  const recentExpenses = useMemo(
+    () => recentExpensesQuery.data?.pages.flatMap((p) => p.items) ?? [],
+    [recentExpensesQuery.data],
+  );
   const { preview, commit, balanceCheck: checkBalance } = useImport();
   const input = useRef<HTMLInputElement>(null);
   // `acc:<id>` (extrato de conta) ou `card:<id>` (fatura de cartão).
@@ -263,6 +272,18 @@ export function ImportPage() {
                 : detectedInst
                   ? 'create'
                   : 'none';
+              let specialKind: Line['specialKind'] = '';
+              if (!isCard && !r.match && !isOwnTransfer && !invCand) {
+                if (r.classification?.kind === 'reimbursement' && r.type === 'income') {
+                  specialKind = 'reimbursement';
+                } else if (r.classification?.kind === 'third_party_transit') {
+                  specialKind = 'third_party';
+                } else if (r.classification?.kind === 'loan_given' && r.type === 'expense') {
+                  specialKind = 'loan_given';
+                } else if (r.classification?.kind === 'loan_received' && r.type === 'income') {
+                  specialKind = 'loan_received';
+                }
+              }
               return {
                 ...r,
                 // Item que casou com um lançamento já vem marcado: confirma ou liga, não duplica.
@@ -276,6 +297,8 @@ export function ImportPage() {
                 invoiceCardId: invCand?.cardId ?? '',
                 invoiceRefMonth: invCand?.referenceMonth ?? '',
                 installmentAction,
+                specialKind,
+                reimbursesTransactionId: '',
               };
             }),
           );
@@ -305,11 +328,25 @@ export function ImportPage() {
               ? cur.map((line) => {
                   const sug = byKey.get(line.importKey);
                   if (!sug) return line;
+                  let nextSpecial = line.specialKind;
+                  if (!isCard && !line.match && !line.treatAsTransfer && !nextSpecial) {
+                    if (sug.specialKind === 'reimbursement' && line.type === 'income') {
+                      nextSpecial = 'reimbursement';
+                    } else if (sug.specialKind === 'third_party_transit') {
+                      nextSpecial = 'third_party';
+                    } else if (sug.specialKind === 'loan_given' && line.type === 'expense') {
+                      nextSpecial = 'loan_given';
+                    } else if (sug.specialKind === 'loan_received' && line.type === 'income') {
+                      nextSpecial = 'loan_received';
+                    }
+                  }
                   return {
                     ...line,
                     aiSuggestion: sug,
+                    specialKind: nextSpecial,
                     // Só pré-seleciona se a pessoa ainda não escolheu categoria.
-                    chosenCategory: line.chosenCategory || (sug.categoryId ?? ''),
+                    chosenCategory:
+                      line.chosenCategory || (nextSpecial ? '' : (sug.categoryId ?? '')),
                   };
                 })
               : cur,
@@ -327,7 +364,7 @@ export function ImportPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [aiBatchId, spaceId]);
+  }, [aiBatchId, spaceId, isCard]);
 
   const readBase64File = (f: File) =>
     new Promise<string>((resolve, reject) => {
@@ -403,14 +440,28 @@ export function ImportPage() {
           amount: l.amount,
           description: l.description.slice(0, 300),
           importKey: l.importKey,
-          categoryId: l.treatAsTransfer ? null : l.chosenCategory || null,
-          saveRule: !l.treatAsTransfer && l.saveRule && l.chosenCategory !== '',
+          categoryId: l.treatAsTransfer || l.specialKind ? null : l.chosenCategory || null,
+          saveRule: !l.treatAsTransfer && !l.specialKind && l.saveRule && l.chosenCategory !== '',
           matchId: l.match?.id ?? null,
           transferAccountId:
             !l.match && l.treatAsTransfer && l.transferAccountId ? l.transferAccountId : null,
           invoicePaymentTarget:
-            !l.match && !l.treatAsTransfer && l.linkInvoice && l.invoiceCardId && l.invoiceRefMonth
+            !l.match &&
+            !l.treatAsTransfer &&
+            !l.specialKind &&
+            l.linkInvoice &&
+            l.invoiceCardId &&
+            l.invoiceRefMonth
               ? { cardId: l.invoiceCardId, referenceMonth: l.invoiceRefMonth }
+              : null,
+          specialAction:
+            !isCard && !l.match && !l.treatAsTransfer && !l.linkInvoice && l.specialKind
+              ? {
+                  kind: l.specialKind,
+                  ...(l.specialKind === 'reimbursement' && l.reimbursesTransactionId
+                    ? { reimbursesTransactionId: l.reimbursesTransactionId }
+                    : {}),
+                }
               : null,
           installmentPlan:
             isCard && !l.match && l.installmentAction === 'create' && l.classification?.installment
@@ -1010,6 +1061,59 @@ export function ImportPage() {
                             </span>
                           </label>
                         )}
+                      {!isCard && !l.invoicePayment && (
+                        <div className="field">
+                          <select
+                            className="input"
+                            aria-label={`Natureza de ${l.description}`}
+                            value={l.specialKind}
+                            onChange={(e) => {
+                              const next = e.target.value as Line['specialKind'];
+                              update(i, {
+                                specialKind: next,
+                                saveRule: false,
+                                ...(next ? { chosenCategory: '' } : {}),
+                                ...(next !== 'reimbursement'
+                                  ? { reimbursesTransactionId: '' }
+                                  : {}),
+                              });
+                            }}
+                          >
+                            <option value="">
+                              {l.type === 'income' ? 'Receita comum' : 'Despesa comum'}
+                            </option>
+                            {l.type === 'income' && (
+                              <option value="reimbursement">Reembolso (abate despesa)</option>
+                            )}
+                            <option value="third_party">Valor de terceiro (em trânsito)</option>
+                            {l.type === 'expense' && (
+                              <option value="loan_given">Empréstimo concedido</option>
+                            )}
+                            {l.type === 'income' && (
+                              <option value="loan_received">Empréstimo recebido</option>
+                            )}
+                          </select>
+                          {l.specialKind === 'reimbursement' && recentExpenses.length > 0 && (
+                            <select
+                              className="input"
+                              style={{ marginTop: 6 }}
+                              aria-label={`Despesa reembolsada por ${l.description}`}
+                              value={l.reimbursesTransactionId}
+                              onChange={(e) =>
+                                update(i, { reimbursesTransactionId: e.target.value })
+                              }
+                            >
+                              <option value="">Vincular à despesa (opcional)</option>
+                              {recentExpenses.map((ex) => (
+                                <option key={ex.id} value={ex.id}>
+                                  {formatDate(ex.date)} · {ex.description} (
+                                  {money(ex.amount, hidden)})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      )}
                       {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
                         <button
                           type="button"

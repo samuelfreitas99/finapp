@@ -152,7 +152,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 
 ## Fase 17: Polimento de UX, Fluxo "Colocar em dia" e Movimentações Especiais na UI (`docs/plano-fase-17-18.md`)
 - [x] 17.1 Fatura antiga (12 meses + livre) em `/importar` + retorno guiado `?retorno=/em-dia` + botão "Ver fatura" e resumo do que falta
-- [ ] 17.2 Movimentações especiais na UI (reembolso vinculado, terceiro, empréstimo na importação), pré-preenchimento de fixas e revisão de CSS/espaçamentos
+- [x] 17.2 Movimentações especiais na UI (reembolso vinculado, terceiro, empréstimo na importação), pré-preenchimento de fixas e revisão de CSS/espaçamentos
 
 ## Fase 18: IA Pessoal: Memória Individual, Chat Persistente, Visão, Push e Orçamentos (`docs/plano-fase-17-18.md`)
 - [ ] 18.1 Memória e aprendizado individual da IA por `(space_id, user_id)` (migração `0033`)
