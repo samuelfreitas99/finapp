@@ -232,6 +232,13 @@
       "when": 1798515600000,
       "tag": "0032_ai_import_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798548000000,
+      "tag": "0033_ai_memories_and_chat",
+      "breakpoints": true
     }
   ]
 }

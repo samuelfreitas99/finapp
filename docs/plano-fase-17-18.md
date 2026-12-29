@@ -17,7 +17,7 @@ Documento de acompanhamento para manter continuidade entre sessões e assistente
 
 ## Fase 18 — IA Pessoal: Memória Individual, Chat Persistente, Visão, Push e Orçamentos
 
-- [ ] **18.1 Memória e aprendizado individual da IA por `(space_id, user_id)`** (`feat/ai-memory`)
+- [x] **18.1 Memória e aprendizado individual da IA por `(space_id, user_id)`** (`feat/ai-memory`)
   - Migração `0033_ai_memories_and_chat.sql`: `ai_memories`, `ai_conversations`, `ai_messages` (todas com `DEFAULT gen_random_uuid()`).
   - CRUD em `/api/spaces/:spaceId/ai/memories` estritamente isolado por `(space_id, user_id)` — seguro inclusive em espaços compartilhados.
   - Aprendizado automático deduplicado ao salvar regra ou confirmar natureza especial na importação (com mascaramento PII).

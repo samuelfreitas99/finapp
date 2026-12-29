@@ -6,6 +6,8 @@ import {
 } from '@finapp/shared';
 import type { FastifyInstance } from 'fastify';
 import type { AiChatMessage } from '../../ai';
+import { currentUser } from '../../plugins/auth';
+import { loadUserMemories } from '../ai-memory/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
 
@@ -33,6 +35,11 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
     const t = today();
     const ym = yearMonthOf(t);
+    const userId = currentUser(request).id;
+    const memories = await loadUserMemories(db, spaceId, userId, 15);
+    const memoryBlock = memories.length
+      ? `\n\nMemória pessoal deste usuário (respeite estas preferências e hábitos):\n${memories.map((m) => `- ${m}`).join('\n')}`
+      : '';
     const messages: AiChatMessage[] = [
       {
         role: 'system',
@@ -43,7 +50,8 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           `1. Use SEMPRE as ferramentas disponíveis para consultar dados reais antes de citar qualquer valor.\n` +
           `2. Nunca invente números. Se uma informação não estiver nas ferramentas, diga claramente.\n` +
           `3. Deixe explícito o que é confirmado/realizado e o que é previsto/estimado.\n` +
-          `4. Você é somente leitura: nunca diga que criou, editou ou excluiu lançamentos.`,
+          `4. Você é somente leitura: nunca diga que criou, editou ou excluiu lançamentos.` +
+          memoryBlock,
       },
       ...body.history.map((m) => ({ role: m.role, content: m.content })),
       { role: 'user', content: body.message },

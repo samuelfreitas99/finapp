@@ -67,6 +67,7 @@ import {
   payInvoice,
 } from '../cards/service';
 import { findCategory, systemCategoryId } from '../categories/routes';
+import { recordLearnedMemory } from '../ai-memory/service';
 import { insertDebt, recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { transferLegs } from '../transactions/service';
@@ -1501,6 +1502,44 @@ export function importRoutes(
         .onConflictDoNothing()
         .returning({ id: categoryRules.id });
       rulesCreated += rule.length;
+      if (rule.length > 0) {
+        const [cat] = await db
+          .select({ name: categories.name })
+          .from(categories)
+          .where(eq(categories.id, item.categoryId))
+          .limit(1);
+        if (cat) {
+          void recordLearnedMemory(
+            db,
+            spaceId,
+            userId,
+            `Estabelecimento "${pattern}" costuma ser classificado como ${cat.name}.`,
+            'rule_note',
+          ).catch(() => {});
+        }
+      }
+    }
+    // Aprende naturezas especiais confirmadas pelo usuário (sem PII).
+    for (const item of body.items) {
+      if (!item.specialAction) continue;
+      const label =
+        item.specialAction.kind === 'reimbursement'
+          ? 'reembolso'
+          : item.specialAction.kind === 'third_party'
+            ? 'valor de terceiro em trânsito'
+            : item.specialAction.kind === 'loan_given'
+              ? 'empréstimo concedido'
+              : 'empréstimo recebido';
+      const pat = suggestRulePattern(item.description);
+      if (pat.length >= 3) {
+        void recordLearnedMemory(
+          db,
+          spaceId,
+          userId,
+          `Movimentações com "${pat}" costumam ser ${label}.`,
+          'habit',
+        ).catch(() => {});
+      }
     }
     let balanceCheck: BalanceCheck | null = null;
     if (target.kind === 'account' && body.statementBalance) {
