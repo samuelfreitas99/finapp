@@ -15,8 +15,17 @@ export interface StatementEntry {
   fitId: string | null;
 }
 
+export interface LedgerBalance {
+  /** Saldo informado pelo banco, em centavos (pode ser negativo). */
+  amount: Cents;
+  /** Data de referência do saldo (`DTASOF`), quando presente. */
+  date: ISODate | null;
+}
+
 export interface ParsedStatement {
   entries: StatementEntry[];
+  /** Saldo de fechamento informado no arquivo (OFX `<LEDGERBAL>`), quando existe. */
+  ledgerBalance?: LedgerBalance | null;
   /** Mensagem para o usuário quando o arquivo não pôde ser lido. */
   error: string | null;
 }
@@ -127,9 +136,22 @@ export function parseOFX(text: string): ParsedStatement {
       fitId: field(block, 'FITID'),
     });
   }
+  const ledgerMatch = /<LEDGERBAL>([\s\S]*?)(?:<\/LEDGERBAL>|(?=<AVAILBAL>|<\/STMTRS>|$))/i.exec(
+    text,
+  );
+  let ledgerBalance: LedgerBalance | null = null;
+  if (ledgerMatch?.[1]) {
+    const balAmt = parseStatementAmount(field(ledgerMatch[1], 'BALAMT') ?? '');
+    if (balAmt !== null) {
+      ledgerBalance = {
+        amount: balAmt,
+        date: parseStatementDate(field(ledgerMatch[1], 'DTASOF') ?? ''),
+      };
+    }
+  }
   return entries.length
-    ? { entries, error: null }
-    : { entries, error: 'Nenhum lançamento válido no arquivo OFX.' };
+    ? { entries, ledgerBalance, error: null }
+    : { entries, ledgerBalance, error: 'Nenhum lançamento válido no arquivo OFX.' };
 }
 
 /** Linhas de CSV com aspas (`"a;b"`, `""`), na vírgula, ponto e vírgula ou tab. */
@@ -245,8 +267,8 @@ export function parseCSVStatement(text: string, { invert = false } = {}): Parsed
     });
   }
   return entries.length
-    ? { entries, error: null }
-    : { entries, error: 'Nenhum lançamento válido no arquivo CSV.' };
+    ? { entries, ledgerBalance: null, error: null }
+    : { entries, ledgerBalance: null, error: 'Nenhum lançamento válido no arquivo CSV.' };
 }
 
 /**
@@ -436,6 +458,113 @@ export function isInvoicePaymentLine(
     ) ||
     /\b(cartao|credito)\b.*\bfatura\b/.test(text)
   );
+}
+
+export type GapCandidateKind =
+  'planned' | 'extra_settled' | 'possible_duplicate' | 'before_initial';
+
+export interface GapCandidate {
+  id: string;
+  kind: GapCandidateKind;
+  date: ISODate;
+  description: string;
+  /** Valor absoluto em centavos (para exibição). */
+  amount: Cents;
+  /**
+   * Efeito com sinal no saldo do app ao aplicar a correção (ex.: confirmar previsto
+   * de despesa = −valor; excluir duplicado de despesa = +valor). Quando a soma dos
+   * efeitos escolhidos iguala `gap` (`banco − app`), o saldo bate.
+   */
+  effect: Cents;
+}
+
+export interface GapExplanation {
+  items: GapCandidate[];
+  totalEffect: Cents;
+}
+
+const GAP_KIND_PRIORITY: Record<GapCandidateKind, number> = {
+  planned: 0,
+  possible_duplicate: 1,
+  extra_settled: 2,
+  before_initial: 3,
+};
+
+/**
+ * Procura combinações de 1 a 3 lançamentos candidatos cuja soma dos efeitos fecha
+ * exatamente `gap` (`saldoNoBanco - saldoNoApp`). Ordena preferindo menos itens e
+ * causas mais prováveis (previsto não confirmado > duplicado > efetivado extra > antes do início).
+ */
+export function explainBalanceGap(
+  gap: Cents,
+  candidates: readonly GapCandidate[],
+  { maxItems = 3, maxResults = 5, maxCandidates = 30 } = {},
+): GapExplanation[] {
+  if (gap === 0 || candidates.length === 0) return [];
+  const valid = candidates.filter((c) => c.effect !== 0);
+  if (valid.length === 0) return [];
+
+  const results: { items: GapCandidate[]; score: number }[] = [];
+  const seen = new Set<string>();
+  const add = (items: GapCandidate[]) => {
+    const key = items
+      .map((i) => i.id)
+      .sort()
+      .join('|');
+    if (seen.has(key)) return;
+    seen.add(key);
+    const kindScore = items.reduce((s, i) => s + GAP_KIND_PRIORITY[i.kind], 0);
+    results.push({ items, score: items.length * 100 + kindScore });
+  };
+
+  // 1 item: busca exata sobre todos os candidatos.
+  for (const c of valid) {
+    if (c.effect === gap) add([c]);
+  }
+
+  // Para 2 e 3 itens, prioriza os candidatos mais relevantes e limita o conjunto.
+  const pool = [...valid]
+    .sort((a, b) => {
+      const p = GAP_KIND_PRIORITY[a.kind] - GAP_KIND_PRIORITY[b.kind];
+      if (p !== 0) return p;
+      const d =
+        Math.abs(Math.abs(a.effect) - Math.abs(gap)) - Math.abs(Math.abs(b.effect) - Math.abs(gap));
+      if (d !== 0) return d;
+      return b.date.localeCompare(a.date);
+    })
+    .slice(0, maxCandidates);
+
+  if (maxItems >= 2) {
+    for (let i = 0; i < pool.length; i++) {
+      const a = pool[i];
+      if (!a) continue;
+      for (let j = i + 1; j < pool.length; j++) {
+        const b = pool[j];
+        if (!b) continue;
+        if (a.effect + b.effect === gap) add([a, b]);
+      }
+    }
+  }
+
+  if (maxItems >= 3 && results.length < maxResults) {
+    for (let i = 0; i < pool.length; i++) {
+      const a = pool[i];
+      if (!a) continue;
+      for (let j = i + 1; j < pool.length; j++) {
+        const b = pool[j];
+        if (!b) continue;
+        const need = gap - a.effect - b.effect;
+        for (let k = j + 1; k < pool.length; k++) {
+          const c = pool[k];
+          if (!c) continue;
+          if (c.effect === need) add([a, b, c]);
+        }
+      }
+    }
+  }
+
+  results.sort((a, b) => a.score - b.score);
+  return results.slice(0, maxResults).map((r) => ({ items: r.items, totalEffect: gap }));
 }
 
 export * from './classify';

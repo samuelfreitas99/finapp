@@ -36,6 +36,8 @@ import type {
   SpaceMember,
   SpaceSummary,
   AuditItem,
+  BalanceCheck,
+  BalanceCheckBody,
   CategoryRule,
   ImportCommitBody,
   ImportPreview,
@@ -914,6 +916,13 @@ export function useImport() {
         // Fatura importada, previstos confirmados (parcelas de dívida, recorrências).
         void qc.invalidateQueries({ queryKey: cardKeys.all(spaceId) });
         void qc.invalidateQueries({ queryKey: debtKeys(spaceId) });
+      },
+    }),
+    balanceCheck: useMutation({
+      mutationFn: (body: BalanceCheckBody) =>
+        api<BalanceCheck>(spacePath(spaceId, '/import/balance-check'), { method: 'POST', body }),
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: keys.accounts(spaceId) });
       },
     }),
   };

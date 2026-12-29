@@ -49,6 +49,10 @@ export const accounts = pgTable(
     bankCode: text('bank_code'),
     /** Trecho da agência/conta para reconhecer transferências entre contas próprias. */
     accountHint: text('account_hint'),
+    /** Data da última conferência de saldo com o banco (12.5 / 12.6). */
+    lastReconciledAt: date('last_reconciled_at', { mode: 'string' }),
+    /** Saldo conferido na data acima, em centavos. */
+    lastReconciledBalance: bigint('last_reconciled_balance', { mode: 'number' }),
   },
   (t) => [
     index('accounts_space_idx').on(t.spaceId, t.deletedAt),
