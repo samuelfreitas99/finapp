@@ -158,7 +158,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 18.1 Memória e aprendizado individual da IA por `(space_id, user_id)` (migração `0033`)
 - [x] 18.2 Chat persistente + aba Memória em `/assistente` + atalhos na Home + orientação IA em `/em-dia`
 - [x] 18.3 Leitura de comprovantes Pix e cupons por imagem (`qwen3.5:4b` visão local)
-- [ ] 18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA
+- [x] 18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA
 - [ ] 18.5 Testes completos, documentação final, push e deploy em produção
 
 ## Dúvidas em aberto

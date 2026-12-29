@@ -1,14 +1,15 @@
 import { addYearMonths } from '@finapp/core';
-import type { BudgetItem } from '@finapp/shared';
-import { ChevronLeft, ChevronRight, PiggyBank, Trash2 } from 'lucide-react';
+import type { BudgetItem, BudgetSuggestionItem, BudgetSuggestions } from '@finapp/shared';
+import { ChevronLeft, ChevronRight, PiggyBank, Sparkles, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
+import { api, spacePath } from '../../lib/api';
 import { currentMonth, monthLabel } from '../../lib/dates';
 import { money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useBudgetMutations, useBudgets, useCategories } from '../../lib/queries';
+import { useBudgetMutations, useBudgets, useCategories, useSpaceId } from '../../lib/queries';
 import { errorText } from '../transactions/EntryForm';
 
 const LEVEL_TEXT = { ok: '', warning: 'Perto do limite', exceeded: 'Estourou' } as const;
@@ -61,12 +62,29 @@ interface Draft {
 /** Orçamentos por categoria de despesa (RN 8): limite mensal, consumo e sobra acumulada. */
 export function BudgetsPage() {
   const toast = useToast();
+  const spaceId = useSpaceId();
   const [month, setMonth] = useState(currentMonth());
   const budgets = useBudgets(month);
   const categories = useCategories();
   const { save, remove } = useBudgetMutations();
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [suggestions, setSuggestions] = useState<BudgetSuggestionItem[] | null>(null);
+  const [suggestionsBusy, setSuggestionsBusy] = useState(false);
   const { hidden } = useHiddenValues();
+
+  const loadSuggestions = async () => {
+    setSuggestionsBusy(true);
+    try {
+      const res = await api<BudgetSuggestions>(
+        spacePath(spaceId, `/budgets/suggestions?month=${month}`),
+      );
+      setSuggestions(res.items);
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      setSuggestionsBusy(false);
+    }
+  };
 
   const items = budgets.data?.items ?? [];
   const options = (categories.data ?? []).filter(
@@ -111,21 +129,32 @@ export function BudgetsPage() {
         back="/mais"
         action={
           free.length > 0 && !draft ? (
-            <button
-              type="button"
-              className="btn btn--primary"
-              onClick={() =>
-                setDraft({
-                  id: null,
-                  categoryId: free[0]?.id ?? '',
-                  amount: 0,
-                  rollover: false,
-                  onlyThisMonth: false,
-                })
-              }
-            >
-              Novo
-            </button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={suggestionsBusy}
+                onClick={() => void loadSuggestions()}
+              >
+                <Sparkles size={16} aria-hidden="true" />
+                {suggestionsBusy ? 'Calculando…' : 'Sugerir limites'}
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() =>
+                  setDraft({
+                    id: null,
+                    categoryId: free[0]?.id ?? '',
+                    amount: 0,
+                    rollover: false,
+                    onlyThisMonth: false,
+                  })
+                }
+              >
+                Novo
+              </button>
+            </div>
           ) : undefined
         }
       />
@@ -151,6 +180,54 @@ export function BudgetsPage() {
           <ChevronRight size={20} aria-hidden="true" />
         </button>
       </div>
+
+      {suggestions && !draft && (
+        <section className="card card--pad stack" aria-label="Sugestões de limites">
+          <div className="section-head">
+            <h2>Sugestões de limites</h2>
+            <button type="button" className="btn btn--ghost" onClick={() => setSuggestions(null)}>
+              Fechar
+            </button>
+          </div>
+          {suggestions.length === 0 ? (
+            <p className="muted">
+              Ainda não há categorias sem orçamento com gastos em pelo menos 2 dos últimos 3 meses.
+            </p>
+          ) : (
+            <ul className="list">
+              {suggestions.map((s) => (
+                <li key={s.categoryId} className="pattern-row">
+                  <div className="pattern-row__main">
+                    <strong>{s.categoryName}</strong>
+                    <span className="muted">
+                      Média de {money(s.averageSpent, hidden)} ({s.monthsCount} meses) · margem +5%
+                    </span>
+                  </div>
+                  <div className="pattern-row__side">
+                    <strong className="num">{money(s.suggestedAmount, hidden)}</strong>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={() => {
+                        setDraft({
+                          id: null,
+                          categoryId: s.categoryId,
+                          amount: s.suggestedAmount,
+                          rollover: false,
+                          onlyThisMonth: false,
+                        });
+                        setSuggestions(null);
+                      }}
+                    >
+                      Usar limite
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {draft && (
         <form className="card card--pad form" onSubmit={submit}>

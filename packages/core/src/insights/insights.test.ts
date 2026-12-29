@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeFinancialBehavior, detectRecurringPatterns, simulateScenario } from './index';
+import {
+  analyzeFinancialBehavior,
+  detectRecurringPatterns,
+  simulateScenario,
+  suggestBudgets,
+} from './index';
 
 describe('insights core (15.5)', () => {
   it('detects recurring patterns even with variable amounts and flags registered ones', () => {
@@ -162,5 +167,64 @@ describe('insights core (15.5)', () => {
     expect(sim.endBalance).toBe(-100000);
     expect(sim.deltaEndBalance).toBe(-300000);
     expect(sim.negativeMonths).toEqual(['2027-01']);
+  });
+
+  it('suggests budgets for categories with >= 2 months of spend (+5% rounded up to R$ 10)', () => {
+    const suggestions = suggestBudgets({
+      monthlyByCategory: new Map([
+        [
+          '2026-10',
+          new Map([
+            ['cat-food', 40000],
+            ['cat-trans', 12000],
+            ['cat-existing', 50000],
+            ['none', 30000],
+          ]),
+        ],
+        [
+          '2026-11',
+          new Map([
+            ['cat-food', 45000],
+            ['cat-rare', 20000],
+            ['cat-existing', 50000],
+            ['none', 30000],
+          ]),
+        ],
+        [
+          '2026-12',
+          new Map([
+            ['cat-trans', 13000],
+            ['cat-existing', 50000],
+          ]),
+        ],
+      ]),
+      months: ['2026-10', '2026-11', '2026-12'],
+      categoryNames: new Map([
+        ['cat-food', 'Alimentação'],
+        ['cat-trans', 'Transporte'],
+        ['cat-rare', 'Viagem'],
+        ['cat-existing', 'Moradia'],
+      ]),
+      existingCategoryIds: new Set(['cat-existing']),
+    });
+
+    // cat-food: avg 42500 -> *1.05 = 44625 -> ceil to 1000 = 45000
+    // cat-trans: avg 12500 -> *1.05 = 13125 -> ceil to 1000 = 14000
+    expect(suggestions).toEqual([
+      {
+        categoryId: 'cat-food',
+        categoryName: 'Alimentação',
+        averageSpent: 42500,
+        suggestedAmount: 45000,
+        monthsCount: 2,
+      },
+      {
+        categoryId: 'cat-trans',
+        categoryName: 'Transporte',
+        averageSpent: 12500,
+        suggestedAmount: 14000,
+        monthsCount: 2,
+      },
+    ]);
   });
 });

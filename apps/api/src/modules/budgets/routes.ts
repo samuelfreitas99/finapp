@@ -1,10 +1,12 @@
-import { yearMonthOf } from '@finapp/core';
+import { addYearMonths, suggestBudgets, yearMonthOf } from '@finapp/core';
 import {
   budgetsQuerySchema,
+  budgetSuggestionsSchema,
   spaceItemParamsSchema,
   upsertBudgetBodySchema,
   type BudgetItem,
   type Budgets,
+  type BudgetSuggestions,
 } from '@finapp/shared';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -13,7 +15,7 @@ import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { findCategory } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
-import { budgetStatuses } from './service';
+import { budgetStatuses, spentByMonth } from './service';
 
 /** Orçamentos por categoria de despesa. @see RN 8 */
 export function budgetRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
@@ -58,6 +60,42 @@ export function budgetRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
     const available = items.reduce((s, i) => s + i.available, 0);
     const spent = items.reduce((s, i) => s + i.spent, 0);
     return { month, items, totals: { available, spent, remaining: available - spent } };
+  });
+
+  app.get('/budgets/suggestions', async (request): Promise<BudgetSuggestions> => {
+    const spaceId = spaceIdOf(request);
+    const query = budgetsQuerySchema.parse(request.query);
+    const month = query.month ?? yearMonthOf(today());
+    const months = [addYearMonths(month, -2), addYearMonths(month, -1), month] as const;
+
+    const [monthlyByCategory, existingBudgets, expenseCategories] = await Promise.all([
+      spentByMonth(db, spaceId, months[0], months[2]),
+      db
+        .select({ categoryId: budgets.categoryId })
+        .from(budgets)
+        .where(and(eq(budgets.spaceId, spaceId), isNull(budgets.deletedAt))),
+      db
+        .select({ id: categories.id, name: categories.name })
+        .from(categories)
+        .where(
+          and(
+            eq(categories.spaceId, spaceId),
+            eq(categories.kind, 'expense'),
+            eq(categories.isSystem, false),
+            isNull(categories.parentId),
+            isNull(categories.archivedAt),
+            isNull(categories.deletedAt),
+          ),
+        ),
+    ]);
+
+    const items = suggestBudgets({
+      monthlyByCategory,
+      months,
+      categoryNames: new Map(expenseCategories.map((c) => [c.id, c.name])),
+      existingCategoryIds: new Set(existingBudgets.map((b) => b.categoryId)),
+    });
+    return budgetSuggestionsSchema.parse({ month, items });
   });
 
   /** Cria ou atualiza o orçamento da categoria (geral ou de um mês). */

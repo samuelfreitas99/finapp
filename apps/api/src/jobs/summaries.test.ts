@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createNoneAiProvider, type AiProvider } from '../ai';
 import { buildApp } from '../app';
 import { createAuth } from '../auth/auth';
 import { createAdminInvite } from '../cli/create-invite';
@@ -149,5 +150,39 @@ describe.skipIf(!testDatabaseUrl)('push summaries (integration)', () => {
       types: [{ type: 'weekly_summary', enabled: false }],
     });
     expect(await generateSummaries(db, '2026-10-12')).toBe(0);
+  });
+
+  it('appends one short AI sentence when enabled and falls back silently on error (18.4)', async () => {
+    await call('PATCH', '/api/notification-settings', {
+      types: [{ type: 'weekly_summary', enabled: true }],
+    });
+    const fakeAiOk: AiProvider = {
+      ...createNoneAiProvider(),
+      provider: 'ollama',
+      model: 'qwen3.5:4b',
+      isEnabled: () => true,
+      summarizeInsights: async () =>
+        'Bom controle esta semana, fique de olho na categoria principal. Segunda frase ignorada.',
+    };
+    expect(await generateSummaries(db, '2026-10-12', fakeAiOk)).toBe(1);
+    const list1 = await mine('weekly_summary');
+    const added1 = list1.find((n) => n.dedupeKey.includes('2026-W42'));
+    expect(added1?.body).toContain('Bom controle esta semana');
+    expect(added1?.body).not.toContain('Segunda frase');
+
+    const fakeAiErr: AiProvider = {
+      ...createNoneAiProvider(),
+      provider: 'ollama',
+      model: 'qwen3.5:4b',
+      isEnabled: () => true,
+      summarizeInsights: async () => {
+        throw new Error('ollama down');
+      },
+    };
+    expect(await generateSummaries(db, '2026-10-19', fakeAiErr)).toBe(1);
+    const list2 = await mine('weekly_summary');
+    const added2 = list2.find((n) => n.dedupeKey.includes('2026-W43'));
+    expect(added2).toBeDefined();
+    expect(added2?.body).toContain('Entrou');
   });
 });

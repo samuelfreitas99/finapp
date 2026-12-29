@@ -90,7 +90,7 @@ export async function startJobs({
   await boss.schedule(ALERTS_JOB, '0 8 * * *', null, { tz: REFERENCE_TIME_ZONE, missed: 'once' });
   await boss.work(ALERTS_JOB, async () => {
     const created =
-      (await generateAlerts(db, todayIn())) + (await generateSummaries(db, todayIn()));
+      (await generateAlerts(db, todayIn())) + (await generateSummaries(db, todayIn(), ai));
     const sent = await sendPending(db, push);
     log.info({ created, sent }, 'alertas do dia');
   });

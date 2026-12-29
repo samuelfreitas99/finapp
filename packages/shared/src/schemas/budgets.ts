@@ -43,3 +43,19 @@ export const budgetsSchema = z.object({
   totals: z.object({ available: z.int(), spent: z.int(), remaining: z.int() }),
 });
 export type Budgets = z.infer<typeof budgetsSchema>;
+
+export const budgetSuggestionSchema = z.object({
+  categoryId: z.uuid(),
+  categoryName: z.string(),
+  averageSpent: z.int(),
+  suggestedAmount: z.int(),
+  monthsCount: z.int().min(2),
+});
+export type BudgetSuggestionItem = z.infer<typeof budgetSuggestionSchema>;
+
+/** Resposta de `GET /api/spaces/:spaceId/budgets/suggestions?month=`. */
+export const budgetSuggestionsSchema = z.object({
+  month: z.string(),
+  items: z.array(budgetSuggestionSchema),
+});
+export type BudgetSuggestions = z.infer<typeof budgetSuggestionsSchema>;
