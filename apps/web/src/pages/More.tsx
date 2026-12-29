@@ -17,6 +17,7 @@ import {
   LogOut,
   Settings,
   ShieldCheck,
+  Sparkles,
   Split,
   Tags,
   Scale,
@@ -97,6 +98,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
         label: 'Relatórios',
         hint: 'Para onde vai o dinheiro, patrimônio',
         icon: ChartPie,
+      },
+      {
+        to: '/analises',
+        label: 'Análises e previsões',
+        hint: 'Padrões recorrentes, alertas e simulador',
+        icon: Sparkles,
       },
       {
         to: '/simuladores',

@@ -24,6 +24,7 @@ import { NewDebtPage } from './pages/debts/NewDebtPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { GoalsPage } from './pages/planning/GoalsPage';
 import { ReportsPage } from './pages/reports/ReportsPage';
+import { InsightsPage } from './pages/insights/InsightsPage';
 import { ImportPage } from './pages/import/ImportPage';
 import { CatchUpPage } from './pages/catchup/CatchUpPage';
 import { CommitmentsPage } from './pages/commitments/CommitmentsPage';
@@ -95,6 +96,7 @@ export const router = createBrowserRouter([
           { path: '/em-dia', element: <CatchUpPage /> },
           { path: '/compromissos', element: <CommitmentsPage /> },
           { path: '/relatorios', element: <ReportsPage /> },
+          { path: '/analises', element: <InsightsPage /> },
           { path: '/metas', element: <GoalsPage /> },
           { path: '/orcamentos', element: <BudgetsPage /> },
           { path: '/lembretes', element: <RemindersPage /> },
