@@ -92,6 +92,12 @@ export interface AiProvider {
     tools: readonly AiToolDefinition[],
     opts?: { maxTokens?: number; numCtx?: number },
   ): Promise<AiChatResponse>;
+  /** Streaming NDJSON opcional para respostas progressivas no chat (sem ferramentas). */
+  chatStream?(
+    messages: readonly AiChatMessage[],
+    opts?: { maxTokens?: number; numCtx?: number },
+    onDelta?: (chunk: string) => void,
+  ): Promise<string>;
   extractPdfRows(text: string): Promise<RawPdfRow[]>;
   summarizeInsights(summaryData: Record<string, unknown>): Promise<string | null>;
 }

@@ -13,6 +13,7 @@ import { Link, useSearchParams } from 'react-router';
 import { api, spacePath } from '../../lib/api';
 import { useSpaceId } from '../../lib/queries';
 import { BalanceCheckCard } from '../../components/BalanceCheckCard';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -555,7 +556,14 @@ export function CatchUpPage() {
               {aiLoading ? 'Analisando…' : 'Orientação da IA sobre o que falta'}
             </button>
           </div>
-          {aiTip && (
+          {aiLoading && (
+            <AiLoadingBanner
+              compact
+              label="Analisando suas pendências…"
+              hint="Gerando um resumo do que vale priorizar agora."
+            />
+          )}
+          {aiTip && !aiLoading && (
             <p className="alert" role="status">
               {aiTip}
             </p>
@@ -641,6 +649,10 @@ export function CatchUpPage() {
               Próximo passo
             </button>
           </div>
+          <p className="muted">
+            Para cartões que só geram fatura em PDF (como o Mercado Pago), basta importar o PDF
+            direto na tela de importação.
+          </p>
           {data.unpaidInvoices.length === 0 ? (
             <div className="card empty empty--compact">
               <CreditCard size={28} aria-hidden="true" />
@@ -670,7 +682,9 @@ export function CatchUpPage() {
             </button>
           </div>
           <p className="muted">
-            Importe o extrato desde a última data ou informe apenas o saldo real de hoje.
+            Importe o extrato desde a última data ou informe apenas o saldo real de hoje. Se o banco
+            (como a Caixa) só gera PDF por mês ou período curto, envie um arquivo por vez — o app
+            não duplica lançamentos já importados.
           </p>
           {data.accounts.length === 0 ? (
             <div className="card empty empty--compact">

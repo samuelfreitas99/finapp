@@ -131,3 +131,12 @@ docker compose -f infra/docker-compose.yml up -d api
   - Roteamento inteligente de ferramentas (1–4 em vez de todas as 8), histórico limitado a 6 turnos e `num_ctx: 2048` / `maxTokens: 420` nas chamadas ao LLM.
   - Sanitização defensiva removendo eventuais vazamentos de nomes internos de modelo/ferramentas.
 - **UX do chat (`AssistantPage.tsx`, `format-message.tsx`, `AppLayout.tsx`, `Home.tsx`):** renderizador Markdown seguro (sem `dangerouslySetInnerHTML`), indicador `Online`/`Indisponível` sem expor modelo interno, avatar, horários, indicador de digitação animado, auto-scroll, composer fixo, atalho **Assistente** no topo/sidebar e cards em destaque logo abaixo do saldo na Home.
+
+### Super otimização, streaming SSE, chat flutuante e PDF Caixa/Mercado Pago (29/12/2026)
+
+- **Hardware dedicado (`infra/docker-compose.yml`):** `cpus: '6.0'` (6 núcleos físicos) e `mem_limit: 7g` no `finapp-ollama`.
+- **Atalhos instantâneos ampliados (`guardrails.ts`):** além de saldo, faturas, maiores despesas e resumo do mês, agora também responde instantaneamente comparativo com mês passado, projeção de saldo, dívidas/empréstimos e alertas/recorrências.
+- **Pré-busca + Streaming SSE (`POST /assistant/ask-stream`, `ollama.ts#chatStream`):** perguntas abertas fazem pré-busca determinística em paralelo em 1 rodada (eliminando round-trip de tool calling) e entregam tokens progressivamente via SSE.
+- **Chat global em segundo plano (`AssistantProvider` + `FloatingAssistant` + `ChatPanel`):** estado acima das rotas (permite navegar enquanto o assistente responde, avisa com toast e badge ao concluir), caixa flutuante responsiva (card `390×580` no desktop e bottom sheet `82dvh` no celular), sidebar de conversas no desktop e contraste WCAG corrigido com variáveis de `tokens.css`.
+- **Feedback universal (`AiLoadingBanner`):** cronômetro ao vivo e status acessível em importação/PDF, comprovantes, lançamento por texto, orientação em `/em-dia`, resumo em `/analises` e sugestões em `/orcamentos`.
+- **Parser PDF aprimorado (`packages/core/src/import/pdf.ts`):** suporte a linhas de 2 colunas `<valor> D/C <saldo> D/C` (Caixa, BB, Itaú — extrai `amount` e `ledgerBalance` separados) e faturas em PDF (Mercado Pago com `DD/MM` e parcelas `2/6`), ignorando linhas de resumo. Fluxo em `/importar` e `/em-dia` agora inclui botão **"Importar outro mês / arquivo"** e orientação explícita para PDFs mensais sem duplicidade.

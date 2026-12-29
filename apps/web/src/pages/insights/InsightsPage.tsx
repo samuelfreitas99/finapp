@@ -3,6 +3,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { Sparkles, TrendingUp, AlertTriangle, Calculator } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { api, spacePath } from '../../lib/api';
@@ -96,7 +97,10 @@ export function InsightsPage() {
                 <strong className="num">{money(data.behavior.subscriptionsTotal, hidden)}</strong>
               </div>
             </div>
-            {data.narrative && (
+            {withAi && insights.isFetching && (
+              <AiLoadingBanner compact label="Gerando resumo inteligente…" />
+            )}
+            {data.narrative && !insights.isFetching && (
               <p className="alert" role="status">
                 <strong>Resumo inteligente (estimativa):</strong> {data.narrative}
               </p>

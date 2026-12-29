@@ -2,6 +2,7 @@ import { addYearMonths } from '@finapp/core';
 import type { BudgetItem, BudgetSuggestionItem, BudgetSuggestions } from '@finapp/shared';
 import { ChevronLeft, ChevronRight, PiggyBank, Sparkles, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -181,6 +182,9 @@ export function BudgetsPage() {
         </button>
       </div>
 
+      {suggestionsBusy && !draft && (
+        <AiLoadingBanner compact label="Calculando sugestões de limites…" />
+      )}
       {suggestions && !draft && (
         <section className="card card--pad stack" aria-label="Sugestões de limites">
           <div className="section-head">

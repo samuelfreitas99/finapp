@@ -1,6 +1,14 @@
 import { normalizeText } from '@finapp/core';
 
-export type FastToolIntent = 'balance' | 'cards' | 'top_expenses' | 'month_summary';
+export type FastToolIntent =
+  | 'balance'
+  | 'cards'
+  | 'top_expenses'
+  | 'month_summary'
+  | 'compare_prev_month'
+  | 'projection'
+  | 'debts'
+  | 'insights';
 
 export type AssistantClassification =
   | { kind: 'security_blocked'; reply: string }
@@ -226,6 +234,15 @@ export function classifyAssistantInput(message: string): AssistantClassification
     return { kind: 'instant', reply: HELP_REPLY };
   }
 
+  // Comparação com mês anterior é um atalho direto mesmo contendo a palavra "passado".
+  if (
+    /\b(estou gastando mais|gastei mais.*mes passado|comparar.*mes passado|contra.*mes passado|vs mes passado)\b/.test(
+      norm,
+    )
+  ) {
+    return { kind: 'fast_tool', intent: 'compare_prev_month' };
+  }
+
   // Atalhos determinísticos para perguntas frequentes (resposta instantânea com dados reais do banco).
   const hasMonthFilter = MONTH_MENTION_RE.test(norm);
   const hasCategoryFilter = SPECIFIC_CATEGORY_RE.test(norm);
@@ -258,6 +275,27 @@ export function classifyAssistantInput(message: string): AssistantClassification
       )
     ) {
       return { kind: 'fast_tool', intent: 'month_summary' };
+    }
+    if (
+      /\b(quanto provavelmente terei|saldo no fin(al|im) do mes|previsao dos proximos meses|projecao de saldo|como fica meu saldo)\b/.test(
+        norm,
+      )
+    ) {
+      return { kind: 'fast_tool', intent: 'projection' };
+    }
+    if (
+      /\b(quais (sao )?minhas dividas|meus emprestimos|quanto devo em dividas|resumo de dividas|minhas dividas)\b/.test(
+        norm,
+      )
+    ) {
+      return { kind: 'fast_tool', intent: 'debts' };
+    }
+    if (
+      /\b(quais despesas aumentaram|despesas que aumentaram|minhas assinaturas|gastos recorrentes|alertas de gasto)\b/.test(
+        norm,
+      )
+    ) {
+      return { kind: 'fast_tool', intent: 'insights' };
     }
   }
 

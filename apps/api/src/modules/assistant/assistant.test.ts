@@ -277,4 +277,33 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     });
     expect(del.statusCode).toBe(204);
   });
+
+  it('streams SSE delta and done events on /assistant/ask-stream with single-pass prefetch', async () => {
+    aiEnabled = true;
+    chatSpy.mockResolvedValueOnce({
+      content: 'Em dezembro você gastou **R$ 245,00** em Alimentação (confirmado).',
+      toolCalls: [],
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask-stream`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Quanto gastei com alimentação este mês?' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/event-stream');
+    expect(res.body).toContain('event: status');
+    expect(res.body).toContain('event: delta');
+    expect(res.body).toContain('event: done');
+    expect(res.body).toContain('245,00');
+
+    const cross = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask-stream`,
+      headers: { cookie: cookieB, origin: appUrl },
+      payload: { message: 'Saldo' },
+    });
+    expect(cross.statusCode).toBe(404);
+  });
 });

@@ -4,6 +4,7 @@ import { api, spacePath } from '../../lib/api';
 import { enqueueEntry, isOffline } from '../../lib/offline-queue';
 import { Camera, Landmark, Sparkles, Trash2 } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
 import { monthLabel, today } from '../../lib/dates';
@@ -388,7 +389,14 @@ export function NewEntryPage() {
             <Camera size={16} aria-hidden="true" /> {imageBusy ? 'Lendo foto…' : 'Comprovante'}
           </button>
         </form>
-        {quickHint && (
+        {(quickBusy || imageBusy) && (
+          <AiLoadingBanner
+            compact
+            label={imageBusy ? 'Lendo comprovante…' : 'Interpretando lançamento…'}
+            hint={imageBusy ? 'Extraindo valor, data e estabelecimento.' : undefined}
+          />
+        )}
+        {quickHint && !quickBusy && !imageBusy && (
           <p className="muted" role="status">
             {quickHint}{' '}
             {quickHint.includes('Dívidas e empréstimos') && (

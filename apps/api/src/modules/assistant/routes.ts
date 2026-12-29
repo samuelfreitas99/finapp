@@ -1,4 +1,4 @@
-import { yearMonthOf } from '@finapp/core';
+import { addYearMonths, normalizeText, yearMonthOf } from '@finapp/core';
 import {
   aiConversationDetailSchema,
   aiConversationSchema,
@@ -105,6 +105,144 @@ async function formatFastToolReply(
     return {
       toolsUsed: [TOOL_LABELS.get_top_expenses ?? 'Maiores despesas'],
       reply: `Suas maiores despesas efetivadas neste mês (valores **confirmados**):\n\n${list}`,
+    };
+  }
+
+  if (intent === 'compare_prev_month') {
+    const curYm = yearMonthOf(ctx.today);
+    const prevYm = addYearMonths(curYm, -1);
+    const [cur, prev] = await Promise.all([
+      executeAssistantTool(
+        'get_category_spending',
+        { from: curYm, to: curYm, kind: 'expense' },
+        ctx,
+      ),
+      executeAssistantTool(
+        'get_category_spending',
+        { from: prevYm, to: prevYm, kind: 'expense' },
+        ctx,
+      ),
+    ]);
+    const cData = cur as {
+      total: string;
+      items: { category: string; amount: string; amountCents: number }[];
+    };
+    const pData = prev as {
+      total: string;
+      items: { category: string; amount: string; amountCents: number }[];
+    };
+    const cTotal = cData.items.reduce((s, i) => s + i.amountCents, 0);
+    const pTotal = pData.items.reduce((s, i) => s + i.amountCents, 0);
+    const diff = cTotal - pTotal;
+    const pct = pTotal > 0 ? Math.round((diff / pTotal) * 100) : null;
+    const trendLine =
+      pTotal === 0
+        ? 'Ainda não há despesas efetivadas no mês anterior para comparar.'
+        : diff > 0
+          ? `Você gastou **${pct}% a mais** até agora em relação a ${prevYm}.`
+          : diff < 0
+            ? `Você gastou **${Math.abs(pct ?? 0)}% a menos** até agora em relação a ${prevYm}.`
+            : `Seus gastos estão **no mesmo patamar** de ${prevYm}.`;
+    return {
+      toolsUsed: [TOOL_LABELS.get_category_spending ?? 'Gastos por categoria'],
+      reply:
+        `Comparativo de despesas **confirmadas** (${curYm} × ${prevYm}):\n\n` +
+        `- **${curYm}:** ${cData.total}\n` +
+        `- **${prevYm}:** ${pData.total}\n\n` +
+        trendLine,
+    };
+  }
+
+  if (intent === 'projection') {
+    const res = (await executeAssistantTool('get_projection', { months: 6 }, ctx)) as {
+      startingBalance: string;
+      lowestNext60Days: { date: string; balance: string } | null;
+      months: { month: string; income: string; invoices: string; closingBalance: string }[];
+    };
+    const rows = res.months
+      .slice(0, 4)
+      .map(
+        (m) =>
+          `- **${m.month}:** saldo final estimado **${m.closingBalance}** (entradas ${m.income})`,
+      )
+      .join('\n');
+    const lowLine = res.lowestNext60Days
+      ? `\n\n- **Menor saldo nos próximos 60 dias (estimativa):** ${res.lowestNext60Days.balance} (${res.lowestNext60Days.date})`
+      : '';
+    return {
+      toolsUsed: [TOOL_LABELS.get_projection ?? 'Projeção de saldo'],
+      reply:
+        `Projeção para os próximos meses (valores **estimados** com base nos lançamentos cadastrados):\n\n` +
+        `- **Saldo atual (confirmado):** ${res.startingBalance}\n\n` +
+        rows +
+        lowLine,
+    };
+  }
+
+  if (intent === 'debts') {
+    const res = (await executeAssistantTool('get_debts_summary', {}, ctx)) as {
+      debts: {
+        name: string;
+        direction: string;
+        outstandingPrincipal: string;
+        remainingCount: number;
+      }[];
+    };
+    if (res.debts.length === 0) {
+      return {
+        toolsUsed: [TOOL_LABELS.get_debts_summary ?? 'Dívidas e empréstimos'],
+        reply: 'Você não possui dívidas ou empréstimos ativos no momento.',
+      };
+    }
+    const list = res.debts
+      .map(
+        (d) =>
+          `- **${d.name}** (${d.direction === 'a_receber' ? 'a receber' : 'a pagar'}): **${d.outstandingPrincipal}** (${d.remainingCount} parcelas restantes)`,
+      )
+      .join('\n');
+    return {
+      toolsUsed: [TOOL_LABELS.get_debts_summary ?? 'Dívidas e empréstimos'],
+      reply: `Suas dívidas e empréstimos ativos (valores **confirmados**):\n\n${list}`,
+    };
+  }
+
+  if (intent === 'insights') {
+    const res = (await executeAssistantTool('get_insights', {}, ctx)) as {
+      month: string;
+      incomeCommitmentPct: number | null;
+      subscriptionsTotal: string;
+      categorySpikes: {
+        category: string;
+        increasePct: number;
+        current: string;
+        previousAvg: string;
+      }[];
+      recurringIncreases: {
+        description: string;
+        increasePct: number;
+        previousAvg: string;
+        lastAmount: string;
+      }[];
+    };
+    const spikes = res.categorySpikes.length
+      ? `\n\n**Categorias em alta:**\n${res.categorySpikes.map((s) => `- **${s.category}:** +${s.increasePct}% (${s.current} vs média ${s.previousAvg})`).join('\n')}`
+      : '';
+    const inc = res.recurringIncreases.length
+      ? `\n\n**Reajustes em recorrências:**\n${res.recurringIncreases.map((r) => `- **${r.description}:** +${r.increasePct}% (${r.lastAmount} vs ${r.previousAvg})`).join('\n')}`
+      : '';
+    const extra =
+      !spikes && !inc ? '\n\nNenhum aumento fora do padrão foi detectado neste mês.' : '';
+    return {
+      toolsUsed: [TOOL_LABELS.get_insights ?? 'Análises e recorrências'],
+      reply:
+        `Análise de **${res.month}** (recorrências são **estimativas**):\n\n` +
+        `- **Recorrências/assinaturas por mês:** ${res.subscriptionsTotal}` +
+        (res.incomeCommitmentPct !== null
+          ? `\n- **Comprometimento da renda:** ${res.incomeCommitmentPct}%`
+          : '') +
+        spikes +
+        inc +
+        extra,
     };
   }
 
@@ -417,5 +555,204 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       generatedAt,
       ...(conversationId ? { conversationId } : {}),
     });
+  });
+
+  /**
+   * Versão com Server-Sent Events (SSE):
+   * - Guardrails e atalhos rápidos respondem em < 50 ms.
+   * - Perguntas abertas fazem pré-busca determinística em 1 rodada (sem schema de ferramentas
+   *   pesado no prompt) e fazem streaming token a token do Ollama.
+   */
+  app.post('/assistant/ask-stream', async (request, reply) => {
+    const spaceId = spaceIdOf(request);
+    const userId = currentUser(request).id;
+    const body = assistantAskBodySchema.parse(request.body ?? {});
+    const generatedAt = new Date().toISOString();
+
+    let conversationId = body.conversationId;
+    let persistedHistory: { role: 'user' | 'assistant'; content: string }[] = [];
+    if (conversationId) {
+      const [conv] = await db
+        .select({ id: aiConversations.id })
+        .from(aiConversations)
+        .where(
+          and(
+            eq(aiConversations.id, conversationId),
+            eq(aiConversations.spaceId, spaceId),
+            eq(aiConversations.userId, userId),
+            isNull(aiConversations.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (!conv) throw notFound('Conversa');
+      const prevMsgs = await db
+        .select({ role: aiMessages.role, content: aiMessages.content })
+        .from(aiMessages)
+        .where(eq(aiMessages.conversationId, conv.id))
+        .orderBy(desc(aiMessages.createdAt))
+        .limit(10);
+      persistedHistory = prevMsgs.reverse();
+    } else {
+      const [conv] = await db
+        .insert(aiConversations)
+        .values({ spaceId, userId, title: body.message.slice(0, 60) })
+        .returning({ id: aiConversations.id });
+      conversationId = conv?.id;
+    }
+
+    const persistTurn = async (
+      mode: 'ai' | 'disabled' | 'unavailable',
+      replyText: string,
+      toolsUsed: string[],
+    ) => {
+      if (!conversationId) return;
+      await db.insert(aiMessages).values([
+        { conversationId, role: 'user', content: body.message, toolsUsed: [], mode: null },
+        { conversationId, role: 'assistant', content: replyText, toolsUsed, mode },
+      ]);
+      await db
+        .update(aiConversations)
+        .set({ updatedAt: new Date() })
+        .where(eq(aiConversations.id, conversationId));
+    };
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    reply.hijack();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (!reply.raw.writableEnded) {
+        reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }
+    };
+
+    const finish = async (
+      mode: 'ai' | 'disabled' | 'unavailable',
+      text: string,
+      toolsUsed: string[],
+    ) => {
+      await persistTurn(mode, text, toolsUsed);
+      sendEvent('done', {
+        conversationId,
+        mode,
+        reply: text,
+        toolsUsed,
+        generatedAt,
+      });
+      if (!reply.raw.writableEnded) reply.raw.end();
+    };
+
+    try {
+      if (!ai?.isEnabled()) {
+        const text =
+          'O assistente financeiro está desativado neste servidor. Todos os relatórios, saldos e projeções continuam funcionando normalmente.';
+        sendEvent('delta', { text });
+        await finish('disabled', text, []);
+        return;
+      }
+
+      const t = today();
+      const classified = classifyAssistantInput(body.message);
+
+      if (
+        classified.kind === 'security_blocked' ||
+        classified.kind === 'off_topic' ||
+        classified.kind === 'instant'
+      ) {
+        sendEvent('delta', { text: classified.reply });
+        await finish('ai', classified.reply, []);
+        return;
+      }
+
+      if (classified.kind === 'fast_tool') {
+        sendEvent('status', { phase: 'consulting', label: 'Consultando seus dados…' });
+        const fast = await formatFastToolReply(classified.intent, { db, spaceId, today: t });
+        sendEvent('delta', { text: fast.reply });
+        await finish('ai', fast.reply, fast.toolsUsed);
+        return;
+      }
+
+      // Caminho LLM otimizado: pré-busca determinística em paralelo (sem round-trip de tool calling).
+      sendEvent('status', { phase: 'consulting', label: 'Consultando seus dados…' });
+      const ym = yearMonthOf(t);
+      const normMsg = normalizeText(body.message);
+      const targetYm = /\b(passado|anterior)\b/.test(normMsg) ? addYearMonths(ym, -1) : ym;
+      const prefetchNames = classified.toolNames.slice(0, 2);
+      const prefetchResults = await Promise.all(
+        prefetchNames.map(async (name) => {
+          const args: Record<string, unknown> =
+            name === 'get_category_spending'
+              ? { from: targetYm, to: targetYm, kind: 'expense' }
+              : name === 'get_projection'
+                ? { months: 6 }
+                : name === 'simulate_scenario'
+                  ? { label: body.message.slice(0, 60), months: 6 }
+                  : {};
+          const data = await executeAssistantTool(name, args, { db, spaceId, today: t });
+          return { name, label: TOOL_LABELS[name] ?? name, data };
+        }),
+      );
+      const toolsUsed = prefetchResults.map((r) => r.label);
+      const contextBlock = prefetchResults
+        .map((r) => `[${r.label}]\n${JSON.stringify(r.data)}`)
+        .join('\n\n')
+        .slice(0, 3500);
+
+      const memories = await loadUserMemories(db, spaceId, userId, 8);
+      const memoryBlock = memories.length
+        ? `\n\nMemória pessoal deste usuário:\n${memories.map((m) => `- ${m}`).join('\n')}`
+        : '';
+      const historyToSend = (persistedHistory.length > 0 ? persistedHistory : body.history)
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 300) }));
+
+      const messages: AiChatMessage[] = [
+        {
+          role: 'system',
+          content:
+            `Você é o assistente financeiro do FinApp. Hoje é ${t} (mês ${ym}). ` +
+            `Responda em português do Brasil, de forma curta, clara e bem formatada com Markdown (**negrito** para valores e listas com -).\n` +
+            `REGRAS:\n` +
+            `1. Responda APENAS sobre finanças pessoais deste usuário no FinApp usando somente os dados abaixo.\n` +
+            `2. Nunca invente valores. Diferencie confirmados de previstos/estimados.\n` +
+            `3. Você é somente leitura: nunca diga que criou, editou ou excluiu dados.\n` +
+            `4. Nunca mencione nomes de modelos, servidores, SQL ou ferramentas internas.\n\n` +
+            `DADOS DO USUÁRIO:\n${contextBlock}` +
+            memoryBlock,
+        },
+        ...historyToSend,
+        { role: 'user', content: body.message },
+      ];
+
+      sendEvent('status', { phase: 'writing', label: 'Preparando resposta…' });
+      let rawText = '';
+      if (ai.chatStream) {
+        rawText = await ai.chatStream(messages, { maxTokens: 420, numCtx: 2048 }, (chunk) => {
+          sendEvent('delta', { text: chunk });
+        });
+      } else {
+        const res = await ai.chatWithTools(messages, [], { maxTokens: 420, numCtx: 2048 });
+        rawText = res.content;
+        if (rawText) sendEvent('delta', { text: sanitizeAssistantReply(rawText) });
+      }
+
+      const finalReply = sanitizeAssistantReply(rawText);
+      if (!finalReply) {
+        const fallback =
+          'O assistente não conseguiu responder agora. Tente novamente em instantes ou consulte diretamente Relatórios e Planejamento.';
+        sendEvent('delta', { text: fallback });
+        await finish('unavailable', fallback, toolsUsed);
+        return;
+      }
+
+      await finish('ai', finalReply, toolsUsed);
+    } catch {
+      const fallback = 'Não foi possível concluir a resposta agora. Tente novamente em instantes.';
+      sendEvent('delta', { text: fallback });
+      await finish('unavailable', fallback, []);
+    }
   });
 }

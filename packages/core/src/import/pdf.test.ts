@@ -22,6 +22,38 @@ describe('parseBrazilianPdfStatement (15.8)', () => {
     ]);
   });
 
+  it('parses Caixa two-column amount + running balance lines without confusing balance with amount', () => {
+    const caixa = [
+      'CAIXA ECONOMICA FEDERAL - EXTRATO POR PERIODO',
+      '07/11/2026 000000 PIX RECEBIDO 500,00 C 1.500,00 C',
+      '10/11/2026 DEB AUT JUROS OBRA 483,63 D 1.016,37 C',
+    ].join('\n');
+
+    const res = parseBrazilianPdfStatement(caixa, 2026);
+    expect(res.entries).toEqual([
+      { date: '2026-11-07', description: 'PIX RECEBIDO', amount: 50000, fitId: null },
+      { date: '2026-11-10', description: 'DEB AUT JUROS OBRA', amount: -48363, fitId: null },
+    ]);
+    expect(res.ledgerBalance).toEqual({ amount: 101637, date: '2026-11-10' });
+  });
+
+  it('parses Mercado Pago PDF invoice lines and ignores summary rows', () => {
+    const mp = [
+      'FATURA CARTAO MERCADO PAGO',
+      'Total da fatura R$ 1.245,90',
+      'Pagamento minimo R$ 186,88',
+      '15/11 MERCADOLIVRE*LOJA 2/6 R$ 45,90',
+      '18/11/2026 UBER*TRIP 24,50',
+      'Limite disponivel R$ 3.000,00',
+    ].join('\n');
+
+    const res = parseBrazilianPdfStatement(mp, 2026);
+    expect(res.entries).toEqual([
+      { date: '2026-11-15', description: 'MERCADOLIVRE*LOJA 2/6', amount: 4590, fitId: null },
+      { date: '2026-11-18', description: 'UBER*TRIP', amount: 2450, fitId: null },
+    ]);
+  });
+
   it('ignores unknown layouts cleanly returning empty array so AI fallback can trigger', () => {
     const res = parseBrazilianPdfStatement('Documento sem formato tabular conhecido.', 2026);
     expect(res.entries).toEqual([]);
