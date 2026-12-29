@@ -1,0 +1,96 @@
+# Fase 15 — IA Local do FinApp
+
+Acompanhamento completo da implementação da inteligência artificial local, gratuita e privada do FinApp (ver [ADR-024](decisoes.md#adr-024-ia-local-opcional-via-ollama-qwen354b)).
+
+## Status das etapas
+
+- [x] **15.1 Infraestrutura Ollama + benchmarks reais no servidor** (`feat/ai-infra-ollama`)
+- [ ] **15.2 Camada de provedor de IA desacoplada** (`feat/ai-provider`)
+- [ ] **15.3 Inteligência financeira estrutural: reembolsos, terceiros e empréstimos** (`feat/financial-movements`)
+- [ ] **15.4 Categorização e classificação assistida na importação e atualização retroativa** (`feat/ai-import-assist`)
+- [ ] **15.5 Reconhecimento de recorrências variáveis, análise comportamental e simulações** (`feat/ai-insights`)
+- [ ] **15.6 Lançamento por linguagem natural** (`feat/quick-entry`)
+- [ ] **15.7 Assistente financeiro conversacional com ferramentas controladas** (`feat/ai-assistant`)
+- [ ] **15.8 Importação inteligente de extratos em PDF** (`feat/pdf-import`)
+- [ ] **15.9 Testes completos, documentação final, deploy e ativação da IA**
+
+## Ambiente do servidor (baseline medido em 28–29/12/2026)
+
+- **CPU:** Intel Core i5-12400 (6 núcleos / 12 threads, sem GPU dedicada — inferência 100% em CPU)
+- **RAM:** 15,3 GiB total, ~5,4 GiB em uso, ~9,9 GiB livres antes do Ollama
+- **Disco:** 914 GB (586 GB livres em `/srv`)
+- **Serviços vizinhos preservados:** `finapp-api` (~74 MiB), `finapp-db` (~57 MiB), `finapp-backup` (~126 MiB), `jellyfin` (~330 MiB), `centralsuporte_*` (~242 MiB), `volei-draft-app` (~99 MiB) e demais containers do host.
+
+## Serviço instalado (`finapp-ollama`)
+
+- Imagem: `ollama/ollama:latest` (Ollama `0.40.26`)
+- Profile no Compose: `ai` (`docker compose -f infra/docker-compose.yml --profile ai up -d ollama`)
+- Rede: **apenas rede interna** (`finapp-prod_default`, acessível pela API em `http://ollama:11434`). **Sem porta publicada no host ou internet** (confirmado via `ss -tlnp`).
+- Persistência: volume nomeado `finapp-prod_ollama_data` em `/root/.ollama`.
+- Reinicialização: `restart: unless-stopped`.
+- Limites: `cpus: '4.0'`, `mem_limit: 6g`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_KEEP_ALIVE=10m`, `OLLAMA_NO_CLOUD=1`.
+- Padrão no código e `.env.example`: **`AI_PROVIDER=none`** (IA opcional e desligada por padrão).
+
+## Resultados dos benchmarks reais no servidor
+
+Todos os testes rodaram dentro da rede interna `finapp-prod_default` via `/api/chat` com `temperature: 0`. Para os modelos Qwen 3.5 (thinking), foi passado `think: false` para reduzir latência em CPU.
+
+| Modelo | Tamanho | Warm-up | PT-BR financeiro | 15 linhas (acurácia / tempo) | Lote 30 linhas (itens / tempo) | Mov. especiais (acurácia / tempo) | Tool calling (acurácia / tempo) | NL amountCents |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| `qwen2.5:3b` | 1,9 GB | 4,2 s | OK (3,9 s) | 8/15 (53%) · 44,8 s | 30/30 · 83,4 s | 5/8 (63%) · 25,5 s | 2/2 · 14,9 s | 3/3 (kind 1/3) |
+| `qwen3.5:2b` (`think: false`) | 2,7 GB | 36,0 s | OK (9,2 s) | 0/15 (0%) · 69,7 s | 27/30 · 108,3 s | 4/8 (50%) · 35,2 s | 2/2 · 32,1 s | 3/3 (kind 1/3) |
+| **`qwen3.5:4b` (`think: false`)** | **3,3 GB** | 53,0 s | OK (10,6 s) | **15/15 (100%)** · 62,1 s | **30/30 (100%)** · 122,2 s | **8/8 (100%)** · 31,1 s | **2/2 (100%)** · 43,3 s | 3/3 (kind 1/3*) |
+
+\* Em teste adicional do `qwen3.5:4b` com definições explícitas de `kind` no system prompt:
+- **Lote de 10 linhas:** `37,5 s` (`5,7 tok/s`), JSON 100% válido, 9/10 exato (Vivo Fibra → Assinaturas).
+- **Linguagem natural:** `9,6 s`, acertou `kind: "expense"`, `amountCents: 5290`, `description: "Mercado"`.
+
+### Consumo de recursos com `qwen3.5:4b` carregado
+
+- `finapp-ollama`: pico **4,74 GiB** (`anon` ~4,55 GiB + page cache ~0,3 GiB) e **400% CPU** (teto exato de 4 núcleos).
+- Por causa da memória anônima próxima de 5 GiB, o `mem_limit` foi ajustado de `5g` para **`6g`**, dando folga confortável (~1,2 GiB) contra OOM sem comprometer os demais serviços do servidor.
+- `finapp-api` (`0,12% CPU`, `73 MiB`), `finapp-db` (`3,0% CPU`, `57 MiB`) e `jellyfin` (`0,01% CPU`, `330 MiB`) permaneceram estáveis.
+
+### Modelo escolhido e justificativa
+
+**`qwen3.5:4b` (com `think: false` e `num_ctx: 4096`)**:
+
+- Única opção testada com **100% de acurácia** em descrições bancárias brasileiras (15/15), movimentações especiais (8/8: transferência própria, terceiros em trânsito, empréstimo concedido/recebido, devolução, reembolso, estorno e salário) e tool calling (2/2).
+- `qwen3.5:2b` teve desempenho muito inferior (0/15 na classificação) e `qwen2.5:3b` ficou apenas em 8/15 e 5/8.
+- Para lotes de importação em segundo plano (`pg-boss`), dividimos em pacotes de **10 linhas por chamada** (~35–40 s cada), mantendo cada requisição confortável dentro do timeout.
+- Os modelos descartados (`qwen3.5:2b` e `qwen2.5:3b`) foram removidos do volume para economizar ~4,6 GB de disco.
+
+## Comandos de manutenção
+
+```bash
+# Subir ou atualizar o serviço Ollama (somente rede interna)
+docker compose -f infra/docker-compose.yml --profile ai up -d ollama
+
+# Listar modelos instalados
+docker exec finapp-ollama ollama list
+
+# Baixar/atualizar o modelo oficial
+docker exec finapp-ollama ollama pull qwen3.5:4b
+
+# Conferir uso de CPU/RAM
+docker stats --no-stream finapp-ollama finapp-api finapp-db
+
+# Logs do serviço
+docker logs --tail 50 finapp-ollama
+
+# Confirmar que a porta 11434 NÃO está publicada no host
+ss -tlnp | grep 11434 || echo "OK: porta interna apenas"
+
+# Desligar completamente a IA (app segue 100% funcional)
+# Definir AI_PROVIDER=none em infra/.env e reiniciar a api
+docker compose -f infra/docker-compose.yml up -d api
+```
+
+## Arquivos modificados (Etapa 15.1)
+
+- `infra/docker-compose.yml` — serviço `ollama` (`profiles: ['ai']`), volume `ollama_data`, envs `AI_*` na `api`
+- `infra/.env.example` — variáveis `AI_PROVIDER`, `AI_URL`, `AI_MODEL`, `AI_TIMEOUT_MS`
+- `apps/api/src/config.ts` — leitura validada com Zod de `ai` (default `provider: 'none'`)
+- `apps/web/src/pages/legal/LegalPages.tsx` — atualização da política de privacidade (IA local opcional)
+- `docs/decisoes.md` — ADR-024
+- `docs/fase-15-ia.md` — este acompanhamento
