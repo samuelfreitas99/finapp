@@ -1,7 +1,7 @@
 import { CARD_BRANDS, type Card, type CardBrand } from '@finapp/shared';
 import { Archive, ArchiveRestore, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -233,6 +233,9 @@ export function NewCardPage() {
 
 export function EditCardPage() {
   const { id = '' } = useParams();
+  const [searchParams] = useSearchParams();
+  const rawReturn = searchParams.get('retorno') ?? '';
+  const returnTo = rawReturn.startsWith('/') && !rawReturn.startsWith('//') ? rawReturn : '';
   const card = useCard(id);
   const save = useSaveCard(id);
   const remove = useDeleteCard(id);
@@ -252,7 +255,7 @@ export function EditCardPage() {
   const c = card.data;
   return (
     <>
-      <PageHeader title={c.name} back={`/cartoes?cartao=${c.id}`} />
+      <PageHeader title={c.name} back={returnTo || `/cartoes?cartao=${c.id}`} />
       <CardForm
         key={c.id}
         initial={{
@@ -272,7 +275,7 @@ export function EditCardPage() {
           save.mutate(toBody(f), {
             onSuccess: () => {
               toast({ text: 'Cartão salvo.' });
-              navigate(`/cartoes?cartao=${c.id}`);
+              navigate(returnTo || `/cartoes?cartao=${c.id}`);
             },
           })
         }

@@ -150,6 +150,17 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 ## Fase 16: Limpeza dos dados reais (Samuel, pelo app; checklist em `plano-fase-11.md`)
 - [ ] Dados de produção conferidos e em dia
 
+## Fase 17: Polimento de UX, Fluxo "Colocar em dia" e Movimentações Especiais na UI (`docs/plano-fase-17-18.md`)
+- [x] 17.1 Fatura antiga (12 meses + livre) em `/importar` + retorno guiado `?retorno=/em-dia` + botão "Ver fatura" e resumo do que falta
+- [ ] 17.2 Movimentações especiais na UI (reembolso vinculado, terceiro, empréstimo na importação), pré-preenchimento de fixas e revisão de CSS/espaçamentos
+
+## Fase 18: IA Pessoal: Memória Individual, Chat Persistente, Visão, Push e Orçamentos (`docs/plano-fase-17-18.md`)
+- [ ] 18.1 Memória e aprendizado individual da IA por `(space_id, user_id)` (migração `0033`)
+- [ ] 18.2 Chat persistente + aba Memória em `/assistente` + atalhos na Home + orientação IA em `/em-dia`
+- [ ] 18.3 Leitura de comprovantes Pix e cupons por imagem (`qwen3.5:4b` visão local)
+- [ ] 18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA
+- [ ] 18.5 Testes completos, documentação final, push e deploy em produção
+
 ## Dúvidas em aberto
 - Imóvel com entrega incerta: a projeção usa a **previsão** de entrega; o "pior caso" (prazo do contrato) ainda não tem visão própria no Planejamento.
 - Recorrências: a geração começa no **mês atual** (ou no início da regra, se for depois); meses passados não são criados. Usa só os feriados nacionais (os locais do espaço ainda não entram). No cartão, ocorrências com data até hoje viram itens efetivados na fatura; na conta, ficam previstas até confirmar. Ocorrência excluída pelo usuário não volta (`recurrence_key` único).

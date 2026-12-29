@@ -117,11 +117,18 @@ function InvoiceCatchUpItem({
             Paguei parte
           </button>
           <Link
-            to={`/importar?cartao=${inv.cardId}&mes=${inv.referenceMonth}`}
+            to={`/importar?cartao=${inv.cardId}&mes=${inv.referenceMonth}&retorno=${encodeURIComponent('/em-dia?passo=2')}`}
             className="btn btn--ghost"
           >
             <FileUp size={16} aria-hidden="true" />
             Importar fatura
+          </Link>
+          <Link
+            to={`/cartoes?cartao=${inv.cardId}&mes=${inv.referenceMonth}`}
+            className="btn btn--ghost"
+          >
+            <CreditCard size={16} aria-hidden="true" />
+            Ver fatura
           </Link>
         </div>
       ) : (
@@ -381,7 +388,10 @@ function AccountBalanceRow({
       </div>
       <div className="form-actions">
         {showImportLink && (
-          <Link to={`/importar?conta=${account.id}`} className="btn btn--primary">
+          <Link
+            to={`/importar?conta=${account.id}&retorno=${encodeURIComponent('/em-dia?passo=3')}`}
+            className="btn btn--primary"
+          >
             <FileUp size={16} aria-hidden="true" />
             Importar extrato desde {formatDate(status.lastUpdatedAt)}
           </Link>
@@ -496,6 +506,24 @@ export function CatchUpPage() {
             {data.totalPending === 1 ? 'pendência' : 'pendências'}. Você pode seguir a ordem ou
             pular qualquer passo e voltar depois.
           </p>
+          <div className="stat-row">
+            <button type="button" className="stat" onClick={() => setStep(2)}>
+              <span className="muted">Faturas</span>
+              <strong>{data.unpaidInvoices.length}</strong>
+            </button>
+            <button type="button" className="stat" onClick={() => setStep(3)}>
+              <span className="muted">Contas</span>
+              <strong>{data.accounts.filter((a) => a.daysStale > 0).length}</strong>
+            </button>
+            <button type="button" className="stat" onClick={() => setStep(4)}>
+              <span className="muted">Vencidos</span>
+              <strong>{data.overdueCount}</strong>
+            </button>
+            <button type="button" className="stat" onClick={() => setStep(5)}>
+              <span className="muted">Variáveis</span>
+              <strong>{data.variableEntries.length}</strong>
+            </button>
+          </div>
         </section>
       )}
 
@@ -549,7 +577,10 @@ export function CatchUpPage() {
                 {data.cardsWithoutPaymentAccount.map((c) => (
                   <li key={c.cardId} className="row-link">
                     <span>{c.cardName}</span>
-                    <Link to={`/cartoes/${c.cardId}/editar`} className="btn btn--ghost">
+                    <Link
+                      to={`/cartoes/${c.cardId}/editar?retorno=${encodeURIComponent('/em-dia?passo=1')}`}
+                      className="btn btn--ghost"
+                    >
                       Definir conta
                     </Link>
                   </li>

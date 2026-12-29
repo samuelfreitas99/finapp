@@ -6,9 +6,10 @@ import type {
   ImportPreview,
   ImportRow,
 } from '@finapp/shared';
+import { useQueryClient } from '@tanstack/react-query';
 import { FileUp, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { api, spacePath } from '../../lib/api';
 import { BalanceCheckCard } from '../../components/BalanceCheckCard';
 import { MoneyInput } from '../../components/MoneyInput';
@@ -134,12 +135,16 @@ function Rules() {
 /** Importação de extrato OFX/CSV: prévia, duplicados e categorias por regra. */
 export function ImportPage() {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const initialTarget = searchParams.get('conta')
     ? `acc:${searchParams.get('conta')}`
     : searchParams.get('cartao')
       ? `card:${searchParams.get('cartao')}`
       : '';
   const initialMonth = searchParams.get('mes') ?? '';
+  const rawReturn = searchParams.get('retorno') ?? '';
+  const returnTo = rawReturn.startsWith('/') && !rawReturn.startsWith('//') ? rawReturn : '';
   const toast = useToast();
   const { hidden } = useHiddenValues();
   const spaceId = useSpaceId();
@@ -181,11 +186,18 @@ export function ImportPage() {
   const targetId = target.slice(target.indexOf(':') + 1);
   const account = !isCard ? accounts.data?.find((a) => a.id === targetId) : undefined;
   const card = isCard ? cards.data?.find((c) => c.id === targetId) : undefined;
-  // Meses de fatura oferecidos: a aberta e as três anteriores; padrão a última fechada.
-  const months = card
-    ? [0, -1, -2, -3].map((k) => addYearMonths(card.currentInvoice.referenceMonth, k))
-    : [];
-  const month = invoiceMonth || months[1] || '';
+  // Meses de fatura oferecidos: os últimos 12 meses + o mês vindo na URL (ex.: 2026-06) + opção livre.
+  const months = useMemo(() => {
+    if (!card) return [];
+    const base = Array.from({ length: 12 }, (_, k) =>
+      addYearMonths(card.currentInvoice.referenceMonth, -k),
+    );
+    const set = new Set(base);
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(initialMonth)) set.add(initialMonth);
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(invoiceMonth)) set.add(invoiceMonth);
+    return [...set].sort((a, b) => b.localeCompare(a));
+  }, [card, initialMonth, invoiceMonth]);
+  const month = invoiceMonth || months[1] || months[0] || '';
   const targetBody = isCard ? { cardId: targetId, invoiceMonth: month } : { accountId: targetId };
   const reset = () => {
     setLines(null);
@@ -436,6 +448,7 @@ export function ImportPage() {
           setLines(null);
           setFile(null);
           setPreviewBalance(null);
+          void queryClient.invalidateQueries({ queryKey: ['catch-up'] });
           toast({ text: 'Extrato importado.' });
         },
       },
@@ -444,7 +457,7 @@ export function ImportPage() {
 
   return (
     <>
-      <PageHeader title="Importar extrato" back="/mais" />
+      <PageHeader title="Importar extrato" back={returnTo || '/mais'} />
       <HowItWorks />
       <section className="card card--pad form">
         <div className="field">
@@ -480,25 +493,38 @@ export function ImportPage() {
         {isCard && (
           <div className="field">
             <label htmlFor="imp-month">Fatura de</label>
-            <select
-              id="imp-month"
-              className="input"
-              value={month}
-              onChange={(e) => {
-                setInvoiceMonth(e.target.value);
-                reset();
-              }}
-            >
-              {months.map((m, k) => (
-                <option key={m} value={m}>
-                  {monthLabel(m)}
-                  {k === 0 ? ' (aberta)' : ''}
-                </option>
-              ))}
-            </select>
+            <div className="field-row">
+              <select
+                id="imp-month"
+                className="input"
+                value={month}
+                onChange={(e) => {
+                  setInvoiceMonth(e.target.value);
+                  reset();
+                }}
+              >
+                {months.map((m) => (
+                  <option key={m} value={m}>
+                    {monthLabel(m)}
+                    {card && m === card.currentInvoice.referenceMonth ? ' (aberta)' : ''}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="month"
+                className="input"
+                aria-label="Outro mês de fatura"
+                value={month}
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  setInvoiceMonth(e.target.value);
+                  reset();
+                }}
+              />
+            </div>
             <span className="muted field-hint">
-              Use o arquivo dessa fatura: tudo entra nela, mesmo parcelas de compras antigas. O
-              pagamento da fatura fica de fora (ele sai da conta).
+              Use o arquivo dessa fatura: tudo entra nela, mesmo parcelas de compras antigas. Para
+              faturas mais antigas, escolha direto no campo de mês ao lado.
             </span>
           </div>
         )}
@@ -596,6 +622,13 @@ export function ImportPage() {
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+          {returnTo && (
+            <div className="form-actions">
+              <button type="button" className="btn btn--primary" onClick={() => navigate(returnTo)}>
+                Voltar para Colocar em dia
+              </button>
             </div>
           )}
         </section>
