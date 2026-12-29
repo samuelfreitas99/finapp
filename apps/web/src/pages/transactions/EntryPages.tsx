@@ -14,6 +14,7 @@ import {
   useAccounts,
   useCards,
   useCategories,
+  useConvertToInvoicePayment,
   useConvertToTransfer,
   useCreatePlan,
   useCreateTransaction,
@@ -340,6 +341,88 @@ function ConvertToTransferCard({
   );
 }
 
+function ConvertToInvoicePaymentCard({
+  transactionId,
+  cards,
+}: {
+  transactionId: string;
+  cards: { id: string; name: string; invoiceToPay: { referenceMonth: string } }[];
+}) {
+  const [cardId, setCardId] = useState(cards[0]?.id ?? '');
+  const [referenceMonth, setReferenceMonth] = useState(
+    cards[0]?.invoiceToPay.referenceMonth ?? today().slice(0, 7),
+  );
+  const convert = useConvertToInvoicePayment(transactionId);
+  const toast = useToast();
+  const navigate = useNavigate();
+  if (cards.length === 0) return null;
+  return (
+    <details className="card card--pad entry__more">
+      <summary>Converter em pagamento de fatura</summary>
+      <div className="form">
+        <p className="muted">
+          Liga esta despesa a uma fatura de cartão (tira dos relatórios de gasto e registra o
+          pagamento na fatura).
+        </p>
+        {convert.isError && (
+          <p className="alert alert--error" role="alert">
+            {errorText(convert.error)}
+          </p>
+        )}
+        <div className="field-row">
+          <div className="field">
+            <label htmlFor="conv-inv-card">Cartão</label>
+            <select
+              id="conv-inv-card"
+              className="input"
+              value={cardId}
+              onChange={(e) => {
+                const next = cards.find((c) => c.id === e.target.value);
+                setCardId(e.target.value);
+                if (next) setReferenceMonth(next.invoiceToPay.referenceMonth);
+              }}
+            >
+              {cards.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="conv-inv-month">Fatura (mês)</label>
+            <input
+              id="conv-inv-month"
+              type="month"
+              className="input"
+              value={referenceMonth}
+              onChange={(e) => e.target.value && setReferenceMonth(e.target.value)}
+            />
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn"
+          disabled={!cardId || !referenceMonth || convert.isPending}
+          onClick={() =>
+            convert.mutate(
+              { cardId, referenceMonth },
+              {
+                onSuccess: () => {
+                  toast({ text: 'Pagamento de fatura registrado.' });
+                  navigate(`/cartoes?cartao=${cardId}&mes=${referenceMonth}`);
+                },
+              },
+            )
+          }
+        >
+          {convert.isPending ? 'Convertendo…' : 'Converter em pagamento de fatura'}
+        </button>
+      </div>
+    </details>
+  );
+}
+
 export function EditEntryPage() {
   const { id = '' } = useParams();
   const tx = useTransaction(id);
@@ -538,6 +621,15 @@ export function EditEntryPage() {
             accountId={t.accountId}
             accounts={accounts.data ?? []}
           />
+        )}
+      {!isTransfer &&
+        !isCardItem &&
+        !t.debtInstallmentId &&
+        !t.invoicePaymentId &&
+        t.accountId &&
+        t.type === 'expense' &&
+        t.status === 'settled' && (
+          <ConvertToInvoicePaymentCard transactionId={t.id} cards={cards.data ?? []} />
         )}
       {!isTransfer && <Attachments transactionId={t.id} />}
       {deleteButton}

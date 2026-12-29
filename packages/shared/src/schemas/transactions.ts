@@ -94,6 +94,13 @@ export const convertToTransferBodySchema = z.object({
 });
 export type ConvertToTransferBody = z.infer<typeof convertToTransferBodySchema>;
 
+/** Corpo de `POST /transactions/:id/convert-invoice-payment` (12.3). */
+export const convertToInvoicePaymentBodySchema = z.object({
+  cardId: z.uuid(),
+  referenceMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'use o formato AAAA-MM'),
+});
+export type ConvertToInvoicePaymentBody = z.infer<typeof convertToInvoicePaymentBodySchema>;
+
 /**
  * Corpo de `POST /adjustments`: informe o saldo real da conta numa data; o ajuste é a
  * diferença para o saldo efetivado calculado até essa data.

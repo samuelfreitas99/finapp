@@ -6,6 +6,7 @@ import {
   invoiceLedger,
   yearMonthOf,
   type CardConfig,
+  type Cents,
   type InvoiceLedgerRow,
   type InvoiceOverrides,
   type ISODate,
@@ -16,6 +17,11 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { creditCards, invoicePayments, invoices, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
+import { accountForEntry } from '../accounts/service';
+import { systemCategoryId } from '../categories/routes';
+
+const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const monthLabelShort = (ym: string) => `${MONTHS[Number(ym.slice(5)) - 1]}/${ym.slice(0, 4)}`;
 
 export type CardRow = typeof creditCards.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;
@@ -203,6 +209,80 @@ export function toInvoiceSummary(row: CardLedger['rows'][number]): InvoiceSummar
     paid: row.paid,
     remaining: row.remaining,
   };
+}
+
+/**
+ * Registra pagamento de fatura (total ou parcial) dentro de uma transação de banco (12.3):
+ * - sem `transactionId`: cria a despesa na conta (categoria técnica `invoice_payment`) + `invoice_payments`;
+ * - com `transactionId`: liga um lançamento já existente na conta (importação ou conversão) ao pagamento.
+ */
+export async function payInvoice(
+  tx: DbExecutor,
+  input: {
+    spaceId: string;
+    card: CardRow;
+    month: YearMonth;
+    accountId: string;
+    amount: Cents;
+    date: ISODate;
+    userId: string;
+    transactionId?: string | null;
+    description?: string | null;
+    importKey?: string | null;
+  },
+): Promise<{ paymentId: string; transactionId: string }> {
+  const { spaceId, card, month, accountId, amount, date, userId } = input;
+  const inv = await ensureInvoice(tx, card, month, userId);
+  const invPayCatId = await systemCategoryId(tx, spaceId, 'invoice_payment');
+  const [payment] = await tx
+    .insert(invoicePayments)
+    .values({
+      spaceId,
+      createdBy: userId,
+      invoiceId: inv.id,
+      accountId,
+      amount,
+      date,
+      transactionId: input.transactionId ?? null,
+    })
+    .returning();
+  if (!payment) throw new Error('falha ao registrar pagamento');
+
+  if (input.transactionId) {
+    await tx
+      .update(transactions)
+      .set({
+        categoryId: invPayCatId,
+        invoicePaymentId: payment.id,
+      })
+      .where(and(eq(transactions.id, input.transactionId), eq(transactions.spaceId, spaceId)));
+    return { paymentId: payment.id, transactionId: input.transactionId };
+  }
+
+  await accountForEntry(tx, spaceId, accountId, date);
+  const [txRow] = await tx
+    .insert(transactions)
+    .values({
+      spaceId,
+      createdBy: userId,
+      type: 'expense',
+      status: 'settled',
+      amount,
+      date,
+      description: input.description ?? `Fatura ${card.name} ${monthLabelShort(month)}`,
+      accountId,
+      categoryId: invPayCatId,
+      invoicePaymentId: payment.id,
+      importKey: input.importKey ?? null,
+      settledAt: new Date(),
+    })
+    .returning();
+  if (!txRow) throw new Error('falha ao lançar pagamento');
+  await tx
+    .update(invoicePayments)
+    .set({ transactionId: txRow.id })
+    .where(eq(invoicePayments.id, payment.id));
+  return { paymentId: payment.id, transactionId: txRow.id };
 }
 
 export { yearMonthOf };

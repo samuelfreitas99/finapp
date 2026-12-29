@@ -118,7 +118,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 ## Fase 12: Importação inteligente e "Colocar em dia"
 - [x] 12.1 Classificador de linhas do extrato (core) + código do banco nas contas + "como você aparece nos extratos"
 - [x] 12.2 Transferências entre minhas contas (par automático, "Converter em transferência")
-- [ ] 12.3 Pagamento de fatura ligado à fatura certa ("Converter em pagamento de fatura")
+- [x] 12.3 Pagamento de fatura ligado à fatura certa ("Converter em pagamento de fatura")
 - [ ] 12.4 Parcelamentos criados/ligados/corrigidos na importação da fatura
 - [ ] 12.5 Saldo do banco x app com explicação da diferença
 - [ ] 12.6 Assistente "Colocar em dia" (`/em-dia`)
@@ -268,3 +268,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.9: `replanCardInstallments` e `anchorInvoiceMonth` no core; `PATCH /installment-plans/:id` (com `?preview=1`, impacto por fatura e aviso de fatura já paga) e `POST /installment-plans` ancorado; tela do plano com "Editar", "Já estou pagando" com seletor de fatura (mês, vencimento e estado), cancelados escondidos por padrão em Parcelamentos; RN 5.3 e ADR-022. **Fase 11 concluída.**
 - 28/12/2026: 12.1: classificador determinístico `classifyStatementLine` + `BRAZILIAN_BANKS` + `parseCardInstallment` em `packages/core/src/import/classify.ts`; migração `0024_import_classifier.sql` (`accounts.bank_code`, `accounts.account_hint`, `user_settings.self_identifiers`); `PUT /api/me/self-identifiers` (fora do audit log); `POST /import/preview` devolve `classification`; telas de Conta, Configurações e Importar atualizadas.
 - 28/12/2026: 12.2: importação cria par `transfer_out`/`transfer_in` efetivado para `own_transfer` (com seletor de conta, "Cadastrar conta" ou "Tratar como despesa/receita"), `reconcileStatement` e `POST /import/commit` conciliam `transfer_in`/`transfer_out` sem duplicar ao importar o outro extrato; `POST /transactions/:id/convert-transfer` e cartão "Converter em transferência" na edição.
+- 28/12/2026: 12.3: serviço `payInvoice` extraído em `modules/cards/service.ts`, `matchInvoiceCandidate` no core; importação de extrato de conta sugere e dá baixa na fatura candidata (sem entrar nos relatórios); `POST /transactions/:id/convert-invoice-payment` e cartão "Converter em pagamento de fatura" na edição.

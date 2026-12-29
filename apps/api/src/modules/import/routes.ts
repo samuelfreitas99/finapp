@@ -4,11 +4,13 @@ import {
   importKeys,
   isInvoicePaymentLine,
   matchCategoryRule,
+  matchInvoiceCandidate,
   normalizeText,
   parseCSVStatement,
   parseOFX,
   reconcileStatement,
   suggestRulePattern,
+  type InvoiceCandidate,
 } from '@finapp/core';
 import {
   categoryRuleBodySchema,
@@ -36,7 +38,7 @@ import {
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry, findAccount } from '../accounts/service';
-import { cardForEntry, ensureInvoice } from '../cards/service';
+import { cardForEntry, cardLedger, ensureInvoice, findCard, payInvoice } from '../cards/service';
 import { findCategory, systemCategoryId } from '../categories/routes';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -215,7 +217,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
             : Promise.resolve([]),
           !card
             ? db
-                .select({ id: creditCards.id, name: creditCards.name })
+                .select()
                 .from(creditCards)
                 .where(and(eq(creditCards.spaceId, spaceId), isNull(creditCards.deletedAt)))
             : Promise.resolve([]),
@@ -235,17 +237,8 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       const selfIds = settings?.selfIdentifiers ?? { names: [], cpfFragments: [] };
       const selfNames = selfIds.names.length > 0 ? selfIds.names : [user.name];
 
-      const rows: ImportRow[] = parsed.entries.map((e, i) => {
-        const type = e.amount > 0 ? 'income' : 'expense';
-        const key = keys[i] ?? '';
-        const found = knownKeys.has(key) ? null : matches[i];
-        const duplicate = knownKeys.has(key)
-          ? 'exact'
-          : found?.kind === 'possible'
-            ? 'possible'
-            : null;
-        const matched = found && found.kind !== 'possible' ? byId.get(found.id) : undefined;
-        const cls = classifyStatementLine(
+      const classifications = parsed.entries.map((e) =>
+        classifyStatementLine(
           { description: e.description, amount: e.amount },
           {
             source: card ? 'card' : 'account',
@@ -256,8 +249,55 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
             cards: spaceCards,
             debts: activeDebts,
           },
-        );
+        ),
+      );
+
+      // Carrega faturas em aberto só se houver algum pagamento de fatura no extrato de conta.
+      const invoiceCandidates: InvoiceCandidate[] = [];
+      if (!card && classifications.some((c) => c.kind === 'invoice_payment')) {
+        const t = today();
+        for (const c of spaceCards) {
+          const ledger = await cardLedger(db, c, t);
+          for (const row of ledger.rows) {
+            if (row.remaining > 0) {
+              invoiceCandidates.push({
+                cardId: c.id,
+                cardName: c.name,
+                referenceMonth: row.referenceMonth,
+                dueDate: row.dueDate,
+                remaining: row.remaining,
+                samePaymentAccount:
+                  target.kind === 'account' && c.paymentAccountId === target.account.id,
+              });
+            }
+          }
+        }
+      }
+
+      const rows: ImportRow[] = parsed.entries.map((e, i) => {
+        const type = e.amount > 0 ? 'income' : 'expense';
+        const key = keys[i] ?? '';
+        const found = knownKeys.has(key) ? null : matches[i];
+        const duplicate = knownKeys.has(key)
+          ? 'exact'
+          : found?.kind === 'possible'
+            ? 'possible'
+            : null;
+        const matched = found && found.kind !== 'possible' ? byId.get(found.id) : undefined;
+        const cls = classifications[i] ?? {
+          kind: 'regular' as const,
+          confidence: 1,
+          reason: null,
+          hints: {},
+        };
         const invoicePayment = cls.kind === 'invoice_payment';
+        const invCand =
+          !card && invoicePayment && !matched
+            ? matchInvoiceCandidate(
+                { date: e.date, amount: e.amount, cardIdHint: cls.hints.cardId ?? null },
+                invoiceCandidates,
+              )
+            : null;
         const rule =
           !card && invoicePayment
             ? undefined
@@ -285,6 +325,14 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
             installment: cls.hints.installment ?? null,
             reserveDirection: cls.hints.reserveDirection ?? null,
             debtId: cls.hints.debtId ?? null,
+            invoiceCandidate: invCand
+              ? {
+                  cardId: invCand.cardId,
+                  cardName: invCand.cardName,
+                  referenceMonth: invCand.referenceMonth,
+                  remaining: invCand.remaining,
+                }
+              : null,
           },
           match:
             matched && found && found.kind !== 'possible'
@@ -351,6 +399,15 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           throw badRequest('invalid_transfer', 'A conta de destino deve ser diferente da origem.');
         }
         await accountForEntry(db, spaceId, item.transferAccountId, item.date);
+      }
+      if (item.invoicePaymentTarget) {
+        if (target.kind !== 'account' || item.type !== 'expense') {
+          throw badRequest(
+            'invalid_invoice_payment',
+            'Pagamento de fatura só vale para saída em extrato de conta.',
+          );
+        }
+        await findCard(db, spaceId, item.invoicePaymentTarget.cardId);
       }
       if (item.categoryId && kindOf.get(item.categoryId) !== item.type) {
         throw badRequest(
@@ -474,10 +531,47 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
 
     const toCreate = usable.filter((i) => !i.matchId);
     const transferItems = toCreate.filter((i) => target.kind === 'account' && i.transferAccountId);
+    const invoicePayItems = toCreate.filter(
+      (i) => target.kind === 'account' && !i.transferAccountId && i.invoicePaymentTarget,
+    );
     const regularItems = toCreate.filter(
-      (i) => !(target.kind === 'account' && i.transferAccountId),
+      (i) => !(target.kind === 'account' && (i.transferAccountId || i.invoicePaymentTarget)),
     );
     let created = 0;
+
+    if (invoicePayItems.length && target.kind === 'account') {
+      for (const item of invoicePayItems) {
+        const payTarget = item.invoicePaymentTarget as { cardId: string; referenceMonth: string };
+        const cardRow = await findCard(db, spaceId, payTarget.cardId);
+        const inserted = await db.transaction(async (tx) => {
+          const [existsKey] = await tx
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.accountId, target.account.id),
+                eq(transactions.importKey, item.importKey),
+              ),
+            )
+            .limit(1);
+          if (existsKey) return false;
+          await payInvoice(tx, {
+            spaceId,
+            card: cardRow,
+            month: payTarget.referenceMonth,
+            accountId: target.account.id,
+            amount: item.amount,
+            date: item.date,
+            userId,
+            description: item.description,
+            importKey: item.importKey,
+          });
+          await cardLedger(tx, cardRow, t, { to: payTarget.referenceMonth });
+          return true;
+        });
+        if (inserted) created++;
+      }
+    }
 
     if (transferItems.length && target.kind === 'account') {
       const transferCatId = await systemCategoryId(db, spaceId, 'transfer');

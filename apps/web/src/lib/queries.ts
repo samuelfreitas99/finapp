@@ -265,6 +265,20 @@ export function useConvertToTransfer(id: string) {
   });
 }
 
+export function useConvertToInvoicePayment(id: string) {
+  const spaceId = useSpaceId();
+  const invalidateMoney = useInvalidateMoney();
+  const invalidateCards = useInvalidateCards();
+  return useMutation({
+    mutationFn: (body: { cardId: string; referenceMonth: string }) =>
+      api<Transaction>(spacePath(spaceId, `/transactions/${id}/convert-invoice-payment`), {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () => Promise.all([invalidateMoney(), invalidateCards()]),
+  });
+}
+
 export function useDeleteTransaction() {
   const spaceId = useSpaceId();
   const invalidate = useInvalidateMoney();

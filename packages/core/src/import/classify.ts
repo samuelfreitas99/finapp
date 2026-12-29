@@ -1,3 +1,4 @@
+import { addDays, type ISODate, type YearMonth } from '../dates';
 import type { Cents } from '../money';
 import { isInvoicePaymentLine, normalizeText } from './index';
 
@@ -353,4 +354,47 @@ export function classifyStatementLine(
   }
 
   return { kind: 'regular', confidence: 1, reason: null, hints: {} };
+}
+
+export interface InvoiceCandidate {
+  cardId: string;
+  cardName: string;
+  referenceMonth: YearMonth;
+  dueDate: ISODate;
+  remaining: Cents;
+  samePaymentAccount?: boolean;
+}
+
+/**
+ * Escolhe a fatura em aberto mais provável para um pagamento de fatura encontrado no
+ * extrato da conta (12.3): faturas com restante > 0 vencendo até 10 dias depois da data;
+ * prefere cartão casado por nome/banco, depois valor exato, depois a mais antiga.
+ */
+export function matchInvoiceCandidate(
+  entry: { date: ISODate; amount: Cents; cardIdHint?: string | null },
+  candidates: readonly InvoiceCandidate[],
+): InvoiceCandidate | null {
+  const absAmount = Math.abs(entry.amount);
+  if (absAmount <= 0) return null;
+  const maxDue = addDays(entry.date, 10);
+  const eligible = candidates.filter((c) => c.remaining > 0 && c.dueDate <= maxDue);
+  if (eligible.length === 0) return null;
+
+  const score = (c: InvoiceCandidate) => {
+    const cardPenalty = entry.cardIdHint
+      ? c.cardId === entry.cardIdHint
+        ? 0
+        : 5000
+      : c.samePaymentAccount
+        ? 0
+        : 200;
+    const amountPenalty = c.remaining === absAmount ? 0 : absAmount < c.remaining ? 1000 : 2000;
+    return cardPenalty + amountPenalty;
+  };
+
+  return (
+    [...eligible].sort(
+      (a, b) => score(a) - score(b) || a.referenceMonth.localeCompare(b.referenceMonth),
+    )[0] ?? null
+  );
 }

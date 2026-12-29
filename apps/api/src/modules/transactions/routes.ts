@@ -1,5 +1,6 @@
 import { adjustmentAmount, compareDates, type ISODate } from '@finapp/core';
 import {
+  convertToInvoicePaymentBodySchema,
   convertToTransferBodySchema,
   createAdjustmentBodySchema,
   createTransactionBodySchema,
@@ -31,7 +32,14 @@ import type { DbExecutor } from '../../db/seed';
 import { badRequest } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEdit, accountForEntry, balancesFor } from '../accounts/service';
-import { cardForEntry, ensureInvoice, findCard, invoiceMonthFor } from '../cards/service';
+import {
+  cardForEntry,
+  cardLedger,
+  ensureInvoice,
+  findCard,
+  invoiceMonthFor,
+  payInvoice,
+} from '../cards/service';
 import { categoryForEntry, systemCategoryId } from '../categories/routes';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -587,6 +595,51 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       return [updated, counterpart];
     });
     return { transferId: legs[0]?.transferId ?? null, items: await withTags(legs) };
+  });
+
+  /**
+   * Converte uma despesa efetivada de conta em pagamento de fatura de cartão, mantendo
+   * `id` e `import_key` e dando baixa na fatura escolhida (12.3).
+   */
+  app.post('/transactions/:id/convert-invoice-payment', async (request) => {
+    const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
+    const body = convertToInvoicePaymentBodySchema.parse(request.body ?? {});
+    const current = await findTransaction(db, spaceId, id);
+    if (!current.accountId || current.type !== 'expense' || current.status !== 'settled') {
+      throw badRequest(
+        'cannot_convert',
+        'Só despesas efetivadas de conta podem virar pagamento de fatura.',
+      );
+    }
+    if (
+      current.transferId ||
+      current.installmentPlanId ||
+      current.debtInstallmentId ||
+      current.invoicePaymentId
+    ) {
+      throw badRequest(
+        'cannot_convert',
+        'Este lançamento já está ligado a outra operação e não pode virar pagamento de fatura.',
+      );
+    }
+    const card = await findCard(db, spaceId, body.cardId);
+    const accountId = current.accountId;
+    const t = today();
+    await db.transaction(async (tx) => {
+      await payInvoice(tx, {
+        spaceId,
+        card,
+        month: body.referenceMonth,
+        accountId,
+        amount: current.amount,
+        date: current.date,
+        userId: currentUser(request).id,
+        transactionId: current.id,
+      });
+      await cardLedger(tx, card, t, { to: body.referenceMonth });
+    });
+    const [updated] = await withTags([await findTransaction(db, spaceId, id)]);
+    return updated;
   });
 
   /**

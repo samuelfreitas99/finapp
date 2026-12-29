@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyStatementLine,
   detectBankCode,
+  matchInvoiceCandidate,
   parseCardInstallment,
   type ClassifyContext,
 } from './classify';
@@ -182,5 +183,52 @@ describe('classifyStatementLine (12.1)', () => {
     expect(detectBankCode('ITAÚ UNIBANCO S.A. (0341)')).toBe('0341');
     expect(detectBankCode('PIX PAGSEGURO')).toBe('0290');
     expect(detectBankCode('Supermercados BH')).toBeUndefined();
+  });
+
+  it('picks the right open invoice candidate preferring card hint, exact amount, then oldest (12.3)', () => {
+    const candidates = [
+      {
+        cardId: 'card-mp',
+        cardName: 'Mercado Pago',
+        referenceMonth: '2026-12',
+        dueDate: '2026-12-13',
+        remaining: 4346,
+        samePaymentAccount: true,
+      },
+      {
+        cardId: 'card-nu',
+        cardName: 'Nubank',
+        referenceMonth: '2026-11',
+        dueDate: '2026-11-28',
+        remaining: 47572,
+      },
+      {
+        cardId: 'card-nu',
+        cardName: 'Nubank',
+        referenceMonth: '2026-12',
+        dueDate: '2026-12-28',
+        remaining: 26276,
+      },
+    ];
+    // Valor exato R$ 43,46 em 10/12 → fatura Mercado Pago 2026-12 (vence 13/12, <= +10 dias).
+    expect(
+      matchInvoiceCandidate(
+        { date: '2026-12-10', amount: -4346, cardIdHint: 'card-mp' },
+        candidates,
+      ),
+    ).toMatchObject({ cardId: 'card-mp', referenceMonth: '2026-12' });
+
+    // Sem dica de cartão, pagamento parcial no Nubank (20000 < 47572) escolhe a mais antiga (2026-11).
+    expect(
+      matchInvoiceCandidate(
+        { date: '2026-12-05', amount: -20000, cardIdHint: 'card-nu' },
+        candidates,
+      ),
+    ).toMatchObject({ cardId: 'card-nu', referenceMonth: '2026-11' });
+
+    // Fatura que vence mais de 10 dias depois fica fora.
+    expect(
+      matchInvoiceCandidate({ date: '2026-11-01', amount: -4346 }, candidates.slice(0, 1)),
+    ).toBeNull();
   });
 });
