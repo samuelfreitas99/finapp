@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyPropertyWorstCase,
+  averageSpotCardSpend,
   classifyPlannedTransfer,
   coverageGaps,
   lowestProjectedBalance,
@@ -226,5 +228,46 @@ describe('lowestProjectedBalance (14.1)', () => {
       { today: '2026-10-15', horizonDays: 60 },
     );
     expect(out).toEqual({ date: '2026-10-20', balance: -30000 });
+  });
+});
+
+describe('averageSpotCardSpend & applyPropertyWorstCase (14.3)', () => {
+  it('averages non-zero monthly spot card totals', () => {
+    expect(averageSpotCardSpend([30000, 45000, 60000])).toBe(45000);
+    expect(averageSpotCardSpend([0, 40000, 60000])).toBe(50000);
+    expect(averageSpotCardSpend([])).toBe(0);
+  });
+
+  it('extends pre-completion interest and shifts post-completion financing to deadline', () => {
+    const base: { id: string; date: string; amount: number; transactionId: string | null }[] = [
+      { id: 'j1', date: '2027-01-10', amount: 50000, transactionId: 'tx-j1' },
+      { id: 'f1', date: '2027-02-10', amount: 180000, transactionId: 'tx-f1' },
+    ];
+    const out = applyPropertyWorstCase(
+      base,
+      [
+        {
+          debtId: 'd1',
+          debtName: 'Apartamento',
+          completionDate: '2027-01-15',
+          completionDeadline: '2027-03-15',
+          preCompletionMonthlyAmount: 50000,
+          preCompletionDueDay: 10,
+          postCompletionTxIds: ['tx-f1'],
+        },
+      ],
+      '2027-12-31',
+      ({ debtId, date, amount, month }) => ({
+        id: `extra-${debtId}-${month}`,
+        date,
+        amount,
+        transactionId: null,
+      }),
+    );
+    expect(out.find((e) => e.id === 'f1')?.date).toBe('2027-04-10');
+    expect(out.filter((e) => e.id.startsWith('extra-')).map((e) => e.date)).toEqual([
+      '2027-02-10',
+      '2027-03-10',
+    ]);
   });
 });

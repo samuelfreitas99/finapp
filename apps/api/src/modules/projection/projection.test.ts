@@ -287,4 +287,42 @@ describe.skipIf(!testDatabaseUrl)('projection API (integration)', () => {
       dash2.coverageGaps.find((g: { accountId: string }) => g.accountId === pass.id),
     ).toBeUndefined();
   });
+
+  it('includes 3-month spot card spend average in future open months when includeCardAverage=true (14.3)', async () => {
+    const nu = (
+      await api('POST', '/cards', {
+        name: 'Cartão Média',
+        limitAmount: 500000,
+        closingDay: 10,
+        dueDay: 20,
+      })
+    ).json();
+    // Compras à vista em julho (R$ 300), agosto (R$ 450) e setembro (R$ 600) -> média R$ 450.
+    for (const [date, amount] of [
+      ['2026-07-05', 30000],
+      ['2026-08-05', 45000],
+      ['2026-09-05', 60000],
+    ] as const) {
+      await api('POST', '/transactions', {
+        type: 'expense',
+        amount,
+        date,
+        description: 'Spot',
+        cardId: nu.id,
+      });
+    }
+
+    const base = (await api('GET', '/projection?months=3')).json();
+    const withAvg = (await api('GET', '/projection?months=3&includeCardAverage=true')).json();
+    expect(withAvg.cardAverageMonthly).toBe(45000);
+    // Mês corrente (outubro) não recebe estimativa; novembro e dezembro somam R$ 450.
+    expect(withAvg.months[0].invoices).toBe(base.months[0].invoices);
+    expect(withAvg.months[1].invoices).toBe(base.months[1].invoices + 45000);
+    expect(withAvg.months[2].invoices).toBe(base.months[2].invoices + 45000);
+
+    const novDetail = (
+      await api('GET', '/projection/month/2026-11?includeCardAverage=true')
+    ).json();
+    expect(novDetail.items.some((i: { estimated?: boolean }) => i.estimated)).toBe(true);
+  });
 });

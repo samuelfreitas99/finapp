@@ -575,19 +575,35 @@ export function useRecurrenceMutations() {
   };
 }
 
-export function useProjection(months: number) {
+export function useProjection(
+  months: number,
+  opts: { includeCardAverage?: boolean; propertyWorstCase?: boolean } = {},
+) {
   const spaceId = useSpaceId();
+  const params = new URLSearchParams({ months: String(months) });
+  if (opts.includeCardAverage) params.set('includeCardAverage', 'true');
+  if (opts.propertyWorstCase) params.set('propertyWorstCase', 'true');
   return useQuery({
-    queryKey: [...keys.transactions(spaceId), 'projection', months],
-    queryFn: () => api<Projection>(spacePath(spaceId, `/projection?months=${months}`)),
+    queryKey: [...keys.transactions(spaceId), 'projection', months, opts],
+    queryFn: () => api<Projection>(spacePath(spaceId, `/projection?${params}`)),
   });
 }
 
-export function useProjectionMonth(month: string | undefined) {
+export function useProjectionMonth(
+  month: string | undefined,
+  opts: { includeCardAverage?: boolean; propertyWorstCase?: boolean } = {},
+) {
   const spaceId = useSpaceId();
+  const params = new URLSearchParams();
+  if (opts.includeCardAverage) params.set('includeCardAverage', 'true');
+  if (opts.propertyWorstCase) params.set('propertyWorstCase', 'true');
+  const qs = params.toString();
   return useQuery({
-    queryKey: [...keys.transactions(spaceId), 'projection-month', month],
-    queryFn: () => api<ProjectionMonthDetail>(spacePath(spaceId, `/projection/month/${month}`)),
+    queryKey: [...keys.transactions(spaceId), 'projection-month', month, opts],
+    queryFn: () =>
+      api<ProjectionMonthDetail>(
+        spacePath(spaceId, `/projection/month/${month}${qs ? `?${qs}` : ''}`),
+      ),
     enabled: Boolean(month),
   });
 }

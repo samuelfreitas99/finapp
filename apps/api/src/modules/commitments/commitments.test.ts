@@ -118,4 +118,3 @@ describe.skipIf(!testDatabaseUrl)('commitments API (14.2)', () => {
     expect(oct.items.some((i: { kind: string }) => i.kind === 'recurrence')).toBe(true);
   });
 });
-
