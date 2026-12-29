@@ -90,7 +90,7 @@ export interface AiProvider {
   chatWithTools(
     messages: readonly AiChatMessage[],
     tools: readonly AiToolDefinition[],
-    opts?: { maxTokens?: number },
+    opts?: { maxTokens?: number; numCtx?: number },
   ): Promise<AiChatResponse>;
   extractPdfRows(text: string): Promise<RawPdfRow[]>;
   summarizeInsights(summaryData: Record<string, unknown>): Promise<string | null>;

@@ -9,6 +9,7 @@ import {
   ListOrdered,
   Plus,
   Repeat,
+  Sparkles,
   Tags,
   type LucideIcon,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ export const bottomNav: { left: NavItem[]; right: NavItem[] } = {
 /** Barra lateral (desktop): todos os itens. */
 export const sideNav: NavItem[] = [
   { to: '/', label: 'Início', icon: House },
+  { to: '/assistente', label: 'Assistente', icon: Sparkles },
   { to: '/lancamentos', label: 'Lançamentos', icon: ListOrdered },
   { to: '/cartoes', label: 'Cartões', icon: CreditCard },
   { to: '/contas', label: 'Contas', icon: Landmark },

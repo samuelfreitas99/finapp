@@ -1,4 +1,4 @@
-import { Bell, Eye, EyeOff, Wallet } from 'lucide-react';
+import { Bell, Eye, EyeOff, Sparkles, Wallet } from 'lucide-react';
 import { Link, NavLink, Outlet, ScrollRestoration } from 'react-router';
 import { useActiveSpace, useMe } from '../auth/session';
 import { OfflineBanner } from '../components/OfflineBanner';
@@ -66,6 +66,10 @@ export function TopBar({ title }: { title?: string }) {
         )}
       </div>
       <div className="topbar__actions">
+        <Link to="/assistente" className="topbar__ai" aria-label="Abrir assistente financeiro">
+          <Sparkles size={16} aria-hidden="true" />
+          <span>Assistente</span>
+        </Link>
         <NotificationBell />
         <button
           type="button"

@@ -124,7 +124,9 @@ export const payInvoiceBodySchema = z.object({
   accountId: z.uuid().optional(),
   amount: z.int().positive().optional(),
   date: isoDateSchema.optional(),
+  /** Quando verdadeiro, marca a fatura como paga sem criar despesa nem mexer no saldo da conta (ex.: fatura antiga antes do início do app). */
+  alreadyReflectedInBalance: z.boolean().default(false),
 });
-export type PayInvoiceBody = z.infer<typeof payInvoiceBodySchema>;
+export type PayInvoiceBody = z.input<typeof payInvoiceBodySchema>;
 
 export const cardPaymentParamsSchema = cardMonthParamsSchema.extend({ paymentId: z.uuid() });

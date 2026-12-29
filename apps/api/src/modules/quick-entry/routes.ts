@@ -164,7 +164,7 @@ export function quickEntryRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
       if (!ai?.isEnabled()) {
         throw badRequest(
           'ai_disabled',
-          'A leitura de comprovantes por imagem precisa da IA local ativada.',
+          'A leitura de comprovantes por imagem precisa do assistente ativado.',
         );
       }
       const spaceId = spaceIdOf(request);

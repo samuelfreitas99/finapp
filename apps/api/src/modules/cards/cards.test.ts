@@ -304,4 +304,57 @@ describe.skipIf(!testDatabaseUrl)('cards and invoices API (integration)', () => 
     expect(clean.unpaidCount).toBe(0);
     expect(clean.invoiceToPay).toMatchObject({ referenceMonth: '2026-11', status: 'open' });
   });
+
+  it('marks a historical invoice before account initialDate as paid without touching balance', async () => {
+    const account = (
+      await api('POST', '/accounts', {
+        name: 'Conta Nova',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-02',
+      })
+    ).json();
+    const card = (
+      await api('POST', '/cards', {
+        name: 'Cartão Antigo',
+        limitAmount: 500000,
+        closingDay: 21,
+        dueDay: 28,
+        paymentAccountId: account.id,
+      })
+    ).json();
+    await buy(card.id, { amount: 98198, date: '2026-06-10' }); // fatura 2026-06
+
+    // Sem alreadyReflectedInBalance, data anterior ao início da conta é recusada (400).
+    const denied = await api('POST', `/cards/${card.id}/invoices/2026-06/payments`, {
+      accountId: account.id,
+      date: '2026-06-28',
+    });
+    expect(denied.statusCode).toBe(400);
+
+    // Com alreadyReflectedInBalance: true, baixa a fatura sem alterar o saldo da conta.
+    const ok = await api('POST', `/cards/${card.id}/invoices/2026-06/payments`, {
+      accountId: account.id,
+      date: '2026-06-28',
+      alreadyReflectedInBalance: true,
+    });
+    expect(ok.statusCode).toBe(201);
+    const inv = ok.json();
+    expect(inv.status).toBe('paid');
+    expect(inv.remaining).toBe(0);
+    expect(inv.payments).toHaveLength(1);
+    expect(inv.payments[0].transactionId).toBeNull();
+
+    const accAfter = (await api('GET', `/accounts/${account.id}`)).json();
+    expect(accAfter.balance).toBe(100000);
+
+    // Desfazer o pagamento histórico funciona normalmente.
+    const undone = await api(
+      'DELETE',
+      `/cards/${card.id}/invoices/2026-06/payments/${inv.payments[0].id}`,
+    );
+    expect(undone.statusCode).toBe(200);
+    expect(undone.json().status).toBe('overdue');
+    expect(undone.json().payments).toHaveLength(0);
+  });
 });

@@ -295,6 +295,12 @@ export function PlanningPage() {
                 meses de compras à vista por cartão nos meses futuros sem fatura fechada (parcelas e
                 fixas já entram pelo valor exato).
               </p>
+              <p>
+                <strong>Por que o saldo pode só aumentar:</strong> quando as receitas previstas
+                superam os compromissos cadastrados (fixas, faturas, parcelas e dívidas), o saldo
+                acumula mês a mês — gastos avulsos variáveis feitos direto na conta (Pix/débito do
+                dia a dia) não são estimados automaticamente.
+              </p>
             </div>
           </details>
 
