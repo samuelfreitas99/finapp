@@ -111,12 +111,16 @@ export async function processAiImportBatch(
     return suggestions;
   } catch (err) {
     const message = err instanceof Error ? err.message.slice(0, 200) : 'erro desconhecido';
-    await db
-      .update(aiImportBatches)
-      .set({ status: 'failed', error: message, completedAt: new Date() })
-      .where(
-        and(eq(aiImportBatches.id, payload.batchId), eq(aiImportBatches.spaceId, payload.spaceId)),
-      );
+    try {
+      await db
+        .update(aiImportBatches)
+        .set({ status: 'failed', error: message, completedAt: new Date() })
+        .where(
+          and(eq(aiImportBatches.id, payload.batchId), eq(aiImportBatches.spaceId, payload.spaceId)),
+        );
+    } catch {
+      // Ignora erro de gravação se o pool já estiver encerrando.
+    }
     return [];
   }
 }

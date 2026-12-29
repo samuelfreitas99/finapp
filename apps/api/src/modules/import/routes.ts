@@ -12,6 +12,7 @@ import {
   matchCategoryRule,
   matchInvoiceCandidate,
   normalizeText,
+  parseBrazilianPdfStatement,
   parseCSVStatement,
   parseOFX,
   reconcileStatement,
@@ -52,7 +53,9 @@ import {
   userSettings,
 } from '../../db/schema';
 import { badRequest, notFound } from '../../http/errors';
+import { maskSensitiveText } from '../../ai';
 import { AI_IMPORT_MAX_LINES, processAiImportBatch } from '../../jobs/ai-import';
+import { extractPdfTextFromBase64 } from './pdf-extract';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry, balancesFor, findAccount, type AccountRow } from '../accounts/service';
 import {
@@ -252,10 +255,40 @@ export function importRoutes(
       const body = importPreviewBodySchema.parse(request.body ?? {});
       const target = await resolveTarget(spaceId, body);
       const card = target.kind === 'card';
-      const parsed =
-        body.format === 'ofx'
-          ? parseOFX(body.content)
-          : parseCSVStatement(body.content, { invert: body.invert });
+      let parsed;
+      if (body.format === 'ofx') {
+        parsed = parseOFX(body.content);
+      } else if (body.format === 'csv') {
+        parsed = parseCSVStatement(body.content, { invert: body.invert });
+      } else {
+        let pdfText: string;
+        try {
+          pdfText = await extractPdfTextFromBase64(body.content);
+        } catch {
+          throw badRequest('invalid_statement', 'Não foi possível ler este arquivo PDF.');
+        }
+        const year = Number(today().slice(0, 4));
+        parsed = parseBrazilianPdfStatement(pdfText, year);
+        if (parsed.entries.length === 0 && ai?.isEnabled() && pdfText.trim().length > 0) {
+          const aiRows = await ai.extractPdfRows(maskSensitiveText(pdfText));
+          parsed = {
+            entries: aiRows.map((r) => ({
+              date: r.date,
+              description: r.description,
+              amount: r.signedAmountCents,
+              fitId: null,
+            })),
+            ledgerBalance: null,
+            error: null,
+          };
+        }
+        if (parsed.entries.length === 0) {
+          throw badRequest(
+            'invalid_statement',
+            'Nenhum lançamento reconhecido no PDF. Tente exportar em OFX ou CSV.',
+          );
+        }
+      }
       if (parsed.error) throw badRequest('invalid_statement', parsed.error);
 
       const keys = importKeys(parsed.entries);

@@ -144,7 +144,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 15.5 Reconhecimento de recorrências variáveis, análise comportamental e simulações
 - [x] 15.6 Lançamento por linguagem natural (parser determinístico + IA reserva)
 - [x] 15.7 Assistente financeiro conversacional com ferramentas controladas
-- [ ] 15.8 Extrato em PDF (extrator determinístico + IA reserva)
+- [x] 15.8 Extrato em PDF (extrator determinístico + IA reserva)
 - [ ] 15.9 Testes completos, documentação final, deploy e ativação da IA
 
 ## Fase 16: Limpeza dos dados reais (Samuel, pelo app; checklist em `plano-fase-11.md`)

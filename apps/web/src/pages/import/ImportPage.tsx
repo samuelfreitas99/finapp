@@ -152,9 +152,11 @@ export function ImportPage() {
   const [targetValue, setTargetValue] = useState(initialTarget);
   const [invoiceMonth, setInvoiceMonth] = useState(initialMonth);
   const [invert, setInvert] = useState(false);
-  const [file, setFile] = useState<{ name: string; content: string; format: 'ofx' | 'csv' } | null>(
-    null,
-  );
+  const [file, setFile] = useState<{
+    name: string;
+    content: string;
+    format: 'ofx' | 'csv' | 'pdf';
+  } | null>(null);
   const [lines, setLines] = useState<Line[] | null>(null);
   const [counts, setCounts] = useState<ImportPreview['counts'] | null>(null);
   const [previewBalance, setPreviewBalance] = useState<BalanceCheck | null>(null);
@@ -211,7 +213,10 @@ export function ImportPage() {
     );
   };
 
-  const load = (f: { name: string; content: string; format: 'ofx' | 'csv' }, inv: boolean) => {
+  const load = (
+    f: { name: string; content: string; format: 'ofx' | 'csv' | 'pdf' },
+    inv: boolean,
+  ) => {
     setDone(null);
     setExtendStart(false);
     setPreviewBalance(null);
@@ -312,11 +317,27 @@ export function ImportPage() {
     };
   }, [aiBatchId, spaceId]);
 
+  const readBase64File = (f: File) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result ?? '');
+        resolve(res.includes(',') ? res.slice(res.indexOf(',') + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('falha ao ler arquivo'));
+      reader.readAsDataURL(f);
+    });
+
   const pick = async (files: FileList | null) => {
     const f = files?.[0];
     if (!f || !target) return;
-    const format = /\.(ofx|qfx)$/i.test(f.name) ? 'ofx' : 'csv';
-    const next = { name: f.name, content: await readTextFile(f), format } as const;
+    const format: 'ofx' | 'csv' | 'pdf' = /\.pdf$/i.test(f.name)
+      ? 'pdf'
+      : /\.(ofx|qfx)$/i.test(f.name)
+        ? 'ofx'
+        : 'csv';
+    const content = format === 'pdf' ? await readBase64File(f) : await readTextFile(f);
+    const next = { name: f.name, content, format } as const;
     // Fatura em CSV costuma trazer a compra como valor positivo.
     const inv = format === 'csv' && isCard ? true : invert;
     setInvert(inv);
@@ -484,7 +505,7 @@ export function ImportPage() {
         <input
           ref={input}
           type="file"
-          accept=".ofx,.qfx,.csv,text/csv,application/x-ofx"
+          accept=".ofx,.qfx,.csv,.pdf,text/csv,application/x-ofx,application/pdf"
           hidden
           onChange={(e) => void pick(e.target.files)}
         />
