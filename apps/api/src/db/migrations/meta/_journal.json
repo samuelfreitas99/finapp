@@ -225,6 +225,13 @@
       "when": 1798512000000,
       "tag": "0031_special_movements",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798515600000,
+      "tag": "0032_ai_import_batches",
+      "breakpoints": true
     }
   ]
 }

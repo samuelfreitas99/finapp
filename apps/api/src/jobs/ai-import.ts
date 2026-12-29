@@ -1,0 +1,122 @@
+import type { AiImportSuggestion } from '@finapp/shared';
+import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { maskSensitiveText, type AiImportLineInput, type AiProvider } from '../ai';
+import type { Db } from '../db/client';
+import { aiImportBatches, categories, transactions, userSettings } from '../db/schema';
+
+/** Máximo de linhas desconhecidas enviadas à IA por importação. */
+export const AI_IMPORT_MAX_LINES = 100;
+/** Pacote de linhas por chamada ao Ollama (medido em 37,5 s/10 linhas no i5-12400). */
+export const AI_IMPORT_CHUNK_SIZE = 10;
+
+export interface AiImportJobPayload {
+  batchId: string;
+  spaceId: string;
+  userId: string;
+  lines: AiImportLineInput[];
+}
+
+/**
+ * Processa em segundo plano as linhas desconhecidas de uma prévia de importação.
+ * Mascara PII (CPF/CNPJ/Pix/titular), envia até 30 exemplos recentes do espaço
+ * e processa em pacotes de 10 linhas. Nunca altera lançamentos financeiros.
+ */
+export async function processAiImportBatch(
+  db: Db,
+  ai: AiProvider,
+  payload: AiImportJobPayload,
+): Promise<AiImportSuggestion[]> {
+  try {
+    if (!ai.isEnabled() || payload.lines.length === 0) {
+      await db
+        .update(aiImportBatches)
+        .set({ status: 'done', resultJson: { suggestions: [] }, completedAt: new Date() })
+        .where(
+          and(
+            eq(aiImportBatches.id, payload.batchId),
+            eq(aiImportBatches.spaceId, payload.spaceId),
+          ),
+        );
+      return [];
+    }
+
+    const [catRows, exampleRows, settingsRows] = await Promise.all([
+      db
+        .select({ id: categories.id, name: categories.name, kind: categories.kind })
+        .from(categories)
+        .where(
+          and(
+            eq(categories.spaceId, payload.spaceId),
+            eq(categories.isSystem, false),
+            isNull(categories.deletedAt),
+            isNull(categories.archivedAt),
+          ),
+        ),
+      db
+        .select({
+          description: transactions.description,
+          type: transactions.type,
+          categoryName: categories.name,
+        })
+        .from(transactions)
+        .innerJoin(categories, eq(categories.id, transactions.categoryId))
+        .where(
+          and(
+            eq(transactions.spaceId, payload.spaceId),
+            isNull(transactions.deletedAt),
+            isNotNull(transactions.categoryId),
+            eq(categories.isSystem, false),
+            eq(transactions.status, 'settled'),
+          ),
+        )
+        .orderBy(desc(transactions.date))
+        .limit(30),
+      db
+        .select({ selfIdentifiers: userSettings.selfIdentifiers })
+        .from(userSettings)
+        .where(eq(userSettings.userId, payload.userId))
+        .limit(1),
+    ]);
+
+    const redactOpts = {
+      selfNames: settingsRows[0]?.selfIdentifiers?.names ?? [],
+      cpfFragments: settingsRows[0]?.selfIdentifiers?.cpfFragments ?? [],
+    };
+    const examples = exampleRows
+      .filter((e) => e.type === 'income' || e.type === 'expense')
+      .map((e) => ({
+        description: maskSensitiveText(e.description, redactOpts),
+        type: e.type as 'income' | 'expense',
+        categoryName: e.categoryName,
+      }));
+
+    const maskedLines = payload.lines.slice(0, AI_IMPORT_MAX_LINES).map((l) => ({
+      ...l,
+      description: maskSensitiveText(l.description, redactOpts),
+    }));
+
+    const suggestions: AiImportSuggestion[] = [];
+    for (let i = 0; i < maskedLines.length; i += AI_IMPORT_CHUNK_SIZE) {
+      const chunk = maskedLines.slice(i, i + AI_IMPORT_CHUNK_SIZE);
+      const chunkSuggestions = await ai.suggestImportLines(chunk, catRows, examples);
+      suggestions.push(...chunkSuggestions);
+    }
+
+    await db
+      .update(aiImportBatches)
+      .set({ status: 'done', resultJson: { suggestions }, completedAt: new Date() })
+      .where(
+        and(eq(aiImportBatches.id, payload.batchId), eq(aiImportBatches.spaceId, payload.spaceId)),
+      );
+    return suggestions;
+  } catch (err) {
+    const message = err instanceof Error ? err.message.slice(0, 200) : 'erro desconhecido';
+    await db
+      .update(aiImportBatches)
+      .set({ status: 'failed', error: message, completedAt: new Date() })
+      .where(
+        and(eq(aiImportBatches.id, payload.batchId), eq(aiImportBatches.spaceId, payload.spaceId)),
+      );
+    return [];
+  }
+}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aiImportSuggestionSchema } from './ai';
 import { isoDateSchema, nameSchema } from './common';
 
 /** Tamanho máximo do texto de um extrato (2 MB). */
@@ -196,8 +197,17 @@ export const importPreviewSchema = z.object({
   }),
   /** Conferência com `<LEDGERBAL>` do OFX (quando presente em extrato de conta). */
   balanceCheck: balanceCheckSchema.nullable().optional(),
+  /** Lote assíncrono de sugestões da IA local (Fase 15.4), quando ativada. */
+  aiBatchId: z.uuid().nullable().optional(),
 });
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
+
+export const aiImportBatchResponseSchema = z.object({
+  id: z.uuid(),
+  status: z.enum(['pending', 'done', 'failed']),
+  suggestions: z.array(aiImportSuggestionSchema),
+});
+export type AiImportBatchResponse = z.infer<typeof aiImportBatchResponseSchema>;
 
 export const importCommitBodySchema = z
   .object({

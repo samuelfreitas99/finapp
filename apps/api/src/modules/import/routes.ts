@@ -22,22 +22,26 @@ import {
   type InvoiceCandidate,
 } from '@finapp/core';
 import {
+  aiImportBatchResponseSchema,
   balanceCheckBodySchema,
   categoryRuleBodySchema,
   importCommitBodySchema,
   importPreviewBodySchema,
   spaceItemParamsSchema,
+  type AiImportBatchResponse,
   type BalanceCheck,
   type CategoryRule,
   type ImportPreview,
   type ImportResult,
   type ImportRow,
 } from '@finapp/shared';
+import { z } from 'zod';
 import { and, asc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { uuidv7 } from 'uuidv7';
 import {
   accounts,
+  aiImportBatches,
   categories,
   categoryRules,
   creditCards,
@@ -48,6 +52,7 @@ import {
   userSettings,
 } from '../../db/schema';
 import { badRequest, notFound } from '../../http/errors';
+import { AI_IMPORT_MAX_LINES, processAiImportBatch } from '../../jobs/ai-import';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry, balancesFor, findAccount, type AccountRow } from '../accounts/service';
 import {
@@ -68,7 +73,10 @@ const BODY_LIMIT = 3 * 1024 * 1024;
 const MATCH_WINDOW_DAYS = 10;
 
 /** Importação de extrato (OFX/CSV) com deduplicação e regras de categoria. */
-export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function importRoutes(
+  app: FastifyInstance,
+  { db, today, ai, enqueueAiImport }: SpaceContext,
+) {
   const signedAmount = (type: string, amount: number) => {
     if (type === 'adjustment') return amount;
     return type === 'income' || type === 'transfer_in' ? amount : -amount;
@@ -743,6 +751,46 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           },
         );
       }
+      let aiBatchId: string | null = null;
+      if (ai?.isEnabled()) {
+        const unknownLines = rows
+          .filter(
+            (r) =>
+              !r.duplicate &&
+              !r.beforeInitialDate &&
+              !r.match &&
+              !r.invoicePayment &&
+              !r.categoryId &&
+              r.classification?.kind === 'regular',
+          )
+          .slice(0, AI_IMPORT_MAX_LINES)
+          .map((r) => ({
+            id: r.importKey,
+            description: r.description,
+            amount: r.amount,
+            type: r.type,
+            date: r.date,
+          }));
+        if (unknownLines.length > 0) {
+          const userId = currentUser(request).id;
+          const [batch] = await db
+            .insert(aiImportBatches)
+            .values({ spaceId, status: 'pending' })
+            .returning({ id: aiImportBatches.id });
+          if (batch) {
+            aiBatchId = batch.id;
+            const jobPayload = { batchId: batch.id, spaceId, userId, lines: unknownLines };
+            if (enqueueAiImport) {
+              void enqueueAiImport(jobPayload).catch(() =>
+                setImmediate(() => void processAiImportBatch(db, ai, jobPayload)),
+              );
+            } else {
+              setImmediate(() => void processAiImportBatch(db, ai, jobPayload));
+            }
+          }
+        }
+      }
+
       return {
         rows,
         counts: {
@@ -755,9 +803,27 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           matched: rows.filter((r) => r.match && !r.beforeInitialDate).length,
         },
         balanceCheck,
+        ...(aiBatchId ? { aiBatchId } : {}),
       };
     },
   );
+
+  /** Consulta o andamento/resultado de um lote assíncrono de sugestões da IA (15.4). */
+  app.get('/import/suggestions/:batchId', async (request): Promise<AiImportBatchResponse> => {
+    const spaceId = spaceIdOf(request);
+    const { batchId } = z.object({ batchId: z.uuid() }).parse(request.params);
+    const [batch] = await db
+      .select()
+      .from(aiImportBatches)
+      .where(and(eq(aiImportBatches.id, batchId), eq(aiImportBatches.spaceId, spaceId)))
+      .limit(1);
+    if (!batch) throw notFound('Lote de sugestões');
+    return aiImportBatchResponseSchema.parse({
+      id: batch.id,
+      status: batch.status,
+      suggestions: batch.resultJson?.suggestions ?? [],
+    });
+  });
 
   /** Grava os itens escolhidos como lançamentos efetivados; repetidos são ignorados. */
   app.post('/import/commit', { bodyLimit: BODY_LIMIT }, async (request): Promise<ImportResult> => {

@@ -9,7 +9,8 @@ import { createPushSender } from './modules/notifications/push';
 import { createDb } from './db/client';
 import { runMigrations } from './db/migrate';
 import { runSeed } from './db/seed';
-import { startJobs } from './jobs';
+import { AI_IMPORT_JOB, startJobs } from './jobs';
+import type { AiImportJobPayload } from './jobs/ai-import';
 import { settleDueCardItems } from './jobs/card-items';
 import { generateAllRecurrences } from './jobs/recurrences';
 import { todayIn } from '@finapp/core';
@@ -62,9 +63,14 @@ async function main() {
     warn: (obj, msg) => console.warn(msg ?? 'ai', obj),
     error: (obj, msg) => console.error(msg ?? 'ai', obj),
   });
+  let boss: Awaited<ReturnType<typeof startJobs>> | null = null;
+  const enqueueAiImport = async (payload: AiImportJobPayload) => {
+    if (boss) await boss.send(AI_IMPORT_JOB, payload);
+  };
   const app = buildApp({
     push,
     ai,
+    enqueueAiImport,
     webDist: process.env.WEB_DIST,
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
     ...(db && auth ? { db, auth } : {}),
@@ -73,9 +79,8 @@ async function main() {
     passwordResetEmail: Boolean(mailer),
   });
 
-  let boss: Awaited<ReturnType<typeof startJobs>> | null = null;
   if (db && config.databaseUrl && process.env.RUN_JOBS !== 'false') {
-    boss = await startJobs({ db, connectionString: config.databaseUrl, log: app.log, push });
+    boss = await startJobs({ db, connectionString: config.databaseUrl, log: app.log, push, ai });
     // Na subida, já completa a janela (o job diário roda às 02:00).
     generateAllRecurrences(db, todayIn()).catch((err: unknown) =>
       app.log.error({ err }, 'falha ao gerar recorrências'),

@@ -1,8 +1,15 @@
 import { addYearMonths, suggestRulePattern, todayIn } from '@finapp/core';
-import type { BalanceCheck, ImportPreview, ImportRow } from '@finapp/shared';
+import type {
+  AiImportBatchResponse,
+  AiImportSuggestion,
+  BalanceCheck,
+  ImportPreview,
+  ImportRow,
+} from '@finapp/shared';
 import { FileUp, Trash2 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { api, spacePath } from '../../lib/api';
 import { BalanceCheckCard } from '../../components/BalanceCheckCard';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
@@ -17,6 +24,7 @@ import {
   useCategoryRules,
   useDeleteCategoryRule,
   useImport,
+  useSpaceId,
 } from '../../lib/queries';
 import { readTextFile } from '../../lib/read-text';
 import { errorText } from '../transactions/EntryForm';
@@ -32,6 +40,8 @@ interface Line extends ImportRow {
   invoiceRefMonth: string;
   /** Fatura de cartão: criar parcelamento k..N ou reposicionar plano deslocado (12.4). */
   installmentAction: 'none' | 'create' | 'replan';
+  /** Sugestão opcional da IA local (15.4). */
+  aiSuggestion?: AiImportSuggestion | null;
 }
 
 const DUP_TEXT = {
@@ -132,6 +142,7 @@ export function ImportPage() {
   const initialMonth = searchParams.get('mes') ?? '';
   const toast = useToast();
   const { hidden } = useHiddenValues();
+  const spaceId = useSpaceId();
   const accounts = useAccounts();
   const cards = useCards();
   const categories = useCategories();
@@ -160,6 +171,8 @@ export function ImportPage() {
   } | null>(null);
   // Trazer também os itens de antes do começo da conta no app.
   const [extendStart, setExtendStart] = useState(false);
+  const [aiBatchId, setAiBatchId] = useState<string | null>(null);
+  const [aiPolling, setAiPolling] = useState(false);
 
   const target = targetValue || (accounts.data?.[0] ? `acc:${accounts.data[0].id}` : '');
   const isCard = target.startsWith('card:');
@@ -177,6 +190,8 @@ export function ImportPage() {
     setFile(null);
     setPreviewBalance(null);
     setManualCheck(null);
+    setAiBatchId(null);
+    setAiPolling(false);
   };
   const cats = categories.data ?? [];
   const optionsFor = (type: 'income' | 'expense') =>
@@ -201,12 +216,18 @@ export function ImportPage() {
     setExtendStart(false);
     setPreviewBalance(null);
     setManualCheck(null);
+    setAiBatchId(null);
+    setAiPolling(false);
     preview.mutate(
       { ...targetBody, format: f.format, content: f.content, invert: inv },
       {
         onSuccess: (data) => {
           setCounts(data.counts);
           setPreviewBalance(data.balanceCheck ?? null);
+          if (data.aiBatchId) {
+            setAiBatchId(data.aiBatchId);
+            setAiPolling(true);
+          }
           setLines(
             data.rows.map((r) => {
               const isOwnTransfer =
@@ -246,6 +267,50 @@ export function ImportPage() {
       },
     );
   };
+
+  useEffect(() => {
+    if (!aiBatchId || !spaceId) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api<AiImportBatchResponse>(
+          spacePath(spaceId, `/import/suggestions/${aiBatchId}`),
+        );
+        if (cancelled) return;
+        if (res.status === 'pending') return;
+        window.clearInterval(timer);
+        setAiPolling(false);
+        setAiBatchId(null);
+        if (res.status === 'done' && res.suggestions.length > 0) {
+          const byKey = new Map(res.suggestions.map((s) => [s.importKey, s]));
+          setLines((cur) =>
+            cur
+              ? cur.map((line) => {
+                  const sug = byKey.get(line.importKey);
+                  if (!sug) return line;
+                  return {
+                    ...line,
+                    aiSuggestion: sug,
+                    // Só pré-seleciona se a pessoa ainda não escolheu categoria.
+                    chosenCategory: line.chosenCategory || (sug.categoryId ?? ''),
+                  };
+                })
+              : cur,
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          window.clearInterval(timer);
+          setAiPolling(false);
+          setAiBatchId(null);
+        }
+      }
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [aiBatchId, spaceId]);
 
   const pick = async (files: FileList | null) => {
     const f = files?.[0];
@@ -594,6 +659,11 @@ export function ImportPage() {
               </button>
             </div>
           )}
+          {aiPolling && (
+            <p className="muted" role="status" style={{ padding: '0 0 8px' }}>
+              Analisando descrições sem categoria com IA local…
+            </p>
+          )}
           <ul className="import-lines">
             {lines.map((l, i) => (
               <li
@@ -645,6 +715,13 @@ export function ImportPage() {
                       <span className="import-line__match">
                         Parecido com “{l.historySuggestion.matchedDescription}” (
                         {l.historySuggestion.categoryName})
+                      </span>
+                    )}
+                    {!l.match && l.aiSuggestion && (
+                      <span className="import-line__match">
+                        <strong>Sugestão da IA</strong>
+                        {l.aiSuggestion.categoryName ? ` · ${l.aiSuggestion.categoryName}` : ''}
+                        {l.aiSuggestion.reason ? ` — ${l.aiSuggestion.reason}` : ''}
                       </span>
                     )}
                   </span>

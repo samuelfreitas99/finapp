@@ -140,7 +140,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 15.1 Ollama no compose (perfil `ai`, CPU/RAM limitados, rede interna) + benchmarks reais (`qwen3.5:4b` com `think: false`)
 - [x] 15.2 Camada de provedor de IA desacoplada (`none` / `ollama`) + `GET /api/ai/status`
 - [x] 15.3 Inteligência financeira estrutural (reembolso líquido, terceiros em trânsito, empréstimos)
-- [ ] 15.4 Categorização e classificação assistida na importação e atualização retroativa
+- [x] 15.4 Categorização e classificação assistida na importação e atualização retroativa
 - [ ] 15.5 Reconhecimento de recorrências variáveis, análise comportamental e simulações
 - [ ] 15.6 Lançamento por linguagem natural (parser determinístico + IA reserva)
 - [ ] 15.7 Assistente financeiro conversacional com ferramentas controladas

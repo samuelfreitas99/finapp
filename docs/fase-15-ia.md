@@ -7,7 +7,7 @@ Acompanhamento completo da implementação da inteligência artificial local, gr
 - [x] **15.1 Infraestrutura Ollama + benchmarks reais no servidor** (`feat/ai-infra-ollama`)
 - [x] **15.2 Camada de provedor de IA desacoplada** (`feat/ai-provider`)
 - [x] **15.3 Inteligência financeira estrutural: reembolsos, terceiros e empréstimos** (`feat/financial-movements`)
-- [ ] **15.4 Categorização e classificação assistida na importação e atualização retroativa** (`feat/ai-import-assist`)
+- [x] **15.4 Categorização e classificação assistida na importação e atualização retroativa** (`feat/ai-import-assist`)
 - [ ] **15.5 Reconhecimento de recorrências variáveis, análise comportamental e simulações** (`feat/ai-insights`)
 - [ ] **15.6 Lançamento por linguagem natural** (`feat/quick-entry`)
 - [ ] **15.7 Assistente financeiro conversacional com ferramentas controladas** (`feat/ai-assistant`)

@@ -2,6 +2,7 @@ import type { ISODate } from '@finapp/core';
 import { spaceParamsSchema } from '@finapp/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AiProvider } from '../../ai/provider';
+import type { AiImportJobPayload } from '../../jobs/ai-import';
 import type { Db } from '../../db/client';
 import { ApiError } from '../../http/errors';
 import { currentUser, requireUser } from '../../plugins/auth';
@@ -14,6 +15,7 @@ export interface SpaceContext {
   db: Db;
   today: () => ISODate;
   ai?: AiProvider;
+  enqueueAiImport?: (payload: AiImportJobPayload) => Promise<void>;
 }
 
 /**

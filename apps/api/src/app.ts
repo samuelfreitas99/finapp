@@ -34,6 +34,7 @@ import { rachaRoutes } from './modules/racha/routes';
 import { spaceRoutes } from './modules/spaces/routes';
 import { reminderRoutes } from './modules/notifications/reminders';
 import { notificationRoutes } from './modules/notifications/routes';
+import type { AiImportJobPayload } from './jobs/ai-import';
 import type { PushSender } from './modules/notifications/push';
 import { registerAuth, requireUser } from './plugins/auth';
 
@@ -53,6 +54,8 @@ export interface AppOptions {
   push?: PushSender | null;
   /** Provedor de IA local opcional (padrão: `none`). */
   ai?: AiProvider;
+  /** Fila assíncrona para sugestões de IA na importação (pg-boss em produção). */
+  enqueueAiImport?: (payload: AiImportJobPayload) => Promise<void>;
   /** "Hoje" (YYYY-MM-DD, America/Sao_Paulo). Injetável nos testes. */
   today?: () => ISODate;
 }
@@ -66,6 +69,7 @@ export function buildApp({
   today = () => todayIn(),
   push = null,
   ai = createNoneAiProvider(),
+  enqueueAiImport,
   redirectHosts = [],
   passwordResetEmail = false,
 }: AppOptions = {}) {
@@ -127,7 +131,12 @@ export function buildApp({
     spaceRoutes(app, db, today);
     rachaRoutes(app, db, today);
     spaceScoped(app, db, (scoped) => {
-      const ctx = { db, today, ai };
+      const ctx = {
+        db,
+        today,
+        ai,
+        ...(enqueueAiImport ? { enqueueAiImport } : {}),
+      };
       accountRoutes(scoped, ctx);
       categoryRoutes(scoped, ctx);
       transactionRoutes(scoped, ctx);
