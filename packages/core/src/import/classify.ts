@@ -208,7 +208,7 @@ function matchTargetAccount(
 }
 
 const RESERVE_RE =
-  /\b(aplicacao\s+(rdb|cdb|lci|lca|fundo|poupanca)|resgate\s+(rdb|cdb|lci|lca|fundo|poupanca)|dinheiro\s+(guardado|resgatado)|guardar\s+dinheiro|resgatar\s+dinheiro|cofrinho|caixinha|rdb\s+(aplicacao|resgate))\b/;
+  /\b(aplicacao\s+(rdb|cdb|lci|lca|fundo|poupanca|automatica)|resgate\s+(rdb|cdb|lci|lca|fundo|poupanca|automatico|de\s+reserva)|dinheiro\s+(guardado|resgatado|reservado)|guardar\s+(dinheiro|na\s+reserva)|resgatar\s+dinheiro|transferencia.*(cofrinho|caixinha|reserva)|cofrinho|caixinha|reserva(s)?|poupanca\s+integrada|rdb\s+(aplicacao|resgate))\b/;
 const REFUND_RE = /\b(estorno|cashback)\b/;
 const REIMBURSEMENT_RE =
   /\b(reembolso|ressarcimento|devolucao\s+(de\s+)?compra|racha|parte\s+d[aoe])\b/;
@@ -217,7 +217,8 @@ const THIRD_PARTY_RE =
   /\b(pagar\s+conta\s+d[aoe]|conta\s+d[aoe]\s+(mae|pai|irmao|irma|amigo|amiga|terceir|sogr|tio|tia|namorad|espos)|dinheiro\s+de\s+terceir|repasse\s+d[aoe])\b/;
 const FEE_RE =
   /\b(iof|juros\s+(de\s+mora|rotativo|atraso)|multa\s+por\s+atraso|anuidade|tarifa\s+bancaria|tarifa\s+de|encargo|pacote\s+de\s+servicos)\b/;
-const DEBT_RE = /\b(juros\s+de\s+obra|prestacao\s+habitac|financiamento\s+imob|consorcio)\b/;
+const DEBT_RE =
+  /\b(juros\s+(de\s+)?obra|evolucao\s+(de\s+)?obra|prest(acao)?\s+habit(ac|acao)?|deb(ito)?\s+habit|habitac(ao)?|caixa\s+habit|financiamento(\s+imob)?|prest(acao)?\s+financ|parcela\s+financ|sfh|sfi|consorcio|amortizacao)\b/;
 
 /**
  * Classifica uma linha de extrato ou fatura sem usar IA, retornando o tipo, a confiança,

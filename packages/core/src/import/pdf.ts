@@ -1,4 +1,4 @@
-import type { ParsedStatement, StatementEntry } from './index';
+import type { LedgerBalance, ParsedStatement, StatementEntry } from './index';
 
 const MONTH_PT: Record<string, string> = {
   jan: '01',
@@ -18,10 +18,15 @@ const MONTH_PT: Record<string, string> = {
 const IGNORE_RE =
   /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|em\s+conta|bloqueado)|total\s+(de\s+(entradas|saidas)|da\s+fatura)|pagamento\s+minimo|valor\s+total|limite\s+(total|disponivel)|encargos|iof\s+total|resumo\s+d|extrato\s+(de|emitido|conta)|pagina\s+\d+|agencia|conta\s+corrente|titular|cnpj|cpf)\b/i;
 
+const BALANCE_LINE_RE = /\bsaldo\s+(atual|final|do\s+dia|disponivel)\b/i;
+
 function parseBrlCents(raw: string): number | null {
-  const cleaned = raw.replace(/r\$/gi, '').replace(/\s+/g, '').trim();
-  const isNegative = cleaned.startsWith('-') || cleaned.endsWith('-') || /d$/i.test(cleaned);
-  const isPositive = cleaned.startsWith('+') || /c$/i.test(cleaned);
+  let cleaned = raw.replace(/r\$/gi, '').replace(/\s+/g, '').trim();
+  const inParens = /^\(.*\)$/.test(cleaned);
+  if (inParens) cleaned = cleaned.slice(1, -1);
+  const isNegative =
+    inParens || cleaned.startsWith('-') || cleaned.endsWith('-') || /d$/i.test(cleaned);
+  const isPositive = !isNegative && (cleaned.startsWith('+') || /c$/i.test(cleaned));
   const numStr = cleaned
     .replace(/[+\-dcDC]/g, '')
     .replace(/\./g, '')
@@ -61,8 +66,8 @@ function normalizeDate(token: string, referenceYear: number): string | null {
 
 /**
  * Parser determinístico para texto extraído de extratos e faturas brasileiras em PDF
- * (Caixa com valor + saldo do dia, Mercado Pago, Nubank, Inter e layouts genéricos).
- * Quando retornar 0 linhas, a API pode acionar a IA local como reserva (15.8).
+ * (Caixa com valor + saldo do dia ou layout multilinha, Mercado Pago, Nubank, Inter e genéricos).
+ * Quando retornar 0 linhas, a API pode acionar a IA local (texto ou visão) como reserva (15.8).
  */
 export function parseBrazilianPdfStatement(
   rawText: string,
@@ -72,21 +77,40 @@ export function parseBrazilianPdfStatement(
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter((l) => l.length >= 6);
+    .filter((l) => l.length >= 2);
 
   const dateGroup = String.raw`(\d{2}\/\d{2}(?:\/\d{2,4})?|\d{2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\s+\d{4})?)`;
-  const amountGroup = String.raw`([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[DC+-]?)`;
+  const amountGroup = String.raw`(\(?[+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[DC+-]?\)?)`;
 
   // Duas colunas numéricas no fim da linha (ex.: Caixa/BB/Itaú: "<valor> D <saldo> C").
   const twoColRe = new RegExp(`^${dateGroup}\\s+(.+?)\\s+${amountGroup}\\s+${amountGroup}$`, 'i');
   // Uma coluna numérica no fim da linha (ex.: Nubank/Mercado Pago/Inter).
   const oneColRe = new RegExp(`^${dateGroup}\\s+(.+?)\\s+${amountGroup}$`, 'i');
+  const onlyDateRe = new RegExp(`^${dateGroup}$`, 'i');
+  const onlyAmountRe = new RegExp(`^${amountGroup}$`, 'i');
+  const inlineDateRe = new RegExp(dateGroup, 'i');
+  const inlineAmountRe = new RegExp(amountGroup, 'i');
 
   const entries: StatementEntry[] = [];
-  let ledgerBalance: ParsedStatement['ledgerBalance'] = null;
+  let explicitBalance: LedgerBalance | null = null;
+  let ledgerBalance: LedgerBalance | null = null;
+  let lastBalanceDate: string | null = null;
 
   for (const line of lines) {
-    if (IGNORE_RE.test(line)) continue;
+    if (BALANCE_LINE_RE.test(line)) {
+      const am = inlineAmountRe.exec(line);
+      if (am?.[1]) {
+        const bal = parseBrlCents(am[1]);
+        if (bal !== null) {
+          const dm = inlineDateRe.exec(line);
+          const date = dm?.[1] ? normalizeDate(dm[1], referenceYear) : null;
+          lastBalanceDate = date ?? lastBalanceDate;
+          explicitBalance = { amount: bal, date: lastBalanceDate };
+        }
+      }
+      continue;
+    }
+    if (line.length < 6 || IGNORE_RE.test(line)) continue;
 
     const m2 = twoColRe.exec(line);
     if (m2?.[1] && m2[2] && m2[3] && m2[4]) {
@@ -100,6 +124,7 @@ export function parseBrazilianPdfStatement(
       if (!date || !description || amount === null) continue;
       entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
       if (runningBal !== null) {
+        lastBalanceDate = date;
         ledgerBalance = { amount: runningBal, date };
       }
       continue;
@@ -114,5 +139,58 @@ export function parseBrazilianPdfStatement(
     entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
   }
 
-  return { entries, ledgerBalance, error: null };
+  // Fallback para layouts multilinha (ex.: Caixa mobile onde data, descrição, valor e saldo vêm em linhas separadas).
+  if (entries.length === 0) {
+    for (let i = 0; i < lines.length; i++) {
+      const dateLine = lines[i];
+      if (!dateLine || !onlyDateRe.test(dateLine)) continue;
+      const date = normalizeDate(dateLine, referenceYear);
+      if (!date) continue;
+
+      const descParts: string[] = [];
+      let j = i + 1;
+      while (j < lines.length && j <= i + 4) {
+        const cur = lines[j];
+        if (!cur) {
+          j++;
+          continue;
+        }
+        if (onlyAmountRe.test(cur) || onlyDateRe.test(cur)) break;
+        if (!IGNORE_RE.test(cur)) descParts.push(cur);
+        j++;
+      }
+
+      const amtLine = lines[j];
+      if (!amtLine || !onlyAmountRe.test(amtLine) || descParts.length === 0) continue;
+      const description = descParts
+        .join(' ')
+        .replace(/^\d{4,}\s+/, '')
+        .replace(/[|]+/g, ' ')
+        .trim();
+      if (!description || IGNORE_RE.test(description)) {
+        i = j;
+        continue;
+      }
+      const amount = parseBrlCents(amtLine);
+      if (amount === null) continue;
+      entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
+
+      const balLine = lines[j + 1];
+      if (balLine && onlyAmountRe.test(balLine)) {
+        const runningBal = parseBrlCents(balLine);
+        if (runningBal !== null) {
+          ledgerBalance = { amount: runningBal, date };
+        }
+        i = j + 1;
+      } else {
+        i = j;
+      }
+    }
+  }
+
+  const finalBalance = explicitBalance
+    ? { amount: explicitBalance.amount, date: explicitBalance.date ?? ledgerBalance?.date ?? null }
+    : ledgerBalance;
+
+  return { entries, ledgerBalance: finalBalance, error: null };
 }

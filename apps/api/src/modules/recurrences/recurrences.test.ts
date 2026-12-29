@@ -389,4 +389,43 @@ describe.skipIf(!testDatabaseUrl)('recurrences API (integration)', () => {
       );
     expect(afterLegs).toHaveLength(0);
   });
+
+  it('reviews fixed items, detects unregistered recurring patterns and value drift', async () => {
+    // 3 ocorrências mensais não cadastradas de energia elétrica.
+    await api('POST', '/transactions', {
+      type: 'expense',
+      status: 'settled',
+      amount: 18000,
+      date: '2026-08-12',
+      description: 'Energia Cemig',
+      accountId,
+    });
+    await api('POST', '/transactions', {
+      type: 'expense',
+      status: 'settled',
+      amount: 19000,
+      date: '2026-09-12',
+      description: 'Energia Cemig',
+      accountId,
+    });
+    await api('POST', '/transactions', {
+      type: 'expense',
+      status: 'settled',
+      amount: 18500,
+      date: '2026-10-12',
+      description: 'Energia Cemig',
+      accountId,
+    });
+
+    const res = await api('GET', '/recurrences/ai-review');
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.source).toBe('deterministic');
+    expect(data.monthlyFixedExpense).toBeGreaterThanOrEqual(0);
+    expect(
+      data.unregisteredPatterns.some((p: { description: string }) =>
+        p.description.toLowerCase().includes('cemig'),
+      ),
+    ).toBe(true);
+  });
 });

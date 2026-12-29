@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { aiImportSuggestionSchema } from './ai';
 import { isoDateSchema, nameSchema } from './common';
 
-/** Tamanho máximo do texto de um extrato (2 MB). */
-export const IMPORT_MAX_CHARS = 2_000_000;
+/** Tamanho máximo do texto/base64 de um extrato ou print (4 MB). */
+export const IMPORT_MAX_CHARS = 4_000_000;
 
 const yearMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'mês no formato AAAA-MM');
 
@@ -29,8 +29,8 @@ const oneTargetMessage = {
 export const importPreviewBodySchema = z
   .object({
     ...importTarget,
-    format: z.enum(['ofx', 'csv', 'pdf']),
-    /** Conteúdo do arquivo como texto (ou base64 quando `format = 'pdf'`). */
+    format: z.enum(['ofx', 'csv', 'pdf', 'image']),
+    /** Conteúdo do arquivo como texto (ou base64 quando `format = 'pdf' | 'image'`). */
     content: z.string().min(1).max(IMPORT_MAX_CHARS),
     /** CSV em que a saída aparece como valor positivo (comum em fatura de cartão). */
     invert: z.boolean().default(false),

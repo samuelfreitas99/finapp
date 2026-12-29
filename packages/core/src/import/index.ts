@@ -347,6 +347,8 @@ export interface ReconcileEntry {
   date: ISODate;
   /** Com sinal: + entrada, − saída. */
   amount: Cents;
+  /** Descrição opcional usada apenas como desempate leve entre previstos próximos. */
+  description?: string;
 }
 
 export interface ReconcileCandidate extends ReconcileEntry {
@@ -357,6 +359,8 @@ export interface ReconcileCandidate extends ReconcileEntry {
    * dívida/carnê (correção por índice, juros de atraso, desconto). Aceita diferença no valor.
    */
   estimated: boolean;
+  /** Parcela de financiamento/dívida (aceita variação maior, ex.: Juros de Obra). */
+  isDebt?: boolean;
   /** Já veio de uma importação (tem `import_key`). */
   imported: boolean;
 }
@@ -377,15 +381,30 @@ export interface ReconcileMatch {
 const PLANNED_DAYS = 10;
 const SETTLED_DAYS = 2;
 const ESTIMATED_TOLERANCE = 0.3;
+const DEBT_TOLERANCE = 0.6;
 
 const dayDistance = (a: ISODate, b: ISODate) =>
   Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 
+function hasTokenOverlap(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  const tokensA = new Set(
+    normalizeText(a)
+      .split(/\s+/)
+      .filter((t) => t.length >= 4),
+  );
+  if (tokensA.size === 0) return false;
+  return normalizeText(b)
+    .split(/\s+/)
+    .some((t) => t.length >= 4 && tokensA.has(t));
+}
+
 /**
  * Conciliação do extrato com o que já existe na conta. Lançado à mão: mesmo valor até 2
  * dias. Previsto: mesmo valor até 10 dias (salário antes, boleto depois); se estimado, até 30%
- * de diferença. Mesmo sentido (entrada/saída) sempre. Cada lançamento existente casa com
- * um item só; prefere o já lançado, depois valor exato, depois a data mais próxima.
+ * de diferença (ou até 60% para parcelas de financiamento/dívida). Mesmo sentido (entrada/saída)
+ * sempre. Cada lançamento existente casa com um item só; prefere o já lançado, depois valor exato,
+ * bônus leve para descrição semelhante e a data mais próxima.
  * @see RN 8 (Importação)
  */
 export function reconcileStatement(
@@ -408,15 +427,16 @@ export function reconcileStatement(
       let ok: boolean;
       if (c.status === 'settled') ok = exact && days <= settledDays;
       else {
+        const tolerance = c.isDebt ? DEBT_TOLERANCE : ESTIMATED_TOLERANCE;
         const close =
           c.estimated &&
-          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <=
-            Math.abs(c.amount) * ESTIMATED_TOLERANCE;
+          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <= Math.abs(c.amount) * tolerance;
         ok = days <= plannedDays && (exact || close);
       }
       if (!ok) continue;
-      // Menor é melhor: já lançado < previsto; valor exato < aproximado; depois os dias.
-      const score = (c.status === 'settled' ? 0 : 1000) + (exact ? 0 : 100) + days;
+      const descBonus = hasTokenOverlap(entry.description, c.description) ? -25 : 0;
+      // Menor é melhor: já lançado < previsto; valor exato < aproximado; bônus de descrição; dias.
+      const score = (c.status === 'settled' ? 0 : 1000) + (exact ? 0 : 100) + descBonus + days;
       if (!best || score < best.score) best = { c, score };
     }
     if (!best) return null;

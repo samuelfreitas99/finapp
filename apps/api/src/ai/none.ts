@@ -12,6 +12,7 @@ export function createNoneAiProvider(): AiProvider {
     parseReceiptImage: async () => null,
     chatWithTools: async (): Promise<AiChatResponse> => ({ content: '', toolCalls: [] }),
     extractPdfRows: async () => [],
+    extractPdfImageRows: async () => [],
     summarizeInsights: async () => null,
   };
 }
