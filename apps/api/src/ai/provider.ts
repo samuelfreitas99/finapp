@@ -1,0 +1,87 @@
+import type { AiImportSuggestion } from '@finapp/shared';
+import type { AiProviderKind } from '../config';
+import type { RawPdfRow, RawQuickEntry } from './schemas';
+
+export type { AiImportSuggestion, AiProviderKind };
+
+export interface AiCategoryOption {
+  id: string;
+  name: string;
+  kind: 'income' | 'expense';
+}
+
+export interface AiImportLineInput {
+  id: string;
+  description: string;
+  amount: number;
+  type: 'income' | 'expense';
+  date: string;
+}
+
+export interface AiImportExample {
+  description: string;
+  categoryName: string;
+  type: 'income' | 'expense';
+}
+
+export interface AiToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface AiToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  tool_calls?: { function: { name: string; arguments: Record<string, unknown> } }[];
+}
+
+export interface AiChatResponse {
+  content: string;
+  toolCalls: AiToolCall[];
+}
+
+export interface AiLogger {
+  info?: (obj: object, msg?: string) => void;
+  warn?: (obj: object, msg?: string) => void;
+  error?: (obj: object, msg?: string) => void;
+}
+
+/**
+ * Interface desacoplada para provedores de IA (local via Ollama ou futuro provedor online,
+ * sempre opcional e desligado por padrão). Nenhuma operação escreve no banco diretamente.
+ * @see docs/decisoes.md › ADR-024
+ */
+export interface AiProvider {
+  readonly provider: AiProviderKind;
+  readonly model: string | null;
+  isEnabled(): boolean;
+  health(): Promise<boolean>;
+  suggestImportLines(
+    lines: readonly AiImportLineInput[],
+    categories: readonly AiCategoryOption[],
+    examples: readonly AiImportExample[],
+  ): Promise<AiImportSuggestion[]>;
+  parseQuickEntry(
+    text: string,
+    context: {
+      today: string;
+      accounts: readonly string[];
+      cards: readonly string[];
+      categories: readonly string[];
+      contacts: readonly string[];
+    },
+  ): Promise<RawQuickEntry | null>;
+  chatWithTools(
+    messages: readonly AiChatMessage[],
+    tools: readonly AiToolDefinition[],
+    opts?: { maxTokens?: number },
+  ): Promise<AiChatResponse>;
+  extractPdfRows(text: string): Promise<RawPdfRow[]>;
+  summarizeInsights(summaryData: Record<string, unknown>): Promise<string | null>;
+}

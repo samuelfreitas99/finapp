@@ -1,3 +1,4 @@
+import { createAiProvider } from './ai';
 import { buildApp } from './app';
 import { createAuth } from './auth/auth';
 import { createAdminInvite } from './cli/create-invite';
@@ -56,8 +57,14 @@ async function main() {
   }
 
   const push = db && config.push ? createPushSender(db, config.push) : null;
+  const ai = createAiProvider(config.ai, {
+    info: (obj, msg) => console.info(msg ?? 'ai', obj),
+    warn: (obj, msg) => console.warn(msg ?? 'ai', obj),
+    error: (obj, msg) => console.error(msg ?? 'ai', obj),
+  });
   const app = buildApp({
     push,
+    ai,
     webDist: process.env.WEB_DIST,
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
     ...(db && auth ? { db, auth } : {}),

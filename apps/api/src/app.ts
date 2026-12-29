@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
 import fastifyStatic from '@fastify/static';
 import { todayIn, type ISODate } from '@finapp/core';
-import type { HealthResponse } from '@finapp/shared';
+import type { AiStatus, HealthResponse } from '@finapp/shared';
 import Fastify, { type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
+import { createNoneAiProvider, type AiProvider } from './ai';
 import type { Auth } from './auth/auth';
 import type { Db } from './db/client';
 import { ApiError } from './http/errors';
@@ -34,7 +35,7 @@ import { spaceRoutes } from './modules/spaces/routes';
 import { reminderRoutes } from './modules/notifications/reminders';
 import { notificationRoutes } from './modules/notifications/routes';
 import type { PushSender } from './modules/notifications/push';
-import { registerAuth } from './plugins/auth';
+import { registerAuth, requireUser } from './plugins/auth';
 
 export interface AppOptions {
   /** Pasta com o build do front (apps/web/dist). Se existir, é servida em `/`. */
@@ -50,6 +51,8 @@ export interface AppOptions {
   redirectHosts?: string[];
   /** Envio de Web Push (null = desligado). */
   push?: PushSender | null;
+  /** Provedor de IA local opcional (padrão: `none`). */
+  ai?: AiProvider;
   /** "Hoje" (YYYY-MM-DD, America/Sao_Paulo). Injetável nos testes. */
   today?: () => ISODate;
 }
@@ -62,6 +65,7 @@ export function buildApp({
   appUrl = 'http://localhost:5174',
   today = () => todayIn(),
   push = null,
+  ai = createNoneAiProvider(),
   redirectHosts = [],
   passwordResetEmail = false,
 }: AppOptions = {}) {
@@ -107,6 +111,15 @@ export function buildApp({
 
   if (db && auth) {
     registerAuth(app, auth, appUrl);
+    app.get('/api/ai/status', { preHandler: requireUser }, async (): Promise<AiStatus> => {
+      const enabled = ai.isEnabled();
+      return {
+        enabled,
+        provider: ai.provider,
+        model: ai.model,
+        available: enabled ? await ai.health() : false,
+      };
+    });
     meRoutes(app, db, auth);
     inviteRoutes(app, db);
     notificationRoutes(app, db, push);
@@ -114,7 +127,7 @@ export function buildApp({
     spaceRoutes(app, db, today);
     rachaRoutes(app, db, today);
     spaceScoped(app, db, (scoped) => {
-      const ctx = { db, today };
+      const ctx = { db, today, ai };
       accountRoutes(scoped, ctx);
       categoryRoutes(scoped, ctx);
       transactionRoutes(scoped, ctx);
