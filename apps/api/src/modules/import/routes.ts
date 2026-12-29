@@ -8,6 +8,7 @@ import {
   findShiftedInstallmentPlan,
   importKeys,
   invoicePeriod,
+  isGenericRulePattern,
   isInvoicePaymentLine,
   matchCategoryRule,
   matchInvoiceCandidate,
@@ -17,7 +18,9 @@ import {
   parseOFX,
   reconcileStatement,
   replanCardInstallments,
+  stripStatementBoilerplate,
   suggestRulePattern,
+  trigramSimilarity,
   type ActiveCardPlanLike,
   type GapCandidate,
   type InvoiceCandidate,
@@ -37,7 +40,7 @@ import {
   type ImportRow,
 } from '@finapp/shared';
 import { z } from 'zod';
-import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { uuidv7 } from 'uuidv7';
 import {
@@ -757,10 +760,22 @@ export function importRoutes(
           hints: {},
         };
         const invoicePayment = cls.kind === 'invoice_payment';
+        const sourceCardHint =
+          !card && invoicePayment && !cls.hints.cardId && target.kind === 'account'
+            ? (spaceCards.find((c) => {
+                const cn = normalizeText(c.name);
+                const an = normalizeText(target.account.name);
+                return cn.length >= 3 && an.length >= 3 && (an.includes(cn) || cn.includes(an));
+              })?.id ?? null)
+            : null;
         const invCand =
           !card && invoicePayment && !matched
             ? matchInvoiceCandidate(
-                { date: e.date, amount: e.amount, cardIdHint: cls.hints.cardId ?? null },
+                {
+                  date: e.date,
+                  amount: e.amount,
+                  cardIdHint: cls.hints.cardId ?? sourceCardHint,
+                },
                 invoiceCandidates,
               )
             : null;
@@ -796,10 +811,11 @@ export function importRoutes(
         };
       });
 
-      // Categorização por histórico com pg_trgm para itens sem regra (12.7).
+      // Categorização por histórico sobre descrição limpa (sem prefixos bancários como "Transferência enviada pelo Pix").
       type HistoryHit = NonNullable<ImportRow['historySuggestion']>;
       const historyCache = new Map<string, HistoryHit | null>();
-      const toLookup: { cacheKey: string; type: 'income' | 'expense'; desc: string }[] = [];
+      const neededTypes = new Set<'income' | 'expense'>();
+      const toLookup: { cacheKey: string; type: 'income' | 'expense'; cleanDesc: string }[] = [];
       for (const item of preliminary) {
         if (
           item.rule ||
@@ -810,59 +826,115 @@ export function importRoutes(
         ) {
           continue;
         }
-        const cleaned = item.lookupDesc.trim();
-        if (cleaned.length < 3) continue;
-        const cacheKey = `${item.type}|${cleaned.toLowerCase()}`;
+        const cleanDesc = stripStatementBoilerplate(item.lookupDesc);
+        if (cleanDesc.length < 3 || isGenericRulePattern(cleanDesc)) continue;
+        const cacheKey = `${item.type}|${item.lookupDesc.trim().toLowerCase()}`;
         if (!historyCache.has(cacheKey)) {
           historyCache.set(cacheKey, null);
-          toLookup.push({ cacheKey, type: item.type, desc: cleaned });
+          neededTypes.add(item.type);
+          toLookup.push({ cacheKey, type: item.type, cleanDesc });
         }
       }
       if (toLookup.length > 0) {
+        const histByType = new Map<
+          'income' | 'expense',
+          {
+            categoryId: string;
+            categoryName: string;
+            description: string;
+            clean: string;
+            tokens: Set<string>;
+          }[]
+        >();
+        const meaningfulTokens = (clean: string) =>
+          new Set(
+            clean
+              .replace(/[^a-z0-9]+/g, ' ')
+              .split(/\s+/)
+              .filter((t) => t.length >= 3 && !/^\d+$/.test(t)),
+          );
         await Promise.all(
-          toLookup.map(async ({ cacheKey, type, desc }) => {
-            const res = await db.execute(sql`
-              SELECT
-                t.category_id AS "categoryId",
-                c.name AS "categoryName",
-                t.description AS "matchedDescription",
-                similarity(lower(t.description), lower(${desc})) AS "similarity",
-                count(*) OVER (PARTITION BY t.category_id)::int AS "matchCount"
-              FROM transactions t
-              INNER JOIN categories c ON c.id = t.category_id
-              WHERE t.space_id = ${spaceId}
-                AND t.deleted_at IS NULL
-                AND t.type = ${type}
-                AND t.category_id IS NOT NULL
-                AND c.deleted_at IS NULL
-                AND c.archived_at IS NULL
-                AND c.is_system = false
-                AND similarity(lower(t.description), lower(${desc})) >= 0.5
-              ORDER BY "similarity" DESC, t.date DESC
-              LIMIT 1
-            `);
-            const hit = res.rows[0] as
-              | {
-                  categoryId: string;
-                  categoryName: string;
-                  matchedDescription: string;
-                  similarity: number | string;
-                  matchCount: number | string;
-                }
-              | undefined;
-            if (hit) {
-              const count = Number(hit.matchCount);
-              historyCache.set(cacheKey, {
-                categoryId: hit.categoryId,
-                categoryName: hit.categoryName,
-                matchedDescription: hit.matchedDescription,
-                similarity: Number(hit.similarity),
-                matchCount: count,
-                suggestRule: count >= 3,
-              });
-            }
+          [...neededTypes].map(async (type) => {
+            const rowsHist = await db
+              .select({
+                categoryId: categories.id,
+                categoryName: categories.name,
+                description: transactions.description,
+              })
+              .from(transactions)
+              .innerJoin(categories, eq(categories.id, transactions.categoryId))
+              .where(
+                and(
+                  eq(transactions.spaceId, spaceId),
+                  isNull(transactions.deletedAt),
+                  eq(transactions.type, type),
+                  eq(transactions.status, 'settled'),
+                  isNull(categories.deletedAt),
+                  isNull(categories.archivedAt),
+                  eq(categories.isSystem, false),
+                ),
+              )
+              .orderBy(desc(transactions.date))
+              .limit(500);
+            histByType.set(
+              type,
+              rowsHist
+                .map((r) => {
+                  const clean = stripStatementBoilerplate(r.description);
+                  return {
+                    categoryId: r.categoryId,
+                    categoryName: r.categoryName,
+                    description: r.description,
+                    clean,
+                    tokens: meaningfulTokens(clean),
+                  };
+                })
+                .filter((r) => r.clean.length >= 3 && !isGenericRulePattern(r.clean)),
+            );
           }),
         );
+        for (const { cacheKey, type, cleanDesc } of toLookup) {
+          const candidates = histByType.get(type) ?? [];
+          const qTokens = meaningfulTokens(cleanDesc);
+          let best:
+            | {
+                categoryId: string;
+                categoryName: string;
+                matchedDescription: string;
+                similarity: number;
+              }
+            | undefined;
+          const catCounts = new Map<string, number>();
+          for (const cand of candidates) {
+            const sim = trigramSimilarity(cleanDesc, cand.clean);
+            if (sim < 0.55) continue;
+            let sharedToken = false;
+            for (const t of qTokens) {
+              if (cand.tokens.has(t)) {
+                sharedToken = true;
+                break;
+              }
+            }
+            if (!sharedToken && sim < 0.65) continue;
+            catCounts.set(cand.categoryId, (catCounts.get(cand.categoryId) ?? 0) + 1);
+            if (!best || sim > best.similarity) {
+              best = {
+                categoryId: cand.categoryId,
+                categoryName: cand.categoryName,
+                matchedDescription: cand.description,
+                similarity: sim,
+              };
+            }
+          }
+          if (best) {
+            const count = catCounts.get(best.categoryId) ?? 1;
+            historyCache.set(cacheKey, {
+              ...best,
+              matchCount: count,
+              suggestRule: count >= 3,
+            });
+          }
+        }
       }
 
       const rows: ImportRow[] = preliminary.map(
@@ -1831,7 +1903,7 @@ export function importRoutes(
       )
         continue;
       const pattern = suggestRulePattern(item.description);
-      if (pattern.length < 2) continue;
+      if (pattern.length < 2 || isGenericRulePattern(pattern)) continue;
       const rule = await db
         .insert(categoryRules)
         .values({ spaceId, pattern, categoryId: item.categoryId, createdBy: userId })
@@ -1949,6 +2021,12 @@ export function importRoutes(
       throw badRequest('invalid_category', 'Escolha uma categoria comum e ativa.');
     }
     const pattern = normalizeText(body.pattern);
+    if (isGenericRulePattern(pattern)) {
+      throw badRequest(
+        'generic_rule_pattern',
+        'Esse trecho é genérico demais (use o nome do estabelecimento ou pessoa, não "Pix enviado" ou "Compra no débito").',
+      );
+    }
     const [row] = await db
       .insert(categoryRules)
       .values({ spaceId, pattern, categoryId: category.id, createdBy: currentUser(request).id })
