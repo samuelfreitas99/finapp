@@ -16,9 +16,16 @@ const MONTH_PT: Record<string, string> = {
 };
 
 const IGNORE_RE =
-  /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|em\s+conta|bloqueado)|total\s+(de\s+(entradas|saidas)|da\s+fatura)|pagamento\s+minimo|valor\s+total|limite\s+(total|disponivel)|encargos|iof\s+total|resumo\s+d|extrato\s+(de|emitido|conta)|pagina\s+\d+|agencia|conta\s+corrente|titular|cnpj|cpf)\b/i;
+  /\b(saldo\s+(anterior|atual|final|(?:do\s+)?dia|disponivel|em\s+conta|bloqueado)|total\s+(de\s+(entradas|saidas)|da\s+fatura)|pagamento\s+minimo|valor\s+total|limite\s+(total|disponivel)|encargos|iof\s+total|resumo\s+d|extrato\s+(de|emitido|conta)|pagina\s+\d+|agencia|conta\s+corrente|titular|cnpj|cpf)\b/i;
 
-const BALANCE_LINE_RE = /\bsaldo\s+(atual|final|do\s+dia|disponivel)\b/i;
+const BALANCE_LINE_RE = /\bsaldo\s+(atual|final|(?:do\s+)?dia|disponivel)\b/i;
+
+function updateBalance(current: LedgerBalance | null, next: LedgerBalance): LedgerBalance {
+  if (!current) return next;
+  if (next.date && (!current.date || next.date >= current.date)) return next;
+  if (!next.date && !current.date) return next;
+  return current;
+}
 
 function parseBrlCents(raw: string): number | null {
   let cleaned = raw.replace(/r\$/gi, '').replace(/\s+/g, '').trim();
@@ -80,16 +87,20 @@ export function parseBrazilianPdfStatement(
     .filter((l) => l.length >= 2);
 
   const dateGroup = String.raw`(\d{2}\/\d{2}(?:\/\d{2,4})?|\d{2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\s+\d{4})?)`;
+  const timeOpt = String.raw`(?:\s*-\s*\d{2}:\d{2}:\d{2})?`;
   const amountGroup = String.raw`(\(?[+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[DC+-]?\)?)`;
 
   // Duas colunas numéricas no fim da linha (ex.: Caixa/BB/Itaú: "<valor> D <saldo> C").
-  const twoColRe = new RegExp(`^${dateGroup}\\s+(.+?)\\s+${amountGroup}\\s+${amountGroup}$`, 'i');
+  const twoColRe = new RegExp(
+    `^${dateGroup}${timeOpt}\\s+(.+?)\\s+${amountGroup}\\s+${amountGroup}$`,
+    'i',
+  );
   // Uma coluna numérica no fim da linha (ex.: Nubank/Mercado Pago/Inter).
-  const oneColRe = new RegExp(`^${dateGroup}\\s+(.+?)\\s+${amountGroup}$`, 'i');
+  const oneColRe = new RegExp(`^${dateGroup}${timeOpt}\\s+(.+?)\\s+${amountGroup}$`, 'i');
   const onlyDateRe = new RegExp(`^${dateGroup}$`, 'i');
   const onlyAmountRe = new RegExp(`^${amountGroup}$`, 'i');
   const inlineDateRe = new RegExp(dateGroup, 'i');
-  const inlineAmountRe = new RegExp(amountGroup, 'i');
+  const allAmountsRe = new RegExp(amountGroup, 'gi');
 
   const entries: StatementEntry[] = [];
   let explicitBalance: LedgerBalance | null = null;
@@ -98,15 +109,18 @@ export function parseBrazilianPdfStatement(
 
   for (const line of lines) {
     if (BALANCE_LINE_RE.test(line)) {
-      const am = inlineAmountRe.exec(line);
-      if (am?.[1]) {
-        const bal = parseBrlCents(am[1]);
-        if (bal !== null) {
-          const dm = inlineDateRe.exec(line);
-          const date = dm?.[1] ? normalizeDate(dm[1], referenceYear) : null;
-          lastBalanceDate = date ?? lastBalanceDate;
-          explicitBalance = { amount: bal, date: lastBalanceDate };
-        }
+      const dm = inlineDateRe.exec(line);
+      const date = dm?.[1] ? normalizeDate(dm[1], referenceYear) : null;
+      if (date) lastBalanceDate = date;
+      const parsedAmounts = [...line.matchAll(allAmountsRe)]
+        .map((m) => (m[1] ? parseBrlCents(m[1]) : null))
+        .filter((v): v is number => v !== null);
+      const bal = parsedAmounts.at(-1);
+      if (bal !== undefined) {
+        explicitBalance = updateBalance(explicitBalance, {
+          amount: bal,
+          date: date ?? lastBalanceDate,
+        });
       }
       continue;
     }
@@ -125,7 +139,7 @@ export function parseBrazilianPdfStatement(
       entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
       if (runningBal !== null) {
         lastBalanceDate = date;
-        ledgerBalance = { amount: runningBal, date };
+        ledgerBalance = updateBalance(ledgerBalance, { amount: runningBal, date });
       }
       continue;
     }

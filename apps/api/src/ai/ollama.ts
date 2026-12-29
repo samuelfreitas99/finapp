@@ -11,8 +11,8 @@ import type {
   AiToolDefinition,
 } from './provider';
 import {
+  parseRawPdfRows,
   rawImportSuggestionsSchema,
-  rawPdfRowsSchema,
   rawQuickEntrySchema,
   type RawPdfRow,
   type RawQuickEntry,
@@ -542,12 +542,11 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
         'extractPdfRows',
       );
       if (!res?.message?.content) return [];
-      const parsed = rawPdfRowsSchema.safeParse(parseJsonSafe(res.message.content));
-      if (!parsed.success) {
-        log.warn?.({ task: 'extractPdfRows' }, 'resposta JSON da IA inválida');
-        return [];
+      const rows = parseRawPdfRows(parseJsonSafe(res.message.content));
+      if (rows.length === 0) {
+        log.warn?.({ task: 'extractPdfRows' }, 'resposta JSON da IA sem lançamentos válidos');
       }
-      return parsed.data.rows;
+      return rows;
     },
 
     async extractPdfImageRows(
@@ -606,12 +605,15 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
           'extractPdfImageRows',
         );
         if (!res?.message?.content) continue;
-        const parsed = rawPdfRowsSchema.safeParse(parseJsonSafe(res.message.content));
-        if (!parsed.success) {
-          log.warn?.({ task: 'extractPdfImageRows' }, 'resposta JSON da IA inválida');
+        const rows = parseRawPdfRows(parseJsonSafe(res.message.content));
+        if (rows.length === 0) {
+          log.warn?.(
+            { task: 'extractPdfImageRows' },
+            'resposta JSON da IA sem lançamentos válidos',
+          );
           continue;
         }
-        allRows.push(...parsed.data.rows);
+        allRows.push(...rows);
       }
       return allRows;
     },

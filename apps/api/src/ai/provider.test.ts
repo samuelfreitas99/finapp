@@ -9,6 +9,7 @@ import {
   createOllamaAiProvider,
   maskSensitiveText,
 } from './index';
+import { parseRawPdfRows } from './schemas';
 
 const appUrl = 'http://localhost:5174';
 
@@ -174,6 +175,22 @@ describe('AI provider layer (15.2)', () => {
       fetchImpl: abortFetch as typeof fetch,
     });
     expect(await aiTimeout.summarizeInsights({ total: 100 })).toBeNull();
+  });
+
+  it('parseRawPdfRows keeps valid entries even when SALDO DIA 0,00 rows are present', () => {
+    const rows = parseRawPdfRows({
+      rows: [
+        { date: '2026-11-10', description: 'SALDO DIA', signedAmountCents: 0 },
+        { date: '2026-11-10', description: 'DEBITO PRESTACAO HAB', signedAmountCents: -52555 },
+        { date: 'invalid-date', description: 'Lixo', signedAmountCents: -100 },
+        { date: '2026-11-09', description: 'SALDO DO DIA', signedAmountCents: 53237 },
+        { date: '2026-11-07', description: 'CRED PIX CHAVE', signedAmountCents: 52600 },
+      ],
+    });
+    expect(rows).toEqual([
+      { date: '2026-11-10', description: 'DEBITO PRESTACAO HAB', signedAmountCents: -52555 },
+      { date: '2026-11-07', description: 'CRED PIX CHAVE', signedAmountCents: 52600 },
+    ]);
   });
 
   it.skipIf(!testDatabaseUrl)(

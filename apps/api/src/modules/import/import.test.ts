@@ -938,4 +938,80 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect(pre.rows[1].categoryId).toBeNull();
     expect(pre.rows[1].historySuggestion).toBeNull();
   });
+
+  it('reconciles a debt installment planned on Nubank when debited in Caixa statement and settles on Caixa', async () => {
+    const nubank = (
+      await api('POST', '/accounts', {
+        name: 'Nubank Cross',
+        type: 'checking',
+        initialBalance: 200000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+    const caixa = (
+      await api('POST', '/accounts', {
+        name: 'Caixa Cross',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+    const debtRes = await api('POST', '/debts', {
+      name: 'Apto Cross',
+      direction: 'i_owe',
+      kind: 'property',
+      completionDate: '2026-12-31',
+      paymentAccountId: nubank.id,
+      phases: [
+        {
+          name: 'Juros de obra',
+          system: 'variable',
+          firstDueDate: '2026-10-10',
+          endsAtCompletion: true,
+          values: [{ month: '2026-10', amount: 48363 }],
+        },
+      ],
+    });
+    expect(debtRes.statusCode).toBe(201);
+    const debt = debtRes.json();
+    const instId = debt.installments[0].id as string;
+
+    const csv = ['Data;Descrição;Valor', '10/10/2026;DEBITO PRESTACAO HAB;-525,55'].join('\n');
+    const pre = (
+      await api('POST', '/import/preview', { accountId: caixa.id, format: 'csv', content: csv })
+    ).json();
+    expect(pre.rows[0].match).toMatchObject({
+      kind: 'planned',
+      accountName: 'Nubank Cross',
+      amount: 48363,
+    });
+
+    const row = pre.rows[0];
+    const commitRes = (
+      await api('POST', '/import/commit', {
+        accountId: caixa.id,
+        items: [
+          {
+            date: row.date,
+            type: row.type,
+            amount: row.amount,
+            description: row.description,
+            importKey: row.importKey,
+            categoryId: null,
+            saveRule: false,
+            matchId: row.match.id,
+          },
+        ],
+      })
+    ).json();
+    expect(commitRes.confirmed).toBe(1);
+
+    // Saldo descontado na Caixa (não no Nubank) e parcela marcada como paga!
+    expect((await api('GET', `/accounts/${caixa.id}`)).json().balance).toBe(100000 - 52555);
+    expect((await api('GET', `/accounts/${nubank.id}`)).json().balance).toBe(200000);
+    const debtAfter = (await api('GET', `/debts/${debt.id}`)).json();
+    const instAfter = debtAfter.installments.find((i: { id: string }) => i.id === instId);
+    expect(instAfter.status).toBe('paid');
+    expect(instAfter.paidAmount).toBe(52555);
+  });
 });

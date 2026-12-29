@@ -84,6 +84,31 @@ describe('parseBrazilianPdfStatement (15.8)', () => {
     expect(res.ledgerBalance).toEqual({ amount: 100137, date: '2026-11-10' });
   });
 
+  it('parses real Caixa OCR layout with timestamps, SALDO DIA and newest-first order', () => {
+    const caixaOcr = [
+      'CAIXA',
+      'Extrato por período',
+      'SALDO ANTERIOR R$ 6,37 C',
+      'Lançamentos Nr. Doc Histórico/Complemento Favorecido CPF/CNPJ Valor Saldo',
+      '10/11/2026 - 00:00:00 000000 SALDO DIA 0,00 C 6,82 C',
+      '10/11/2026 - 05:15:37 000000 DEBITO PRESTACAO HAB 525,55 D 6,82 C',
+      '09/11/2026 - 00:00:00 000000 SALDO DIA 0,00 C 532,37 C',
+      '07/11/2026 - 15:13:11 071513 CRED PIX CHAVE Fulano ***.111.222*** 526,00 C 532,37 C',
+    ].join('\n');
+
+    const res = parseBrazilianPdfStatement(caixaOcr, 2026);
+    expect(res.entries).toEqual([
+      { date: '2026-11-10', description: 'DEBITO PRESTACAO HAB', amount: -52555, fitId: null },
+      {
+        date: '2026-11-07',
+        description: 'CRED PIX CHAVE Fulano ***.111.222***',
+        amount: 52600,
+        fitId: null,
+      },
+    ]);
+    expect(res.ledgerBalance).toEqual({ amount: 682, date: '2026-11-10' });
+  });
+
   it('ignores unknown layouts cleanly returning empty array so AI fallback can trigger', () => {
     const res = parseBrazilianPdfStatement('Documento sem formato tabular conhecido.', 2026);
     expect(res.entries).toEqual([]);

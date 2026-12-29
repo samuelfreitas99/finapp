@@ -14,7 +14,7 @@ RUN pnpm --filter @finapp/web --filter @finapp/api build
 
 FROM node:22-alpine
 WORKDIR /app
-RUN apk add --no-cache poppler-utils
+RUN apk add --no-cache poppler-utils tesseract-ocr tesseract-ocr-data-por
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \

@@ -135,6 +135,8 @@ export const importRowSchema = z.object({
       description: z.string(),
       date: isoDateSchema,
       amount: z.int(),
+      /** Nome da outra conta quando o previsto estava cadastrado em conta diferente (ex.: Nubank → Caixa). */
+      accountName: z.string().nullable().optional(),
     })
     .nullable(),
 });

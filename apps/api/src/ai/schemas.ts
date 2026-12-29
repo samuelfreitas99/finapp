@@ -41,16 +41,36 @@ export const rawQuickEntrySchema = z.object({
 });
 export type RawQuickEntry = z.infer<typeof rawQuickEntrySchema>;
 
-export const rawPdfRowsSchema = z.object({
-  rows: z.array(
-    z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      description: z.string().trim().min(1).max(240),
-      signedAmountCents: z
-        .number()
-        .int()
-        .refine((n) => n !== 0),
-    }),
-  ),
+export const rawPdfRowSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  description: z.string().trim().min(1).max(240),
+  signedAmountCents: z
+    .number()
+    .int()
+    .refine((n) => n !== 0),
 });
-export type RawPdfRow = z.infer<typeof rawPdfRowsSchema>['rows'][number];
+
+export const rawPdfRowsSchema = z.object({
+  rows: z.array(rawPdfRowSchema),
+});
+export type RawPdfRow = z.infer<typeof rawPdfRowSchema>;
+
+const BALANCE_DESC_RE = /\bsaldo\s+(anterior|atual|final|(?:do\s+)?dia|disponivel)\b/i;
+
+/**
+ * Valida cada linha individualmente para que uma linha de saldo (`SALDO DIA 0,00`) ou
+ * ruído isolado devolvido pela IA nunca invalide o restante do extrato.
+ */
+export function parseRawPdfRows(input: unknown): RawPdfRow[] {
+  if (!input || typeof input !== 'object') return [];
+  const rawList = (input as { rows?: unknown }).rows;
+  if (!Array.isArray(rawList)) return [];
+  const valid: RawPdfRow[] = [];
+  for (const item of rawList) {
+    const parsed = rawPdfRowSchema.safeParse(item);
+    if (!parsed.success) continue;
+    if (BALANCE_DESC_RE.test(parsed.data.description)) continue;
+    valid.push(parsed.data);
+  }
+  return valid;
+}
