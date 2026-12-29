@@ -1,6 +1,6 @@
 # Roadmap e progresso
 
-**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 14** (Fases 11, 12 e 13 concluídas! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
+**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 15** (Fases 11–14 concluídas! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
 
 Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arquitetura.md, API = api.md, DS = design.md.
 
@@ -134,7 +134,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 14.1 Início revisado ("Precisa da sua atenção", gastos por categoria, menor saldo previsto)
 - [x] 14.2 Tela "Compromissos" por mês e Parcelamentos com filtros
 - [x] 14.3 Planejamento: itens do mês, gasto médio do cartão, pior caso do imóvel
-- [ ] 14.4 Lançamentos: filtro de atrasados e seleção múltipla
+- [x] 14.4 Lançamentos: filtro de atrasados e seleção múltipla
 
 ## Fase 15: IA local (opcional, ADR-024)
 - [ ] 15.1 Ollama no compose (perfil `ai`, CPU limitada) + medição no servidor
@@ -280,3 +280,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 14.1: Início revisado (`lowestProjectedBalance` no core; `buildDashboard` usa `totalsByMonth` por competência para Entradas/Saídas e `topCategories` top 5 igual aos Relatórios, além de `overBudget` e `lowestBalance60d`); `Home.tsx` reorganizado nas 6 seções (Hero, "Precisa da sua atenção", Próximos 7 dias, Cartões e dívidas, Gastos por categoria + resumo mensal, Menor saldo previsto em 60 dias).
 - 28/12/2026: 14.2: `GET /commitments?from=&to=` agregando faturas (com parcelas dentro), carnês, dívidas e fixas; tela `/compromissos` (`CommitmentsPage.tsx`) com seção Atrasados no topo, agrupamento por mês e filtros em chips; `PlansPage.tsx` com resumo mensal, filtros por situação/cartão/conta e ordenação ("Termina primeiro", "Maior parcela").
 - 28/12/2026: 14.3: Planejamento mais honesto (`averageSpotCardSpend` e `applyPropertyWorstCase` no core; `GET /projection` e `GET /projection/month/:ym` aceitam `includeCardAverage` e `propertyWorstCase`; `PlanningPage` com opção "Incluir gasto médio do cartão" ligada por padrão, opção "Pior caso do imóvel" quando aplicável, selo "Estimado" nos itens e seção recolhida "Como calculamos").
+- 28/12/2026: 14.4: Lançamentos com filtro "Atrasados" (`GET /transactions?overdue=true` e `?atrasados=1`) e seleção múltipla (`POST /transactions/batch` com confirmar, trocar categoria e excluir em lote). **Fase 14 concluída.**

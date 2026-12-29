@@ -38,6 +38,7 @@ import type {
   AuditItem,
   BalanceCheck,
   BalanceCheckBody,
+  BatchTransactionsBody,
   CatchUpStatus,
   CategoryRule,
   CommitmentsResponse,
@@ -196,6 +197,7 @@ export interface TransactionFilters {
   categoryId?: string;
   type?: string;
   status?: string;
+  overdue?: string;
   q?: string;
 }
 
@@ -301,6 +303,26 @@ export function useSettleTransaction() {
     mutationFn: ({ id, ...body }: SettleTransactionBody & { id: string }) =>
       api<Transaction>(spacePath(spaceId, `/transactions/${id}/settle`), { method: 'POST', body }),
     onSuccess: invalidate,
+  });
+}
+
+export function useBatchTransactions() {
+  const spaceId = useSpaceId();
+  const invalidateMoney = useInvalidateMoney();
+  const invalidateCards = useInvalidateCards();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: BatchTransactionsBody) =>
+      api<{ affected: number }>(spacePath(spaceId, '/transactions/batch'), {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: () =>
+      Promise.all([
+        invalidateMoney(),
+        invalidateCards(),
+        qc.invalidateQueries({ queryKey: debtKeys(spaceId) }),
+      ]),
   });
 }
 

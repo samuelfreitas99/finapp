@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { PAYMENT_METHODS, TRANSACTION_STATUSES, TRANSACTION_TYPES } from '../enums';
-import { centsSchema, isoDateSchema, nameSchema, positiveCentsSchema } from './common';
+import {
+  centsSchema,
+  isoDateSchema,
+  nameSchema,
+  positiveCentsSchema,
+  queryBooleanSchema,
+} from './common';
 
 const notesSchema = z.string().trim().max(2000);
 const counterpartySchema = z.string().trim().min(1).max(120);
@@ -101,6 +107,18 @@ export const convertToInvoicePaymentBodySchema = z.object({
 });
 export type ConvertToInvoicePaymentBody = z.infer<typeof convertToInvoicePaymentBodySchema>;
 
+/** Ação em lote sobre vários lançamentos (`POST /transactions/batch`, 14.4). */
+export const batchTransactionsBodySchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('settle'), ids: z.array(z.uuid()).min(1).max(200) }),
+  z.object({ action: z.literal('delete'), ids: z.array(z.uuid()).min(1).max(200) }),
+  z.object({
+    action: z.literal('categorize'),
+    ids: z.array(z.uuid()).min(1).max(200),
+    categoryId: z.uuid().nullable(),
+  }),
+]);
+export type BatchTransactionsBody = z.infer<typeof batchTransactionsBodySchema>;
+
 /**
  * Corpo de `POST /adjustments`: informe o saldo real da conta numa data; o ajuste é a
  * diferença para o saldo efetivado calculado até essa data.
@@ -122,6 +140,8 @@ export const listTransactionsQuerySchema = z.object({
   categoryId: z.uuid().optional(),
   type: z.enum(TRANSACTION_TYPES).optional(),
   status: z.enum(TRANSACTION_STATUSES).optional(),
+  /** Quando true, lista só previstos de conta já vencidos (em qualquer mês, 14.4). */
+  overdue: queryBooleanSchema,
   paymentMethod: z.enum(PAYMENT_METHODS).optional(),
   tag: z.uuid().optional(),
   /** Busca na descrição, observações e contraparte do Pix. */

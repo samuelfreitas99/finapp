@@ -2,16 +2,19 @@ import { addYearMonths } from '@finapp/core';
 import type { Transaction } from '@finapp/shared';
 import {
   ArrowLeftRight,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   ListOrdered,
   Plus,
   Scale,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
+import { useToast } from '../../components/Toast';
 import { categoryIcon } from '../../lib/category-icons';
 import { currentMonth, dayLabel, monthLabel, monthRange, today } from '../../lib/dates';
 import { money } from '../../lib/format';
@@ -19,6 +22,7 @@ import { useHiddenValues } from '../../lib/hidden-values';
 import { transactionHref } from '../../lib/links';
 import {
   useAccounts,
+  useBatchTransactions,
   useCards,
   useCategories,
   useTransactions,
@@ -27,10 +31,11 @@ import {
 import { ConfirmPlanned } from './ConfirmPlanned';
 import { errorText } from './EntryForm';
 
-type Filter = 'all' | 'expense' | 'income' | 'transfer' | 'planned' | 'receivable';
+type Filter = 'all' | 'overdue' | 'expense' | 'income' | 'transfer' | 'planned' | 'receivable';
 
 const FILTERS: { value: Filter; label: string }[] = [
   { value: 'all', label: 'Todos' },
+  { value: 'overdue', label: 'Atrasados' },
   { value: 'expense', label: 'Despesas' },
   { value: 'income', label: 'Receitas' },
   { value: 'transfer', label: 'Transferências' },
@@ -51,15 +56,18 @@ function toneOf(t: Transaction) {
 }
 
 export function TransactionsPage() {
+  const toast = useToast();
   const [params] = useSearchParams();
   const paramMonth = params.get('mes');
   const paramTipo = params.get('tipo');
-  const initialFilter: Filter =
-    paramTipo === 'expense' ||
-    paramTipo === 'income' ||
-    paramTipo === 'transfer' ||
-    paramTipo === 'planned' ||
-    paramTipo === 'receivable'
+  const paramOverdue = params.get('atrasados') === '1';
+  const initialFilter: Filter = paramOverdue
+    ? 'overdue'
+    : paramTipo === 'expense' ||
+        paramTipo === 'income' ||
+        paramTipo === 'transfer' ||
+        paramTipo === 'planned' ||
+        paramTipo === 'receivable'
       ? paramTipo
       : 'all';
   const [month, setMonth] = useState(
@@ -73,8 +81,14 @@ export function TransactionsPage() {
   const q = useDeferredValue(search.trim());
   const { hidden } = useHiddenValues();
 
+  // Modo de seleção múltipla (14.4).
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkCategory, setBulkCategory] = useState<string>('');
+  const batch = useBatchTransactions();
+
   const filters: TransactionFilters = {
-    ...monthRange(month),
+    ...(filter === 'overdue' ? { overdue: 'true' } : monthRange(month)),
     ...(source.startsWith('card:')
       ? { cardId: source.slice('card:'.length) }
       : { accountId: source }),
@@ -106,8 +120,12 @@ export function TransactionsPage() {
     [categories.data],
   );
 
-  const items = (list.data?.pages.flatMap((p) => p.items) ?? []).filter(
-    (t) => filter !== 'transfer' || t.transferId,
+  const items = useMemo(
+    () =>
+      (list.data?.pages.flatMap((p) => p.items) ?? []).filter(
+        (t) => filter !== 'transfer' || t.transferId,
+      ),
+    [list.data, filter],
   );
   const days = new Map<string, Transaction[]>();
   for (const t of items) days.set(t.date, [...(days.get(t.date) ?? []), t]);
@@ -116,39 +134,86 @@ export function TransactionsPage() {
   const income = items.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
   const expense = items.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedItems = useMemo(
+    () => items.filter((t) => selectedSet.has(t.id)),
+    [items, selectedSet],
+  );
+  const hasPlannedSelected = selectedItems.some((t) => t.status === 'planned' && !t.invoiceId);
+
+  const toggleId = (id: string) =>
+    setSelectedIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+
+  const clearSelection = () => {
+    setSelectedIds([]);
+    setSelecting(false);
+    setBulkCategory('');
+  };
+
+  const runBatch = (
+    body:
+      | { action: 'settle'; ids: string[] }
+      | { action: 'delete'; ids: string[] }
+      | { action: 'categorize'; ids: string[]; categoryId: string | null },
+    msg: (n: number) => string,
+  ) => {
+    batch.mutate(body, {
+      onSuccess: (r) => {
+        toast({ text: msg(r.affected) });
+        clearSelection();
+      },
+    });
+  };
+
   return (
     <>
       <PageHeader
         title="Lançamentos"
         action={
-          <Link to="/lancar" className="btn btn--primary">
-            <Plus size={18} aria-hidden="true" />
-            Lançar
-          </Link>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={selecting}
+              onClick={() => {
+                if (selecting) clearSelection();
+                else setSelecting(true);
+              }}
+            >
+              <CheckSquare size={18} aria-hidden="true" />
+              {selecting ? 'Cancelar' : 'Selecionar'}
+            </button>
+            <Link to="/lancar" className="btn btn--primary">
+              <Plus size={18} aria-hidden="true" />
+              Lançar
+            </Link>
+          </div>
         }
       />
 
-      <div className="month-nav" role="group" aria-label="Mês">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Mês anterior"
-          onClick={() => setMonth((m) => addYearMonths(m, -1))}
-        >
-          <ChevronLeft size={20} aria-hidden="true" />
-        </button>
-        <span className="month-nav__label" aria-live="polite">
-          {monthLabel(month)}
-        </span>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Próximo mês"
-          onClick={() => setMonth((m) => addYearMonths(m, 1))}
-        >
-          <ChevronRight size={20} aria-hidden="true" />
-        </button>
-      </div>
+      {filter !== 'overdue' && (
+        <div className="month-nav" role="group" aria-label="Mês">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Mês anterior"
+            onClick={() => setMonth((m) => addYearMonths(m, -1))}
+          >
+            <ChevronLeft size={20} aria-hidden="true" />
+          </button>
+          <span className="month-nav__label" aria-live="polite">
+            {monthLabel(month)}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Próximo mês"
+            onClick={() => setMonth((m) => addYearMonths(m, 1))}
+          >
+            <ChevronRight size={20} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       <div className="search">
         <Search size={18} aria-hidden="true" />
@@ -169,7 +234,10 @@ export function TransactionsPage() {
             type="button"
             className="chip"
             aria-pressed={filter === f.value}
-            onClick={() => setFilter(f.value)}
+            onClick={() => {
+              setFilter(f.value);
+              setSelectedIds([]);
+            }}
           >
             {f.label}
           </button>
@@ -222,6 +290,115 @@ export function TransactionsPage() {
         </select>
       </div>
 
+      {selecting && (
+        <section className="card card--pad stack" aria-label="Ações em lote">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
+            }}
+          >
+            <strong>
+              {selectedIds.length} {selectedIds.length === 1 ? 'selecionado' : 'selecionados'}
+            </strong>
+            <div className="form-actions">
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => setSelectedIds(items.map((t) => t.id))}
+              >
+                Selecionar todos ({items.length})
+              </button>
+              {selectedIds.length > 0 && (
+                <button type="button" className="btn btn--ghost" onClick={() => setSelectedIds([])}>
+                  Limpar
+                </button>
+              )}
+            </div>
+          </div>
+          {batch.isError && (
+            <p className="alert alert--error" role="alert">
+              {errorText(batch.error)}
+            </p>
+          )}
+          {selectedIds.length > 0 && (
+            <div className="stack">
+              <div className="form-actions">
+                {hasPlannedSelected && (
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={batch.isPending}
+                    onClick={() =>
+                      runBatch(
+                        { action: 'settle', ids: selectedIds },
+                        (n) => `${n} lançamentos confirmados.`,
+                      )
+                    }
+                  >
+                    Confirmar previstos
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--danger"
+                  disabled={batch.isPending}
+                  onClick={() => {
+                    if (!window.confirm(`Excluir ${selectedIds.length} lançamentos selecionados?`))
+                      return;
+                    runBatch(
+                      { action: 'delete', ids: selectedIds },
+                      (n) => `${n} lançamentos excluídos.`,
+                    );
+                  }}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
+                  Excluir
+                </button>
+              </div>
+              <div className="field-row">
+                <select
+                  className="input"
+                  aria-label="Nova categoria em lote"
+                  value={bulkCategory}
+                  onChange={(e) => setBulkCategory(e.target.value)}
+                >
+                  <option value="">Trocar categoria para…</option>
+                  <option value="__none__">Sem categoria</option>
+                  {(categories.data ?? [])
+                    .filter((c) => !c.isSystem && !c.archived)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.kind === 'income' ? 'receita' : 'despesa'})
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={batch.isPending || !bulkCategory}
+                  onClick={() =>
+                    runBatch(
+                      {
+                        action: 'categorize',
+                        ids: selectedIds,
+                        categoryId: bulkCategory === '__none__' ? null : bulkCategory,
+                      },
+                      (n) => `Categoria atualizada em ${n} lançamentos.`,
+                    )
+                  }
+                >
+                  Aplicar categoria
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {list.isSuccess && items.length > 0 && filter === 'all' && (
         <div className="month-summary">
           <div className="card card--pad">
@@ -248,11 +425,13 @@ export function TransactionsPage() {
       {list.isSuccess && items.length === 0 && (
         <section className="card empty">
           <ListOrdered size={40} strokeWidth={1.5} aria-hidden="true" />
-          <h2>Nada em {monthLabel(month)}</h2>
+          <h2>{filter === 'overdue' ? 'Nenhum atrasado' : `Nada em ${monthLabel(month)}`}</h2>
           <p className="muted">
-            {q || filter !== 'all' || source || categoryId
-              ? 'Nenhum lançamento com esses filtros.'
-              : 'Use o + para lançar uma despesa, receita ou transferência.'}
+            {filter === 'overdue'
+              ? 'Todos os lançamentos previstos vencidos já foram resolvidos.'
+              : q || filter !== 'all' || source || categoryId
+                ? 'Nenhum lançamento com esses filtros.'
+                : 'Use o + para lançar uma despesa, receita ou transferência.'}
           </p>
         </section>
       )}
@@ -287,36 +466,50 @@ export function TransactionsPage() {
                 ]
                   .filter(Boolean)
                   .join(', ');
+                const checked = selectedSet.has(t.id);
+                const rowBody = (
+                  <>
+                    <span
+                      className="avatar"
+                      style={{
+                        background: isTransfer ? 'var(--transfer)' : (cat?.color ?? 'var(--muted)'),
+                      }}
+                      aria-hidden="true"
+                    >
+                      <Icon size={18} />
+                    </span>
+                    <span className="row-link__main">
+                      <span className="row-link__title">{t.description}</span>
+                      <span className="row-link__meta">
+                        {planned && (
+                          <span className="pill">
+                            {t.estimated ? 'Estimado' : onCardBill ? 'Na fatura' : 'Previsto'}
+                          </span>
+                        )}
+                        {meta}
+                      </span>
+                    </span>
+                    <strong className={`num ${toneOf(t)}`}>{money(signed(t), hidden, true)}</strong>
+                  </>
+                );
                 return (
                   <li key={t.id} className={planned ? 'tx tx--planned' : 'tx'}>
-                    <Link to={transactionHref(t)} className="row-link">
-                      <span
-                        className="avatar"
-                        style={{
-                          background: isTransfer
-                            ? 'var(--transfer)'
-                            : (cat?.color ?? 'var(--muted)'),
-                        }}
-                        aria-hidden="true"
-                      >
-                        <Icon size={18} />
-                      </span>
-                      <span className="row-link__main">
-                        <span className="row-link__title">{t.description}</span>
-                        <span className="row-link__meta">
-                          {planned && (
-                            <span className="pill">
-                              {t.estimated ? 'Estimado' : onCardBill ? 'Na fatura' : 'Previsto'}
-                            </span>
-                          )}
-                          {meta}
-                        </span>
-                      </span>
-                      <strong className={`num ${toneOf(t)}`}>
-                        {money(signed(t), hidden, true)}
-                      </strong>
-                    </Link>
-                    {planned && !onCardBill && <ConfirmPlanned t={t} />}
+                    {selecting ? (
+                      <label className="row-link" style={{ cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          aria-label={`Selecionar ${t.description}`}
+                          onChange={() => toggleId(t.id)}
+                        />
+                        {rowBody}
+                      </label>
+                    ) : (
+                      <Link to={transactionHref(t)} className="row-link">
+                        {rowBody}
+                      </Link>
+                    )}
+                    {!selecting && planned && !onCardBill && <ConfirmPlanned t={t} />}
                   </li>
                 );
               })}
@@ -328,7 +521,7 @@ export function TransactionsPage() {
       {list.hasNextPage && (
         <button
           type="button"
-          className="btn"
+          className="btn btn--block"
           disabled={list.isFetchingNextPage}
           onClick={() => void list.fetchNextPage()}
         >

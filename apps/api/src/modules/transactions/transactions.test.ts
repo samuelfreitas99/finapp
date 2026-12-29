@@ -432,4 +432,110 @@ describe.skipIf(!testDatabaseUrl)('accounts, categories and transactions API (in
     expect(nov.income).toEqual({ settled: 0, planned: 0 });
     expect((await dash('?month=2026-13')).statusCode).toBe(400);
   });
+
+  it('filters overdue planned items and runs batch settle, categorize and delete (14.4)', async () => {
+    const acc = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceId}/accounts`,
+        headers: { cookie, origin: appUrl },
+        payload: {
+          name: 'Conta Lote',
+          type: 'checking',
+          initialBalance: 100000,
+          initialDate: '2026-01-01',
+        },
+      })
+    ).json();
+    const cat = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceId}/categories`,
+        headers: { cookie, origin: appUrl },
+        payload: { name: 'Lote Cat', kind: 'expense' },
+      })
+    ).json();
+
+    const make = async (payload: Record<string, unknown>) =>
+      (
+        await app.inject({
+          method: 'POST',
+          url: `/api/spaces/${spaceId}/transactions`,
+          headers: { cookie, origin: appUrl },
+          payload: { accountId: acc.id, type: 'expense', ...payload },
+        })
+      ).json();
+
+    const late1 = await make({
+      status: 'planned',
+      amount: 1000,
+      date: '2026-09-10',
+      description: 'Atrasado 1',
+    });
+    const late2 = await make({
+      status: 'planned',
+      amount: 2000,
+      date: '2026-10-05',
+      description: 'Atrasado 2',
+    });
+    const future = await make({
+      status: 'planned',
+      amount: 3000,
+      date: '2026-10-25',
+      description: 'Futuro',
+    });
+
+    const overdue = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceId}/transactions?overdue=true&accountId=${acc.id}`,
+        headers: { cookie },
+      })
+    ).json();
+    expect(overdue.items.map((t: { id: string }) => t.id).sort()).toEqual(
+      [late1.id, late2.id].sort(),
+    );
+
+    // Trocar categoria em lote.
+    const catRes = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceId}/transactions/batch`,
+        headers: { cookie, origin: appUrl },
+        payload: { action: 'categorize', ids: [late1.id, late2.id], categoryId: cat.id },
+      })
+    ).json();
+    expect(catRes.affected).toBe(2);
+
+    // Confirmar atrasados em lote.
+    const settleRes = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceId}/transactions/batch`,
+        headers: { cookie, origin: appUrl },
+        payload: { action: 'settle', ids: [late1.id, late2.id] },
+      })
+    ).json();
+    expect(settleRes.affected).toBe(2);
+
+    const overdueAfter = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceId}/transactions?overdue=true&accountId=${acc.id}`,
+        headers: { cookie },
+      })
+    ).json();
+    expect(overdueAfter.items).toHaveLength(0);
+
+    // Excluir futuro em lote.
+    const delRes = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceId}/transactions/batch`,
+        headers: { cookie, origin: appUrl },
+        payload: { action: 'delete', ids: [future.id] },
+      })
+    ).json();
+    expect(delRes.affected).toBe(1);
+  });
 });
