@@ -228,7 +228,7 @@ export function ImportPage() {
                 // Na fatura do cartão, a linha de pagamento fica de fora; na conta, entra como técnica.
                 selected: !r.duplicate && !r.beforeInitialDate && !(isCard && r.invoicePayment),
                 chosenCategory: r.categoryId ?? '',
-                saveRule: false,
+                saveRule: Boolean(r.historySuggestion?.suggestRule),
                 treatAsTransfer: isOwnTransfer,
                 transferAccountId: isOwnTransfer ? (r.classification?.targetAccountId ?? '') : '',
                 linkInvoice: Boolean(invCand),
@@ -630,6 +630,12 @@ export function ImportPage() {
                       l.classification.reason && (
                         <span className="import-line__match">{l.classification.reason}</span>
                       )}
+                    {!l.match && l.historySuggestion && (
+                      <span className="import-line__match">
+                        Parecido com “{l.historySuggestion.matchedDescription}” (
+                        {l.historySuggestion.categoryName})
+                      </span>
+                    )}
                   </span>
                 </label>
                 <span className={`num ${l.type === 'income' ? 'income' : 'expense'}`}>
@@ -830,18 +836,23 @@ export function ImportPage() {
                           </option>
                         ))}
                       </select>
-                      {l.chosenCategory !== '' && l.chosenCategory !== (l.categoryId ?? '') && (
-                        <label className="toggle">
-                          <input
-                            type="checkbox"
-                            checked={l.saveRule}
-                            onChange={(e) => update(i, { saveRule: e.target.checked })}
-                          />
-                          <span className="muted">
-                            Lembrar para “{suggestRulePattern(l.description)}”
-                          </span>
-                        </label>
-                      )}
+                      {l.chosenCategory !== '' &&
+                        (l.chosenCategory !== (l.categoryId ?? '') ||
+                          Boolean(l.historySuggestion)) && (
+                          <label className="toggle">
+                            <input
+                              type="checkbox"
+                              checked={l.saveRule}
+                              onChange={(e) => update(i, { saveRule: e.target.checked })}
+                            />
+                            <span className="muted">
+                              {l.historySuggestion?.suggestRule &&
+                              l.chosenCategory === l.historySuggestion.categoryId
+                                ? `Você já usou esta categoria ${l.historySuggestion.matchCount}x — lembrar para “${suggestRulePattern(l.description)}”`
+                                : `Lembrar para “${suggestRulePattern(l.description)}”`}
+                            </span>
+                          </label>
+                        )}
                       {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
                         <button
                           type="button"

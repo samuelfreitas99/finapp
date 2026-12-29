@@ -96,8 +96,21 @@ export const importRowSchema = z.object({
   importKey: z.string(),
   /** `exact`: já importado; `possible`: valor igual por perto (talvez lançado à mão). */
   duplicate: z.enum(['exact', 'possible']).nullable(),
-  /** Categoria sugerida por uma regra. */
+  /** Categoria sugerida por uma regra ou pelo histórico (`pg_trgm`). */
   categoryId: z.uuid().nullable(),
+  /** Sugestão de categoria vinda de lançamentos parecidos no histórico (12.7). */
+  historySuggestion: z
+    .object({
+      categoryId: z.uuid(),
+      categoryName: z.string(),
+      matchedDescription: z.string(),
+      similarity: z.number(),
+      matchCount: z.int(),
+      /** True quando 3 ou mais lançamentos parecidos já usam essa categoria (oferece criar regra). */
+      suggestRule: z.boolean(),
+    })
+    .nullable()
+    .optional(),
   beforeInitialDate: z.boolean(),
   /**
    * Pagamento de fatura de cartão: na importação de fatura fica de fora (já sai da conta);

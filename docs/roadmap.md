@@ -122,7 +122,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 12.4 Parcelamentos criados/ligados/corrigidos na importação da fatura
 - [x] 12.5 Saldo do banco x app com explicação da diferença
 - [ ] 12.6 Assistente "Colocar em dia" (`/em-dia`)
-- [ ] 12.7 Categorização por histórico (`pg_trgm`)
+- [x] 12.7 Categorização por histórico (`pg_trgm`)
 - [ ] 12.8 Lembrete opcional de importar
 
 ## Fase 13: Contas de passagem, caixinhas e transferências programadas

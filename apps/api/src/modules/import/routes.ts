@@ -463,14 +463,14 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         }
       }
 
-      const rows: ImportRow[] = parsed.entries.map((e, i) => {
-        const type = e.amount > 0 ? 'income' : 'expense';
+      const preliminary = parsed.entries.map((e, i) => {
+        const type = e.amount > 0 ? ('income' as const) : ('expense' as const);
         const key = keys[i] ?? '';
         const found = knownKeys.has(key) ? null : matches[i];
         const duplicate = knownKeys.has(key)
-          ? 'exact'
+          ? ('exact' as const)
           : found?.kind === 'possible'
-            ? 'possible'
+            ? ('possible' as const)
             : null;
         const matched = found && found.kind !== 'possible' ? byId.get(found.id) : undefined;
         const cls = classifications[i] ?? {
@@ -495,55 +495,165 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
                 activeCardPlans,
               )
             : null;
+        const lookupDesc = cls.hints.installment?.cleanDescription ?? e.description;
         const rule =
           !card && invoicePayment
             ? undefined
             : matchCategoryRule(
-                cls.hints.installment?.cleanDescription ?? e.description,
+                lookupDesc,
                 rules.filter((r) => r.categoryKind === type),
               );
         return {
-          date: e.date,
+          e,
           type,
-          amount: Math.abs(e.amount),
-          description: e.description,
-          importKey: key,
+          key,
+          found,
           duplicate,
-          categoryId: !card && invoicePayment ? invoicePayCatId : (rule?.categoryId ?? null),
-          beforeInitialDate: target.kind === 'account' && e.date < target.account.initialDate,
+          matched,
+          cls,
           invoicePayment,
-          classification: {
-            kind: cls.kind,
-            confidence: cls.confidence,
-            reason: cls.reason,
-            targetAccountId: cls.hints.targetAccountId ?? null,
-            bankCode: cls.hints.bankCode ?? null,
-            cardId: cls.hints.cardId ?? null,
-            installment: cls.hints.installment ?? null,
-            reserveDirection: cls.hints.reserveDirection ?? null,
-            debtId: cls.hints.debtId ?? null,
-            invoiceCandidate: invCand
-              ? {
-                  cardId: invCand.cardId,
-                  cardName: invCand.cardName,
-                  referenceMonth: invCand.referenceMonth,
-                  remaining: invCand.remaining,
-                }
-              : null,
-            shiftedPlan,
-          },
-          match:
-            matched && found && found.kind !== 'possible'
-              ? {
-                  id: matched.id,
-                  kind: found.kind,
-                  description: matched.description,
-                  date: matched.date,
-                  amount: matched.amount,
-                }
-              : null,
+          invCand,
+          shiftedPlan,
+          lookupDesc,
+          rule,
         };
       });
+
+      // Categorização por histórico com pg_trgm para itens sem regra (12.7).
+      type HistoryHit = NonNullable<ImportRow['historySuggestion']>;
+      const historyCache = new Map<string, HistoryHit | null>();
+      const toLookup: { cacheKey: string; type: 'income' | 'expense'; desc: string }[] = [];
+      for (const item of preliminary) {
+        if (
+          item.rule ||
+          item.invoicePayment ||
+          item.duplicate === 'exact' ||
+          item.matched ||
+          item.cls.kind === 'own_transfer'
+        ) {
+          continue;
+        }
+        const cleaned = item.lookupDesc.trim();
+        if (cleaned.length < 3) continue;
+        const cacheKey = `${item.type}|${cleaned.toLowerCase()}`;
+        if (!historyCache.has(cacheKey)) {
+          historyCache.set(cacheKey, null);
+          toLookup.push({ cacheKey, type: item.type, desc: cleaned });
+        }
+      }
+      if (toLookup.length > 0) {
+        await Promise.all(
+          toLookup.map(async ({ cacheKey, type, desc }) => {
+            const res = await db.execute(sql`
+              SELECT
+                t.category_id AS "categoryId",
+                c.name AS "categoryName",
+                t.description AS "matchedDescription",
+                similarity(lower(t.description), lower(${desc})) AS "similarity",
+                count(*) OVER (PARTITION BY t.category_id)::int AS "matchCount"
+              FROM transactions t
+              INNER JOIN categories c ON c.id = t.category_id
+              WHERE t.space_id = ${spaceId}
+                AND t.deleted_at IS NULL
+                AND t.type = ${type}
+                AND t.category_id IS NOT NULL
+                AND c.deleted_at IS NULL
+                AND c.archived_at IS NULL
+                AND c.is_system = false
+                AND similarity(lower(t.description), lower(${desc})) >= 0.5
+              ORDER BY "similarity" DESC, t.date DESC
+              LIMIT 1
+            `);
+            const hit = res.rows[0] as
+              | {
+                  categoryId: string;
+                  categoryName: string;
+                  matchedDescription: string;
+                  similarity: number | string;
+                  matchCount: number | string;
+                }
+              | undefined;
+            if (hit) {
+              const count = Number(hit.matchCount);
+              historyCache.set(cacheKey, {
+                categoryId: hit.categoryId,
+                categoryName: hit.categoryName,
+                matchedDescription: hit.matchedDescription,
+                similarity: Number(hit.similarity),
+                matchCount: count,
+                suggestRule: count >= 3,
+              });
+            }
+          }),
+        );
+      }
+
+      const rows: ImportRow[] = preliminary.map(
+        ({
+          e,
+          type,
+          key,
+          found,
+          duplicate,
+          matched,
+          cls,
+          invoicePayment,
+          invCand,
+          shiftedPlan,
+          lookupDesc,
+          rule,
+        }) => {
+          const hist =
+            !rule && !invoicePayment && !matched && cls.kind !== 'own_transfer'
+              ? (historyCache.get(`${type}|${lookupDesc.trim().toLowerCase()}`) ?? null)
+              : null;
+          return {
+            date: e.date,
+            type,
+            amount: Math.abs(e.amount),
+            description: e.description,
+            importKey: key,
+            duplicate,
+            categoryId:
+              !card && invoicePayment
+                ? invoicePayCatId
+                : (rule?.categoryId ?? hist?.categoryId ?? null),
+            historySuggestion: hist,
+            beforeInitialDate: target.kind === 'account' && e.date < target.account.initialDate,
+            invoicePayment,
+            classification: {
+              kind: cls.kind,
+              confidence: cls.confidence,
+              reason: cls.reason,
+              targetAccountId: cls.hints.targetAccountId ?? null,
+              bankCode: cls.hints.bankCode ?? null,
+              cardId: cls.hints.cardId ?? null,
+              installment: cls.hints.installment ?? null,
+              reserveDirection: cls.hints.reserveDirection ?? null,
+              debtId: cls.hints.debtId ?? null,
+              invoiceCandidate: invCand
+                ? {
+                    cardId: invCand.cardId,
+                    cardName: invCand.cardName,
+                    referenceMonth: invCand.referenceMonth,
+                    remaining: invCand.remaining,
+                  }
+                : null,
+              shiftedPlan,
+            },
+            match:
+              matched && found && found.kind !== 'possible'
+                ? {
+                    id: matched.id,
+                    kind: found.kind,
+                    description: matched.description,
+                    date: matched.date,
+                    amount: matched.amount,
+                  }
+                : null,
+          };
+        },
+      );
       const exact = rows.filter((r) => r.duplicate === 'exact').length;
       const possible = rows.filter((r) => r.duplicate === 'possible').length;
       let balanceCheck: BalanceCheck | null = null;
