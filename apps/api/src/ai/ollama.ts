@@ -149,8 +149,26 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       examples: readonly AiImportExample[],
     ): Promise<AiImportSuggestion[]> {
       if (!lines.length || !opts.model.trim()) return [];
-      const catNames = [...new Set(categories.map((c) => c.name))];
-      const catByNorm = new Map(categories.map((c) => [normalizeName(c.name), c]));
+      const labelOf = (c: AiCategoryOption) =>
+        c.parentName ? `${c.parentName} › ${c.name}` : c.name;
+      const catNames = [...new Set(categories.map(labelOf))];
+      const topLevelNames = [
+        ...new Set(categories.filter((c) => !c.parentName).map((c) => c.name)),
+      ];
+      const topLevelByNorm = new Map(
+        categories.filter((c) => !c.parentName).map((c) => [normalizeName(c.name), c]),
+      );
+      const catByNorm = new Map<string, AiCategoryOption>();
+      for (const c of categories) {
+        catByNorm.set(normalizeName(labelOf(c)), c);
+        if (c.parentName) {
+          catByNorm.set(normalizeName(`${c.parentName} > ${c.name}`), c);
+        }
+      }
+      for (const c of categories) {
+        const plainKey = normalizeName(c.name);
+        if (!catByNorm.has(plainKey)) catByNorm.set(plainKey, c);
+      }
       const lineIds = new Set(lines.map((l) => l.id));
 
       const format = {
@@ -164,6 +182,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
                 id: { type: 'string' },
                 category: { type: ['string', 'null'] },
                 suggestedNewCategory: { type: ['string', 'null'] },
+                suggestedParentCategory: { type: ['string', 'null'] },
                 specialKind: {
                   type: ['string', 'null'],
                   enum: [...AI_SPECIAL_MOVEMENT_KINDS_LIST, null],
@@ -196,10 +215,12 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
             {
               role: 'system',
               content:
-                `Você é um classificador financeiro brasileiro. Para cada lançamento, escolha ` +
-                `preferencialmente uma categoria EXATA da lista [${catNames.join(', ')}]. ` +
-                `Somente se NENHUMA categoria da lista servir bem (e for receita/despesa real, não transferência nem empréstimo), ` +
-                `deixe category como null e sugira uma nova categoria curta em português (1 a 3 palavras, ex.: "Pet", "Moto", "Academia") em suggestedNewCategory. ` +
+                `Você é um classificador financeiro brasileiro. O app usa categorias principais e subcategorias no formato "Categoria › Subcategoria". ` +
+                `Para cada lançamento, escolha preferencialmente uma opção EXATA da lista [${catNames.join(', ')}]. ` +
+                `Somente se NENHUMA opção da lista servir bem (e for receita/despesa real, não transferência nem empréstimo), ` +
+                `deixe category como null, sugira um nome curto em português (1 a 3 palavras) em suggestedNewCategory e, ` +
+                `se fizer sentido como subcategoria de uma categoria principal existente [${topLevelNames.join(', ')}], ` +
+                `informe o nome EXATO dessa categoria principal em suggestedParentCategory (caso contrário, null). ` +
                 `Identifique specialKind quando não for receita/despesa comum: ` +
                 `own_transfer (transferência entre contas próprias), loan_given (empréstimo concedido), ` +
                 `loan_received (empréstimo recebido), loan_repayment_received (devolução recebida de empréstimo), ` +
@@ -235,18 +256,27 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       for (const item of parsed.data.items) {
         if (!lineIds.has(item.id)) continue;
         const rawSuggestedNew = item.suggestedNewCategory?.trim() || null;
+        const rawSuggestedParent = item.suggestedParentCategory?.trim() || null;
         const matchedCat =
           (item.category ? catByNorm.get(normalizeName(item.category)) : undefined) ??
+          (rawSuggestedNew && rawSuggestedParent
+            ? catByNorm.get(normalizeName(`${rawSuggestedParent} › ${rawSuggestedNew}`))
+            : undefined) ??
           (rawSuggestedNew ? catByNorm.get(normalizeName(rawSuggestedNew)) : undefined);
         const isRegularKind =
           !item.specialKind || item.specialKind === 'income' || item.specialKind === 'expense';
         const suggestedNewCategory =
           !matchedCat && isRegularKind && rawSuggestedNew ? rawSuggestedNew.slice(0, 40) : null;
+        const resolvedParent =
+          suggestedNewCategory && rawSuggestedParent
+            ? topLevelByNorm.get(normalizeName(rawSuggestedParent))
+            : undefined;
         suggestions.push({
           importKey: item.id,
           categoryId: matchedCat?.id ?? null,
-          categoryName: matchedCat?.name ?? null,
+          categoryName: matchedCat ? labelOf(matchedCat) : null,
           suggestedNewCategory,
+          suggestedParentCategory: resolvedParent?.name ?? null,
           specialKind: item.specialKind ?? null,
           confidence: Math.max(0, Math.min(1, item.confidence)),
           reason: item.reason.slice(0, 240),

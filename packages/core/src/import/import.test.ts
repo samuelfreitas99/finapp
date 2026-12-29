@@ -340,6 +340,92 @@ describe('reconcileStatement', () => {
     ).toEqual([{ id: 'aparelho', kind: 'planned' }]);
   });
 
+  it('reconciles truncated mutual-insurance boleto and salary portability entries', () => {
+    const seguro = {
+      ...c('seguro', '2026-11-23', -6833, 'planned', { estimated: true }),
+      description: 'Seguro Moto Inovar',
+    };
+    expect(
+      reconcileStatement(
+        [
+          {
+            date: '2026-11-16',
+            amount: -6792,
+            description: 'ASSOCIACAO DE PROTECAO PATRIMONIAL MUTUALISTA INOV',
+          },
+        ],
+        [seguro],
+      ),
+    ).toEqual([{ id: 'seguro', kind: 'planned' }]);
+
+    const adiantamento = {
+      ...c('adiantamento', '2026-11-13', 66000, 'planned'),
+      description: 'Salário (Adiantamento)',
+    };
+    const salario = {
+      ...c('salario', '2026-11-07', 154000, 'planned', { estimated: true }),
+      description: 'Salário',
+    };
+    // Portabilidade de salário casa tanto adiantamento exato quanto salário variável.
+    expect(
+      reconcileStatement(
+        [
+          {
+            date: '2026-11-16',
+            amount: 66000,
+            description: 'Transferência Recebida - FULANO - BANCO SICOOB S.A. (0756)',
+            isSalaryPortability: true,
+          },
+          {
+            date: '2026-11-06',
+            amount: 175459,
+            description: 'Transferência Recebida - FULANO - BANCO SICOOB S.A. (0756)',
+            isSalaryPortability: true,
+          },
+        ],
+        [adiantamento, salario],
+      ),
+    ).toEqual([
+      { id: 'adiantamento', kind: 'planned' },
+      { id: 'salario', kind: 'planned' },
+    ]);
+
+    // Mesmo sem flag de portabilidade, valor exato em deslocamento de fim de semana (±4 dias) casa.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-16', amount: 66000, description: 'Transferência Recebida' }],
+        [adiantamento],
+      ),
+    ).toEqual([{ id: 'adiantamento', kind: 'planned' }]);
+
+    // Sem descrição compatível, 6 dias continua fora da janela.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-19', amount: 66000, description: 'Transferência Recebida' }],
+        [adiantamento],
+      ),
+    ).toEqual([null]);
+
+    // 13º salário no fim de novembro (30/11) NÃO pode casar com salário previsto de dezembro (07/12).
+    const salarioDez = {
+      ...c('salario-dez', '2026-12-07', 154000, 'planned', { estimated: true }),
+      description: 'Salário (Salário)',
+    };
+    expect(
+      reconcileStatement(
+        [
+          {
+            date: '2026-11-30',
+            amount: 134794,
+            description: 'Transferência Recebida - FULANO - BANCO SICOOB S.A. (0756)',
+            isSalaryPortability: true,
+          },
+        ],
+        [salarioDez],
+      ),
+    ).toEqual([null]);
+  });
+
   it('combines Histórico and Descrição columns in Banco Inter CSV statements', () => {
     const interCsv = [
       'Data Lançamento;Histórico;Descrição;Valor;Saldo',

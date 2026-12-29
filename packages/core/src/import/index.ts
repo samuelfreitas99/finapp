@@ -379,6 +379,8 @@ export interface ReconcileEntry {
   amount: Cents;
   /** Descrição opcional usada apenas como desempate leve entre previstos próximos. */
   description?: string;
+  /** Entrada vinda de conta própria em banco não cadastrado (ex.: portabilidade de salário). */
+  isSalaryPortability?: boolean;
 }
 
 export interface ReconcileCandidate extends ReconcileEntry {
@@ -453,18 +455,30 @@ const NOISE_TOKENS = new Set([
 
 const FINANCING_ENTRY_RE =
   /\b(juros\s+(de\s+)?obra|evolucao\s+(de\s+)?obra|prest(?:acao)?\s+hab(?:it(?:ac(?:ao)?)?)?|deb(?:ito)?\s+hab(?:it(?:ac(?:ao)?)?)?|habitac(?:ao)?|caixa\s+hab(?:it)?|financiamento(?:\s+imob)?|prest(?:acao)?\s+financ|parcela\s+financ|sfh|sfi|consorcio|emprestimo|amortizacao)\b/;
+const SALARY_CANDIDATE_RE =
+  /\b(salari[oa]?|adiantamento|decimo|13o|pro[\s-]?labore|remunerac(?:ao)?|holerite)\b/;
+const INSURANCE_ENTRY_RE =
+  /\b(protecao\s+patrimonial|mutualista|seguradora|seguro|apolice|assistencia\s+veicular)\b/;
+const INSURANCE_CANDIDATE_RE = /\b(seguro|protecao|mutualista|apolice)\b/;
+
+function tokenizeForMatch(text: string): string[] {
+  return normalizeText(text)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 4 && !NOISE_TOKENS.has(t));
+}
 
 function hasStrongDescriptionMatch(entryDesc?: string, candDesc?: string, isDebt = false): boolean {
   if (!entryDesc || !candDesc) return false;
   const normEntry = normalizeText(entryDesc);
+  const normCand = normalizeText(candDesc);
   if (isDebt && FINANCING_ENTRY_RE.test(normEntry)) return true;
-  const tokensA = new Set(
-    normEntry.split(/\s+/).filter((t) => t.length >= 4 && !NOISE_TOKENS.has(t)),
-  );
-  if (tokensA.size === 0) return false;
-  return normalizeText(candDesc)
-    .split(/\s+/)
-    .some((t) => t.length >= 4 && !NOISE_TOKENS.has(t) && tokensA.has(t));
+  if (INSURANCE_ENTRY_RE.test(normEntry) && INSURANCE_CANDIDATE_RE.test(normCand)) return true;
+  const tokensA = tokenizeForMatch(entryDesc);
+  if (tokensA.length === 0) return false;
+  const tokensB = tokenizeForMatch(candDesc);
+  if (tokensB.length === 0) return false;
+  return tokensA.some((a) => tokensB.some((b) => a === b || a.startsWith(b) || b.startsWith(a)));
 }
 
 /**
@@ -472,8 +486,9 @@ function hasStrongDescriptionMatch(entryDesc?: string, candDesc?: string, isDebt
  * - Lançado à mão (`settled`): mesmo valor até 2 dias na mesma conta.
  * - Previsto em outra conta (`otherAccount`): exige descrição compatível (nunca casa só pelo valor).
  * - Previsto na mesma conta (`planned`): com descrição compatível, aceita ±10 dias (e variação
- *   para estimados/dívidas); sem descrição compatível, NUNCA casa valor aproximado e só casa valor
- *   exato dentro de ±2 dias do vencimento.
+ *   para estimados/dívidas); portabilidade de salário sem match textual aceita ±4 dias (evita que
+ *   um 13º no fim do mês case com o salário do mês seguinte); sem descrição compatível, NUNCA casa
+ *   valor aproximado e só casa valor exato dentro de ±4 dias do vencimento.
  * Na fatura do cartão (`plannedDays = Infinity`), todos os itens já pertencem à mesma fatura.
  * @see RN 8 (Importação)
  */
@@ -497,6 +512,11 @@ export function reconcileStatement(
         c.description,
         Boolean(c.isDebt),
       );
+      const salaryPortabilityMatch =
+        Boolean(entry.isSalaryPortability) &&
+        !c.otherAccount &&
+        Boolean(c.description && SALARY_CANDIDATE_RE.test(normalizeText(c.description))) &&
+        days <= 4;
       const tolerance = c.isDebt ? DEBT_TOLERANCE : ESTIMATED_TOLERANCE;
       const withinTolerance =
         c.estimated &&
@@ -512,13 +532,15 @@ export function reconcileStatement(
         ok = days <= plannedDays && (exact || withinTolerance);
       } else if (strongDesc) {
         ok = days <= plannedDays && (exact || withinTolerance);
+      } else if (salaryPortabilityMatch) {
+        ok = exact || withinTolerance;
       } else {
         // Mesma conta sem descrição compatível: nunca casa valor estimado/aproximado,
-        // e só aceita valor exato muito próximo do vencimento (±2 dias).
-        ok = exact && days <= 2;
+        // e só aceita valor exato próximo do vencimento (±4 dias cobre fim de semana/feriado).
+        ok = exact && days <= 4;
       }
       if (!ok) continue;
-      const descBonus = strongDesc ? -25 : 0;
+      const descBonus = strongDesc || salaryPortabilityMatch ? -25 : 0;
       const crossAccountPenalty = c.otherAccount ? 500 : 0;
       const score =
         (c.status === 'settled' ? 0 : 1000) +
