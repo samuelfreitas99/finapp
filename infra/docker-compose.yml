@@ -15,6 +15,10 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       TZ: America/Sao_Paulo
+      AI_PROVIDER: ${AI_PROVIDER:-none}
+      AI_URL: ${AI_URL:-http://ollama:11434}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-60000}
     ports:
       # O cloudflared roda no host (systemd), então a API é publicada só no
       # loopback. A porta 3000 do host já é usada pelo voleidraft.
@@ -66,5 +70,28 @@ services:
       db:
         condition: service_healthy
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: finapp-ollama
+    profiles: ['ai']
+    restart: unless-stopped
+    # Sem porta publicada: acessível somente pela rede interna do compose (`http://ollama:11434`).
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
+      OLLAMA_NUM_PARALLEL: '1'
+      OLLAMA_MAX_LOADED_MODELS: '1'
+      OLLAMA_NO_CLOUD: '1'
+    cpus: '4.0'
+    mem_limit: 6g
+    healthcheck:
+      test: ['CMD', 'ollama', 'list']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+
 volumes:
   pgdata:
+  ollama_data:
