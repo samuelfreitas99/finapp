@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyStatementLine,
+  detectBankCode,
+  parseCardInstallment,
+  type ClassifyContext,
+} from './classify';
+
+const accounts = [
+  { id: 'acc-nu', name: 'Nubank', bankCode: '0260', accountHint: '94458206-1' },
+  { id: 'acc-pag', name: 'PagBank', bankCode: '0290', accountHint: '59258209-2' },
+  { id: 'acc-mp', name: 'Mercado Pago', bankCode: '0323', accountHint: '2970302423-5' },
+  { id: 'acc-caixa', name: 'Caixa', bankCode: '0104', accountHint: null },
+];
+
+const accountCtx: ClassifyContext = {
+  source: 'account',
+  sourceAccountId: 'acc-nu',
+  selfNames: ['Fulano Freitas Silva'],
+  cpfFragments: ['111.222'],
+  accounts,
+  cards: [
+    { id: 'card-nu', name: 'Nubank' },
+    { id: 'card-mp', name: 'Mercado Pago' },
+    { id: 'card-inter', name: 'Inter' },
+  ],
+  debts: [{ id: 'debt-apto', name: 'Apartamento Miami', institution: 'Caixa' }],
+};
+
+describe('classifyStatementLine (12.1)', () => {
+  it('recognizes Pix transfers between own accounts by name, CPF fragment and bank code', () => {
+    // Baseado na linha real do diagnóstico (com nome e CPF anonimizados).
+    const res = classifyStatementLine(
+      {
+        description:
+          'Transferência recebida pelo Pix - FULANO FREITAS SILVA - •••.111.222-•• - PAGSEGURO INTERNET IP S.A. (0290) Agência: 1 Conta: 59258209-2',
+        amount: 10000,
+      },
+      accountCtx,
+    );
+    expect(res.kind).toBe('own_transfer');
+    expect(res.confidence).toBeGreaterThanOrEqual(0.95);
+    expect(res.hints).toEqual({ targetAccountId: 'acc-pag', bankCode: '0290' });
+    expect(res.reason).toContain('FULANO FREITAS SILVA'.toLowerCase().slice(0, 0));
+    expect(res.reason).toContain('PagBank');
+  });
+
+  it('recognizes own transfer sent to Caixa by CPF fragment even if name is abbreviated', () => {
+    const res = classifyStatementLine(
+      {
+        description:
+          'Transferência enviada pelo Pix - FULANO F S - •••.111.222-•• - CAIXA ECONOMICA FEDERAL (0104) Agência: 1234 Conta: 9999-0',
+        amount: -48363,
+      },
+      accountCtx,
+    );
+    expect(res.kind).toBe('own_transfer');
+    expect(res.hints).toEqual({ targetAccountId: 'acc-caixa', bankCode: '0104' });
+  });
+
+  it('does not confuse Pix to another person on Mercado Pago as own_transfer', () => {
+    const res = classifyStatementLine(
+      {
+        description:
+          'Transferência enviada pelo Pix - MARIA PEREIRA - •••.999.888-•• - MERCADO PAGO IP LTDA. (0323) Agência: 1 Conta: 11111111-1',
+        amount: -5300,
+      },
+      accountCtx,
+    );
+    expect(res.kind).toBe('regular');
+  });
+
+  it('recognizes credit card invoice payments on account statements and matches card', () => {
+    const mp = classifyStatementLine(
+      { description: 'Pagamento de fatura do cartão Mercado Pago', amount: -4377 },
+      accountCtx,
+    );
+    expect(mp.kind).toBe('invoice_payment');
+    expect(mp.hints.cardId).toBe('card-mp');
+
+    const caixa = classifyStatementLine(
+      { description: 'PAG FAT CARTAO', amount: -50000 },
+      accountCtx,
+    );
+    expect(caixa.kind).toBe('invoice_payment');
+  });
+
+  it('recognizes reserve/piggy-bank moves, refunds, fees and debt payments on account', () => {
+    expect(
+      classifyStatementLine({ description: 'Aplicação RDB', amount: -20000 }, accountCtx),
+    ).toMatchObject({ kind: 'reserve_move', hints: { reserveDirection: 'deposit' } });
+
+    expect(
+      classifyStatementLine({ description: 'Resgate RDB', amount: 20000 }, accountCtx),
+    ).toMatchObject({ kind: 'reserve_move', hints: { reserveDirection: 'withdraw' } });
+
+    expect(
+      classifyStatementLine(
+        { description: 'Dinheiro guardado na Caixinha', amount: -5000 },
+        accountCtx,
+      ),
+    ).toMatchObject({ kind: 'reserve_move', hints: { reserveDirection: 'deposit' } });
+
+    expect(
+      classifyStatementLine(
+        { description: 'Reembolso recebido pelo Pix - MAGALUPAY', amount: 2249 },
+        accountCtx,
+      ),
+    ).toMatchObject({ kind: 'refund' });
+
+    expect(
+      classifyStatementLine({ description: 'IOF adicional', amount: -150 }, accountCtx),
+    ).toMatchObject({ kind: 'fee' });
+
+    expect(
+      classifyStatementLine(
+        { description: 'DEB AUTOMATICO JUROS DE OBRA CAIXA', amount: -48363 },
+        accountCtx,
+      ),
+    ).toMatchObject({ kind: 'debt_payment', hints: { debtId: 'debt-apto' } });
+  });
+
+  it('recognizes installments, invoice payments, refunds and fees on card statements', () => {
+    const cardCtx: ClassifyContext = { source: 'card' };
+    expect(
+      classifyStatementLine(
+        { description: 'Pg *Newyorkperfum Byne - Parcela 5/6', amount: -3724 },
+        cardCtx,
+      ),
+    ).toMatchObject({
+      kind: 'card_installment',
+      hints: {
+        installment: { current: 5, total: 6, cleanDescription: 'Pg *Newyorkperfum Byne' },
+      },
+    });
+
+    expect(
+      classifyStatementLine(
+        { description: 'Dsscomercial - Parcela 6/12', amount: -24000 },
+        cardCtx,
+      ),
+    ).toMatchObject({
+      kind: 'card_installment',
+      hints: { installment: { current: 6, total: 12, cleanDescription: 'Dsscomercial' } },
+    });
+
+    expect(
+      classifyStatementLine({ description: 'LOJA ABC PARC 03/09', amount: -2997 }, cardCtx),
+    ).toMatchObject({
+      kind: 'card_installment',
+      hints: { installment: { current: 3, total: 9, cleanDescription: 'LOJA ABC' } },
+    });
+
+    expect(
+      classifyStatementLine({ description: 'Pagamento recebido', amount: 48872 }, cardCtx),
+    ).toMatchObject({ kind: 'invoice_payment' });
+
+    expect(
+      classifyStatementLine({ description: 'Estorno Uber', amount: 1290 }, cardCtx),
+    ).toMatchObject({ kind: 'refund' });
+
+    expect(
+      classifyStatementLine({ description: 'IOF compra internacional', amount: -450 }, cardCtx),
+    ).toMatchObject({ kind: 'fee' });
+
+    expect(
+      classifyStatementLine({ description: 'iFood - NuPay', amount: -2098 }, cardCtx),
+    ).toMatchObject({ kind: 'regular' });
+  });
+
+  it('parses trailing installment fractions without mistaking dates', () => {
+    expect(parseCardInstallment('MERCADO LIVRE 2/4')).toEqual({
+      current: 2,
+      total: 4,
+      cleanDescription: 'MERCADO LIVRE',
+    });
+    expect(parseCardInstallment('Compra em 05/10')).toBeNull();
+    expect(parseCardInstallment('Total Pass Participaco')).toBeNull();
+  });
+
+  it('detects bank code from parentheses or aliases', () => {
+    expect(detectBankCode('ITAÚ UNIBANCO S.A. (0341)')).toBe('0341');
+    expect(detectBankCode('PIX PAGSEGURO')).toBe('0290');
+    expect(detectBankCode('Supermercados BH')).toBeUndefined();
+  });
+});

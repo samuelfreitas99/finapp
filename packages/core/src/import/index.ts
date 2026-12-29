@@ -437,3 +437,5 @@ export function isInvoicePaymentLine(
     /\b(cartao|credito)\b.*\bfatura\b/.test(text)
   );
 }
+
+export * from './classify';

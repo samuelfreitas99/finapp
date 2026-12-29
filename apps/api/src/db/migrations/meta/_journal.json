@@ -169,6 +169,13 @@
       "when": 1791048668745,
       "tag": "0023_card_import_key",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798503844999,
+      "tag": "0024_import_classifier",
+      "breakpoints": true
     }
   ]
 }
