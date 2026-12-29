@@ -306,6 +306,76 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       return parsed.data;
     },
 
+    async parseReceiptImage(imageBase64, context): Promise<RawQuickEntry | null> {
+      const cleanBase64 = imageBase64
+        .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '')
+        .replace(/\s+/g, '');
+      if (!cleanBase64 || !opts.model.trim()) return null;
+      const format = {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: [
+              'expense',
+              'income',
+              'transfer',
+              'loan_given',
+              'loan_received',
+              'reimbursement',
+              'third_party',
+            ],
+          },
+          amountCents: { type: ['integer', 'null'] },
+          description: { type: ['string', 'null'] },
+          date: { type: ['string', 'null'] },
+          accountHint: { type: ['string', 'null'] },
+          toAccountHint: { type: ['string', 'null'] },
+          cardHint: { type: ['string', 'null'] },
+          categoryHint: { type: ['string', 'null'] },
+          contactHint: { type: ['string', 'null'] },
+          installments: { type: ['integer', 'null'] },
+          confidence: { type: 'number' },
+        },
+        required: ['kind', 'confidence'],
+      };
+
+      const res = await requestChat(
+        {
+          format,
+          options: { num_predict: 320 },
+          messages: [
+            {
+              role: 'system',
+              content:
+                `Você lê comprovantes Pix e cupons fiscais brasileiros em imagem. Hoje é ${context.today}. ` +
+                `Extraia apenas dados claramente visíveis (nunca invente valores). ` +
+                `kind: expense (pagamento/compra), income (recebimento), transfer (entre contas próprias), ` +
+                `reimbursement (reembolso), third_party (dinheiro de terceiro em trânsito), ` +
+                `loan_given (empréstimo concedido) ou loan_received (empréstimo recebido). ` +
+                `amountCents em centavos inteiros (R$ 47,50 = 4750). date em YYYY-MM-DD (ou null se ilegível). ` +
+                `description curta com estabelecimento/recebedor. ` +
+                `Contas: [${context.accounts.join(', ')}]. Cartões: [${context.cards.join(', ')}]. ` +
+                `Categorias: [${context.categories.join(', ')}]. Contatos: [${context.contacts.join(', ')}].`,
+            },
+            {
+              role: 'user',
+              content: 'Extraia os dados financeiros deste comprovante ou cupom.',
+              images: [cleanBase64],
+            },
+          ],
+        },
+        'parseReceiptImage',
+      );
+      if (!res?.message?.content) return null;
+      const parsed = rawQuickEntrySchema.safeParse(parseJsonSafe(res.message.content));
+      if (!parsed.success) {
+        log.warn?.({ task: 'parseReceiptImage' }, 'resposta JSON da IA inválida');
+        return null;
+      }
+      return parsed.data;
+    },
+
     async chatWithTools(
       messages: readonly AiChatMessage[],
       tools: readonly AiToolDefinition[],

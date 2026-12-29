@@ -5,6 +5,11 @@ export const quickEntryParseBodySchema = z.object({
   text: z.string().trim().min(2).max(400),
 });
 
+export const quickEntryImageBodySchema = z.object({
+  /** Imagem em base64 (JPEG/PNG/WebP já redimensionada no cliente, máx. ~2 MB binário). */
+  imageBase64: z.string().trim().min(64).max(2_800_000),
+});
+
 export const quickEntryKindSchema = z.enum([
   'expense',
   'income',

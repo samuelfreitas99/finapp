@@ -36,6 +36,7 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
       health: async () => aiEnabled,
       suggestImportLines: async () => [],
       parseQuickEntry: async () => null,
+      parseReceiptImage: async () => null,
       chatWithTools: chatSpy,
       extractPdfRows: async () => [],
       summarizeInsights: async () => null,

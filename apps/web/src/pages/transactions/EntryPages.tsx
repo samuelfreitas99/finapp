@@ -1,8 +1,8 @@
 import type { QuickEntryParseResponse, Transaction, TransactionList } from '@finapp/shared';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, spacePath } from '../../lib/api';
 import { enqueueEntry, isOffline } from '../../lib/offline-queue';
-import { Landmark, Sparkles, Trash2 } from 'lucide-react';
+import { Camera, Landmark, Sparkles, Trash2 } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -66,6 +66,33 @@ function NoAccounts() {
   );
 }
 
+/** Redimensiona a foto do comprovante no cliente (máx. 1024 px, JPEG 0.82) antes de enviar à IA local. */
+async function resizeReceiptImage(file: File, maxDim = 1024, quality = 0.82): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Não foi possível carregar a imagem.'));
+      el.src = objectUrl;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Navegador sem suporte a conversão de imagem.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function NewEntryPage() {
   const accounts = useAccounts();
   const cards = useCards();
@@ -86,9 +113,11 @@ export function NewEntryPage() {
   const ongoingPlan = params.get('parcelado') === 'andamento';
   const [quickText, setQuickText] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
+  const [imageBusy, setImageBusy] = useState(false);
   const [quickHint, setQuickHint] = useState<string | null>(null);
   const [quickOverride, setQuickOverride] = useState<Partial<EntryState> | null>(null);
   const [formKey, setFormKey] = useState(0);
+  const imageInputRef = useRef<HTMLInputElement>(null);
 
   if (accounts.isPending || categories.isPending || cards.isPending) {
     return <div className="skeleton" style={{ height: 520 }} />;
@@ -233,6 +262,43 @@ export function NewEntryPage() {
     });
   };
 
+  const applyParsedPreview = (res: QuickEntryParseResponse, label: string) => {
+    const p = res.parsed;
+    if (p.kind === 'loan_given' || p.kind === 'loan_received') {
+      const loanLabel = p.kind === 'loan_given' ? 'empréstimo concedido' : 'empréstimo recebido';
+      const val = p.amount ? money(p.amount, false) : 'valor a informar';
+      setQuickHint(
+        `Identificado como ${loanLabel} (${val}). Cadastre em Dívidas e empréstimos para controlar a devolução.`,
+      );
+      return;
+    }
+    const nextKind: EntryKind =
+      p.kind === 'transfer'
+        ? 'transfer'
+        : p.kind === 'income' || p.kind === 'reimbursement'
+          ? 'income'
+          : 'expense';
+    const nextAccount = p.cardId ? `${CARD_PREFIX}${p.cardId}` : (p.accountId ?? defaultAccount);
+    setQuickOverride({
+      kind: nextKind,
+      amount: p.amount ?? 0,
+      description: p.description,
+      date: p.date,
+      accountId: nextAccount,
+      toAccountId: p.toAccountId ?? '',
+      categoryId: p.categoryId,
+      installments: p.installments ?? 1,
+      specialKind:
+        p.kind === 'reimbursement'
+          ? 'reimbursement'
+          : p.kind === 'third_party'
+            ? 'third_party'
+            : null,
+    });
+    setFormKey((k) => k + 1);
+    setQuickHint(label);
+  };
+
   const parseText = async () => {
     const text = quickText.trim();
     if (!text) return;
@@ -243,40 +309,8 @@ export function NewEntryPage() {
         method: 'POST',
         body: { text },
       });
-      const p = res.parsed;
-      if (p.kind === 'loan_given' || p.kind === 'loan_received') {
-        const label = p.kind === 'loan_given' ? 'empréstimo concedido' : 'empréstimo recebido';
-        const val = p.amount ? money(p.amount, false) : 'valor a informar';
-        setQuickHint(
-          `Identificado como ${label} (${val}). Cadastre em Dívidas e empréstimos para controlar a devolução.`,
-        );
-        return;
-      }
-      const nextKind: EntryKind =
-        p.kind === 'transfer'
-          ? 'transfer'
-          : p.kind === 'income' || p.kind === 'reimbursement'
-            ? 'income'
-            : 'expense';
-      const nextAccount = p.cardId ? `${CARD_PREFIX}${p.cardId}` : (p.accountId ?? defaultAccount);
-      setQuickOverride({
-        kind: nextKind,
-        amount: p.amount ?? 0,
-        description: p.description,
-        date: p.date,
-        accountId: nextAccount,
-        toAccountId: p.toAccountId ?? '',
-        categoryId: p.categoryId,
-        installments: p.installments ?? 1,
-        specialKind:
-          p.kind === 'reimbursement'
-            ? 'reimbursement'
-            : p.kind === 'third_party'
-              ? 'third_party'
-              : null,
-      });
-      setFormKey((k) => k + 1);
-      setQuickHint(
+      applyParsedPreview(
+        res,
         res.source === 'ai'
           ? 'Prévia preenchida com ajuda da IA local. Confira e clique em salvar.'
           : 'Prévia preenchida automaticamente. Confira e clique em salvar.',
@@ -285,6 +319,27 @@ export function NewEntryPage() {
       setQuickHint(errorText(err));
     } finally {
       setQuickBusy(false);
+    }
+  };
+
+  const parseImage = async (file: File) => {
+    setImageBusy(true);
+    setQuickHint('Lendo comprovante com a IA local (pode levar alguns segundos)…');
+    try {
+      const imageBase64 = await resizeReceiptImage(file);
+      const res = await api<QuickEntryParseResponse>(
+        spacePath(spaceId, '/quick-entry/parse-image'),
+        { method: 'POST', body: { imageBase64 } },
+      );
+      applyParsedPreview(
+        res,
+        'Prévia extraída da imagem pela IA local. Confira todos os campos e clique em salvar.',
+      );
+    } catch (err) {
+      setQuickHint(errorText(err));
+    } finally {
+      setImageBusy(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
     }
   };
 
@@ -309,9 +364,28 @@ export function NewEntryPage() {
           <button
             type="submit"
             className="btn btn--ghost"
-            disabled={quickBusy || !quickText.trim()}
+            disabled={quickBusy || imageBusy || !quickText.trim()}
           >
             <Sparkles size={16} aria-hidden="true" /> {quickBusy ? 'Lendo…' : 'Interpretar'}
+          </button>
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void parseImage(file);
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={quickBusy || imageBusy}
+            onClick={() => imageInputRef.current?.click()}
+          >
+            <Camera size={16} aria-hidden="true" /> {imageBusy ? 'Lendo foto…' : 'Comprovante'}
           </button>
         </form>
         {quickHint && (

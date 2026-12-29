@@ -27,10 +27,10 @@ Documento de acompanhamento para manter continuidade entre sessões e assistente
   - Abas **Conversa** e **Memória da IA** em `AssistantPage.tsx`.
   - Atalhos rápidos **Assistente IA** e **Análises e simulador** na `Home.tsx`.
   - Botão opcional **"Orientação da IA"** em `/em-dia` (`GET /catch-up/summary-ai`).
-- [ ] **18.3 Leitura de comprovantes Pix e cupons fiscais por imagem (visão local `qwen3.5:4b`)** (`feat/ai-vision-receipts`)
-  - Teste real de visão no `finapp-ollama` antes de ativar (validando latência e `mem_limit: 6g`).
-  - `parseReceiptImage` em `AiProvider` (`ollama.ts` usando `images: [base64]`, `think: false`, Zod).
-  - Rota `POST /quick-entry/parse-image` + botão **"Foto/Comprovante"** em `/lancar` com redimensionamento no browser (máx. 1024 px).
+- [x] **18.3 Leitura de comprovantes Pix e cupons fiscais por imagem (visão local `qwen3.5:4b`)** (`feat/ai-vision-receipts`)
+  - Teste real de visão no `finapp-ollama` antes de ativar: `37,7 s` (com carga do modelo), `3,68 GiB / 6 GiB` RAM, 4/4 campos exatos.
+  - `parseReceiptImage` em `AiProvider` (`ollama.ts` usando `images: [base64]`, `think: false`, `num_ctx: 4096`, Zod).
+  - Rota `POST /quick-entry/parse-image` + botão **"Comprovante"** em `/lancar` com redimensionamento no browser (máx. 1024 px, JPEG 0.82).
 - [ ] **18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA** (`feat/ai-budgets-push`)
   - `suggestBudgets` em `packages/core/src/insights` + `GET /budgets/suggestions` + UI em `BudgetsPage.tsx`.
   - Frase opcional curta da IA nos resumos semanal/mensal de push (`apps/api/src/jobs/summaries.ts`, fallback silencioso).

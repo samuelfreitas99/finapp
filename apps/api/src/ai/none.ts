@@ -9,6 +9,7 @@ export function createNoneAiProvider(): AiProvider {
     health: async () => false,
     suggestImportLines: async () => [],
     parseQuickEntry: async () => null,
+    parseReceiptImage: async () => null,
     chatWithTools: async (): Promise<AiChatResponse> => ({ content: '', toolCalls: [] }),
     extractPdfRows: async () => [],
     summarizeInsights: async () => null,

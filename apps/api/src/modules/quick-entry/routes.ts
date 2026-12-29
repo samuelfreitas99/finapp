@@ -1,12 +1,15 @@
 import { matchCategoryRule, normalizeText, parseQuickEntry } from '@finapp/core';
 import {
+  quickEntryImageBodySchema,
   quickEntryParseBodySchema,
   quickEntryParseResponseSchema,
   type QuickEntryParseResponse,
 } from '@finapp/shared';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import type { Db } from '../../db/client';
 import { accounts, categories, categoryRules, contacts, creditCards } from '../../db/schema';
+import { badRequest } from '../../http/errors';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 
 function findByNameHint<T extends { id: string; name: string }>(
@@ -22,62 +25,65 @@ function findByNameHint<T extends { id: string; name: string }>(
   return found?.id ?? null;
 }
 
+async function loadSpaceContext(db: Db, spaceId: string) {
+  const [accRows, cardRows, catRows, contactRows, ruleRows] = await Promise.all([
+    db
+      .select({ id: accounts.id, name: accounts.name })
+      .from(accounts)
+      .where(
+        and(eq(accounts.spaceId, spaceId), isNull(accounts.deletedAt), isNull(accounts.archivedAt)),
+      ),
+    db
+      .select({ id: creditCards.id, name: creditCards.name })
+      .from(creditCards)
+      .where(
+        and(
+          eq(creditCards.spaceId, spaceId),
+          isNull(creditCards.deletedAt),
+          isNull(creditCards.archivedAt),
+        ),
+      ),
+    db
+      .select({ id: categories.id, name: categories.name, kind: categories.kind })
+      .from(categories)
+      .where(
+        and(
+          eq(categories.spaceId, spaceId),
+          eq(categories.isSystem, false),
+          isNull(categories.deletedAt),
+          isNull(categories.archivedAt),
+        ),
+      ),
+    db
+      .select({ id: contacts.id, name: contacts.name })
+      .from(contacts)
+      .where(and(eq(contacts.spaceId, spaceId), isNull(contacts.deletedAt))),
+    db
+      .select({
+        id: categoryRules.id,
+        pattern: categoryRules.pattern,
+        categoryId: categoryRules.categoryId,
+      })
+      .from(categoryRules)
+      .where(and(eq(categoryRules.spaceId, spaceId), isNull(categoryRules.deletedAt))),
+  ]);
+  return { accRows, cardRows, catRows, contactRows, ruleRows };
+}
+
 /**
- * Lançamento por linguagem natural (15.6).
- * 1) Parser determinístico em `packages/core` + regras de categoria.
- * 2) IA local apenas como reserva quando faltam campos críticos e está ativada.
+ * Lançamento por linguagem natural (15.6) e leitura de comprovantes por imagem (18.3).
+ * 1) Parser determinístico em `packages/core` + regras de categoria (texto).
+ * 2) IA local apenas como reserva (texto) ou OCR/visão local (imagem).
  * Nunca grava lançamentos no banco — retorna apenas a prévia para confirmação.
  */
 export function quickEntryRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
   app.post('/quick-entry/parse', async (request): Promise<QuickEntryParseResponse> => {
     const spaceId = spaceIdOf(request);
     const body = quickEntryParseBodySchema.parse(request.body ?? {});
-
-    const [accRows, cardRows, catRows, contactRows, ruleRows] = await Promise.all([
-      db
-        .select({ id: accounts.id, name: accounts.name })
-        .from(accounts)
-        .where(
-          and(
-            eq(accounts.spaceId, spaceId),
-            isNull(accounts.deletedAt),
-            isNull(accounts.archivedAt),
-          ),
-        ),
-      db
-        .select({ id: creditCards.id, name: creditCards.name })
-        .from(creditCards)
-        .where(
-          and(
-            eq(creditCards.spaceId, spaceId),
-            isNull(creditCards.deletedAt),
-            isNull(creditCards.archivedAt),
-          ),
-        ),
-      db
-        .select({ id: categories.id, name: categories.name, kind: categories.kind })
-        .from(categories)
-        .where(
-          and(
-            eq(categories.spaceId, spaceId),
-            eq(categories.isSystem, false),
-            isNull(categories.deletedAt),
-            isNull(categories.archivedAt),
-          ),
-        ),
-      db
-        .select({ id: contacts.id, name: contacts.name })
-        .from(contacts)
-        .where(and(eq(contacts.spaceId, spaceId), isNull(contacts.deletedAt))),
-      db
-        .select({
-          id: categoryRules.id,
-          pattern: categoryRules.pattern,
-          categoryId: categoryRules.categoryId,
-        })
-        .from(categoryRules)
-        .where(and(eq(categoryRules.spaceId, spaceId), isNull(categoryRules.deletedAt))),
-    ]);
+    const { accRows, cardRows, catRows, contactRows, ruleRows } = await loadSpaceContext(
+      db,
+      spaceId,
+    );
 
     const t = today();
     let parsed = parseQuickEntry(body.text, {
@@ -150,4 +156,79 @@ export function quickEntryRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
 
     return quickEntryParseResponseSchema.parse({ source, parsed });
   });
+
+  app.post(
+    '/quick-entry/parse-image',
+    { bodyLimit: 3 * 1024 * 1024 },
+    async (request): Promise<QuickEntryParseResponse> => {
+      if (!ai?.isEnabled()) {
+        throw badRequest(
+          'ai_disabled',
+          'A leitura de comprovantes por imagem precisa da IA local ativada.',
+        );
+      }
+      const spaceId = spaceIdOf(request);
+      const body = quickEntryImageBodySchema.parse(request.body ?? {});
+      const { accRows, cardRows, catRows, contactRows, ruleRows } = await loadSpaceContext(
+        db,
+        spaceId,
+      );
+
+      const t = today();
+      const aiRes = await ai.parseReceiptImage(body.imageBase64, {
+        today: t,
+        accounts: accRows.map((a) => a.name),
+        cards: cardRows.map((c) => c.name),
+        categories: catRows.map((c) => c.name),
+        contacts: contactRows.map((c) => c.name),
+      });
+      if (!aiRes) {
+        throw badRequest(
+          'receipt_unreadable',
+          'Não foi possível ler os dados da imagem. Tente outra foto mais nítida.',
+        );
+      }
+
+      const description = aiRes.description?.trim() || '';
+      const accId = findByNameHint(accRows, aiRes.accountHint);
+      const toAccId = findByNameHint(accRows, aiRes.toAccountHint);
+      const cId = findByNameHint(cardRows, aiRes.cardHint);
+      let catId = findByNameHint(catRows, aiRes.categoryHint);
+      const ctId = findByNameHint(contactRows, aiRes.contactHint);
+
+      if (!catId && description && (aiRes.kind === 'expense' || aiRes.kind === 'income')) {
+        const ruleMatch = matchCategoryRule(description, ruleRows);
+        if (ruleMatch) {
+          const matchedCat = catRows.find((c) => c.id === ruleMatch.categoryId);
+          if (matchedCat && matchedCat.kind === aiRes.kind) catId = matchedCat.id;
+        }
+      }
+
+      const amount = aiRes.amountCents ?? null;
+      const missingFields: string[] = [];
+      if (!amount) missingFields.push('amount');
+      if (aiRes.kind === 'transfer' && (!accId || !toAccId)) missingFields.push('accounts');
+      if ((aiRes.kind === 'expense' || aiRes.kind === 'income') && !catId) {
+        missingFields.push('category');
+      }
+
+      return quickEntryParseResponseSchema.parse({
+        source: 'ai',
+        parsed: {
+          kind: aiRes.kind,
+          amount,
+          description,
+          date: aiRes.date ?? t,
+          accountId: accId,
+          toAccountId: toAccId,
+          cardId: cId,
+          categoryId: catId,
+          contactId: ctId,
+          installments: aiRes.installments ?? null,
+          missingFields,
+          confidence: aiRes.confidence,
+        },
+      });
+    },
+  );
 }
