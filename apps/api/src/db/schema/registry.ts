@@ -57,6 +57,8 @@ export const accounts = pgTable(
     parentAccountId: uuid('parent_account_id').references((): AnyPgColumn => accounts.id, {
       onDelete: 'restrict',
     }),
+    /** Conta de passagem (ex.: Caixa para débito automático): destaca cobertura de débitos (13.3). */
+    passThrough: boolean('pass_through').notNull().default(false),
   },
   (t) => [
     index('accounts_space_idx').on(t.spaceId, t.deletedAt),

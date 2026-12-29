@@ -104,6 +104,7 @@ describe.skipIf(!testDatabaseUrl)('daily alerts job (integration)', () => {
     expect(rows.map((r) => r.type).sort()).toEqual(
       [
         'card_limit',
+        'coverage',
         'due_soon',
         'income_unconfirmed',
         'invoice_closing',

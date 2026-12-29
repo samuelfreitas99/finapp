@@ -1,6 +1,7 @@
 import { formatBRL, type Cents } from '../money';
 import { addDays, diffDays, type ISODate } from '../dates';
 import { isPastDue } from '../holidays';
+import type { CoverageGap } from '../projection';
 
 /**
  * Alertas (RN 9): a partir de um retrato dos dados do espaço, decide quais avisos gerar.
@@ -18,7 +19,8 @@ export type AlertType =
   | 'negative_forecast'
   | 'card_limit'
   | 'budget'
-  | 'import_reminder';
+  | 'import_reminder'
+  | 'coverage';
 
 export interface AlertSettings {
   enabled: boolean;
@@ -71,6 +73,8 @@ export interface AlertInput {
   forecastEndOfMonth: Cents | null;
   /** Contas ativas para lembrete opcional de importar extrato (12.8). */
   accounts?: readonly AccountImportSnapshot[];
+  /** Débitos previstos sem cobertura de saldo na conta (13.3). */
+  coverageGaps?: readonly CoverageGap[];
 }
 
 export interface Alert {
@@ -234,6 +238,25 @@ export function buildAlerts(input: AlertInput): Alert[] {
         url: `/importar?conta=${acc.accountId}`,
         entityType: 'account',
         entityId: acc.accountId,
+      });
+    }
+  }
+
+  // Cobertura de débitos (13.3): avisa quando falta saldo na conta para débito/fatura previsto.
+  if (cfg('coverage').enabled && input.coverageGaps?.length) {
+    const horizon = input.settings.coverage?.daysBefore ?? 10;
+    for (const g of input.coverageGaps) {
+      if (diffDays(today, g.date) > horizon) continue;
+      alerts.push({
+        type: 'coverage',
+        dedupeKey: `coverage:${g.accountId}:${g.date}:${g.shortfall}`,
+        title: `Faltam ${formatBRL(g.shortfall)} em ${g.accountName}`,
+        body: `Para ${g.description} em ${dateBR(g.date)}.${
+          g.suggestedSourceAccountName ? ` Transferir de ${g.suggestedSourceAccountName}?` : ''
+        }`,
+        url: '/',
+        entityType: 'account',
+        entityId: g.accountId,
       });
     }
   }

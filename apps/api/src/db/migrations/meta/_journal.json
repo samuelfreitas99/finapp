@@ -211,6 +211,13 @@
       "when": 1798507863869,
       "tag": "0029_recurring_transfers",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798508023735,
+      "tag": "0030_pass_through_and_coverage",
+      "breakpoints": true
     }
   ]
 }

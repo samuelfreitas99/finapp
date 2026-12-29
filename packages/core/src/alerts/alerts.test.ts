@@ -115,6 +115,32 @@ describe('buildAlerts (RN 9)', () => {
       url: '/importar?conta=a1',
     });
   });
+
+  it('triggers coverage alert for uncovered debit within horizon (13.3)', () => {
+    const alerts = buildAlerts({
+      ...base,
+      coverageGaps: [
+        {
+          accountId: 'cx',
+          accountName: 'Caixa',
+          passThrough: true,
+          date: '2026-10-20',
+          description: 'Juros de obra',
+          debitAmount: 48363,
+          shortfall: 48363,
+          currentBalance: 0,
+          suggestedSourceAccountId: 'nu',
+          suggestedSourceAccountName: 'Nubank',
+        },
+      ],
+    });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      type: 'coverage',
+      dedupeKey: 'coverage:cx:2026-10-20:48363',
+    });
+    expect(alerts[0]?.body).toContain('Transferir de Nubank?');
+  });
 });
 
 describe('inQuietHours', () => {

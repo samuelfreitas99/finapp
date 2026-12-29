@@ -14,7 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Db } from '../../db/client';
 import { accounts, categories, transactions } from '../../db/schema';
 import { balancesFor } from '../accounts/service';
-import { collectProjectionEntries } from '../projection/service';
+import { collectCoverageGaps, collectProjectionEntries } from '../projection/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { enrichTransactions } from '../transactions/service';
 
@@ -34,7 +34,7 @@ export async function buildDashboard(
   const collectUntil = forecastDate > upcomingUntil ? forecastDate : upcomingUntil;
 
   const live = and(eq(transactions.spaceId, spaceId), isNull(transactions.deletedAt));
-  const [rows, sums, upcomingRows, pastRows, collected] = await Promise.all([
+  const [rows, sums, upcomingRows, pastRows, collected, coverageGaps] = await Promise.all([
     db
       .select()
       .from(accounts)
@@ -85,6 +85,7 @@ export async function buildDashboard(
         ),
       ),
     collectProjectionEntries(db, spaceId, t, collectUntil),
+    collectCoverageGaps(db, spaceId, t, 10),
   ]);
 
   const [imported] = await db
@@ -141,6 +142,7 @@ export async function buildDashboard(
     upcomingInvoices,
     // Vencido em fim de semana/feriado ainda pode ser pago no dia útil seguinte.
     overdueCount: pastRows.filter((r) => isPastDue(r.date, t)).length,
+    coverageGaps,
     hasAccounts: rows.length > 0,
     hasImports: Boolean(imported),
   };

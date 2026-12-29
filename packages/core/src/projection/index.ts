@@ -1,5 +1,12 @@
 import { assertCents, type Cents } from '../money';
-import { addYearMonths, diffYearMonths, yearMonthOf, type ISODate, type YearMonth } from '../dates';
+import {
+  addDays,
+  addYearMonths,
+  diffYearMonths,
+  yearMonthOf,
+  type ISODate,
+  type YearMonth,
+} from '../dates';
 import { isPastDue } from '../holidays';
 
 /**
@@ -165,4 +172,114 @@ export function projectCashFlow({
     balance = closingBalance;
     return month;
   });
+}
+
+export interface CoverageAccountInput {
+  id: string;
+  name: string;
+  balance: Cents;
+  passThrough?: boolean;
+  /** Conta-mãe quando é caixinha (caixinhas não são sugeridas como origem padrão). */
+  parentAccountId?: string | null;
+}
+
+export interface CoveragePlannedItem {
+  accountId: string;
+  date: ISODate;
+  /** Com sinal: negativo = débito/fatura/saída, positivo = receita/transferência de entrada. */
+  amount: Cents;
+  description: string;
+}
+
+export interface CoverageGap {
+  accountId: string;
+  accountName: string;
+  passThrough: boolean;
+  date: ISODate;
+  description: string;
+  debitAmount: Cents;
+  /** Quanto falta na conta para cobrir o débito sem ficar negativa. */
+  shortfall: Cents;
+  currentBalance: Cents;
+  suggestedSourceAccountId: string | null;
+  suggestedSourceAccountName: string | null;
+}
+
+/**
+ * Cobertura de débitos (13.3): para cada conta, encontra o primeiro débito previsto
+ * dentro de `horizonDays` que deixaria o saldo negativo e calcula quanto falta.
+ * Transferências/receitas previstas na mesma data entram antes dos débitos; receitas
+ * vencidas não confirmadas são ignoradas (conservador, RN 7).
+ */
+export function coverageGaps(
+  accounts: readonly CoverageAccountInput[],
+  planned: readonly CoveragePlannedItem[],
+  { today, horizonDays = 10 }: { today: ISODate; horizonDays?: number },
+): CoverageGap[] {
+  const limitDate = addDays(today, horizonDays);
+  const byAccount = new Map<string, CoveragePlannedItem[]>();
+  for (const item of planned) {
+    if (item.date > limitDate || item.amount === 0) continue;
+    // Receita/entrada vencida não confirmada não garante cobertura.
+    if (item.amount > 0 && item.date < today) continue;
+    const list = byAccount.get(item.accountId) ?? [];
+    list.push(item);
+    byAccount.set(item.accountId, list);
+  }
+
+  const pickSource = (targetId: string, shortfall: Cents) => {
+    const eligible = accounts.filter(
+      (a) => a.id !== targetId && !a.parentAccountId && !a.passThrough && a.balance > 0,
+    );
+    const pool = eligible.length
+      ? eligible
+      : accounts.filter((a) => a.id !== targetId && !a.parentAccountId && a.balance > 0);
+    if (pool.length === 0) return null;
+    const covering = pool
+      .filter((a) => a.balance >= shortfall)
+      .sort((a, b) => b.balance - a.balance);
+    if (covering[0]) return covering[0];
+    return [...pool].sort((a, b) => b.balance - a.balance)[0] ?? null;
+  };
+
+  const gaps: CoverageGap[] = [];
+  for (const acc of accounts) {
+    const items = byAccount.get(acc.id);
+    if (!items || items.length === 0) continue;
+    // Cronológico; no mesmo dia, entradas antes de saídas.
+    items.sort((a, b) => {
+      const d = a.date.localeCompare(b.date);
+      if (d !== 0) return d;
+      return b.amount - a.amount;
+    });
+    let running = acc.balance;
+    for (const item of items) {
+      running += item.amount;
+      if (item.amount < 0 && running < 0) {
+        const shortfall = -running;
+        const source = pickSource(acc.id, shortfall);
+        gaps.push({
+          accountId: acc.id,
+          accountName: acc.name,
+          passThrough: Boolean(acc.passThrough),
+          date: item.date,
+          description: item.description,
+          debitAmount: -item.amount,
+          shortfall,
+          currentBalance: acc.balance,
+          suggestedSourceAccountId: source?.id ?? null,
+          suggestedSourceAccountName: source?.name ?? null,
+        });
+        break;
+      }
+    }
+  }
+
+  gaps.sort((a, b) => {
+    if (a.passThrough !== b.passThrough) return a.passThrough ? -1 : 1;
+    const d = a.date.localeCompare(b.date);
+    if (d !== 0) return d;
+    return b.shortfall - a.shortfall;
+  });
+  return gaps;
 }

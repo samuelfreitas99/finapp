@@ -27,6 +27,7 @@ import {
 import { budgetStatuses } from '../modules/budgets/service';
 import { balancesFor } from '../modules/accounts/service';
 import { cardLedger } from '../modules/cards/service';
+import { collectCoverageGaps } from '../modules/projection/service';
 import type { PushSender } from '../modules/notifications/push';
 import { settingsOf } from '../modules/notifications/routes';
 
@@ -200,6 +201,8 @@ export async function generateAlerts(db: Db, today: ISODate): Promise<number> {
       };
     });
 
+    const coverage = await collectCoverageGaps(db, spaceId, today, 30);
+
     for (const { userId } of members) {
       const s = await settingsOf(db, userId);
       const settings: Partial<Record<AlertType, AlertSettings>> = {};
@@ -219,6 +222,7 @@ export async function generateAlerts(db: Db, today: ISODate): Promise<number> {
         cards,
         forecastEndOfMonth: forecastWithInvoices,
         accounts: accountSnapshots,
+        coverageGaps: coverage,
       });
       if (settings.budget?.enabled ?? true) alerts.push(...budgetAlerts);
       if (!alerts.length) continue;

@@ -243,4 +243,48 @@ describe.skipIf(!testDatabaseUrl)('projection API (integration)', () => {
     ).toBe(true);
     expect((await api('GET', '/projection/month/2026-13')).statusCode).toBe(400);
   });
+
+  it('reports coverageGaps on dashboard for pass-through account and clears it after transfer (13.3)', async () => {
+    const pass = (
+      await api('POST', '/accounts', {
+        name: 'Caixa Passagem',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-01-01',
+        passThrough: true,
+      })
+    ).json();
+    await api('POST', '/transactions', {
+      type: 'expense',
+      status: 'planned',
+      amount: 48363,
+      date: '2026-10-20',
+      description: 'Juros de obra',
+      accountId: pass.id,
+    });
+
+    const dash1 = (await api('GET', '/dashboard')).json();
+    const gap = dash1.coverageGaps.find((g: { accountId: string }) => g.accountId === pass.id);
+    expect(gap).toMatchObject({
+      accountName: 'Caixa Passagem',
+      passThrough: true,
+      date: '2026-10-20',
+      description: 'Juros de obra',
+      shortfall: 48363,
+    });
+    expect(gap.suggestedSourceAccountId).toBeTruthy();
+
+    // Transferência cobre o débito -> some de coverageGaps!
+    await api('POST', '/transfers', {
+      fromAccountId: gap.suggestedSourceAccountId,
+      toAccountId: pass.id,
+      amount: 48363,
+      date: '2026-10-15',
+      description: 'Cobertura juros de obra',
+    });
+    const dash2 = (await api('GET', '/dashboard')).json();
+    expect(
+      dash2.coverageGaps.find((g: { accountId: string }) => g.accountId === pass.id),
+    ).toBeUndefined();
+  });
 });

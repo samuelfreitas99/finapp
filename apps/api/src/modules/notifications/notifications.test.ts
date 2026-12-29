@@ -101,7 +101,7 @@ describe.skipIf(!testDatabaseUrl)('push and notification settings (integration)'
   it('returns default settings and saves changes (RN 9)', async () => {
     const defaults = (await call('GET', '/api/notification-settings')).json();
     expect(defaults.quietStart).toBeNull();
-    expect(defaults.types).toHaveLength(14);
+    expect(defaults.types).toHaveLength(15);
     // Tudo ligado por padrão, menos os resumos e o lembrete de importar, que o usuário liga.
     const off = defaults.types
       .filter((t: { enabled: boolean }) => !t.enabled)
@@ -110,7 +110,7 @@ describe.skipIf(!testDatabaseUrl)('push and notification settings (integration)'
     expect(
       defaults.types.every(
         (t: { type: string; daysBefore: number }) =>
-          t.daysBefore === (t.type === 'import_reminder' ? 15 : 3),
+          t.daysBefore === (t.type === 'import_reminder' ? 15 : t.type === 'coverage' ? 10 : 3),
       ),
     ).toBe(true);
     const updated = (

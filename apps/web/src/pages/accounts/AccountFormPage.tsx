@@ -30,6 +30,7 @@ interface FormState {
   bankCode: string;
   accountHint: string;
   parentAccountId: string;
+  passThrough: boolean;
 }
 
 function errorText(err: unknown) {
@@ -202,6 +203,23 @@ function AccountForm({
         </label>
       )}
 
+      {!chosenParent && (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={form.passThrough}
+            onChange={(e) => set('passThrough', e.target.checked)}
+          />
+          <span>
+            <strong>Conta de passagem</strong>
+            <span className="muted">
+              Ex.: Caixa para débito automático ou conta que recebe dinheiro só para pagar faturas.
+              Destaca avisos quando faltar saldo para um débito previsto.
+            </span>
+          </span>
+        </label>
+      )}
+
       <details className="entry__more">
         <summary>Para reconhecer extratos (opcional)</summary>
         <div className="stack">
@@ -283,6 +301,7 @@ export function NewAccountPage() {
           bankCode: '',
           accountHint: '',
           parentAccountId: initialParent?.id ?? '',
+          passThrough: false,
         }}
         submitLabel={initialParent ? 'Criar caixinha' : 'Criar conta'}
         pending={create.isPending}
@@ -454,6 +473,7 @@ export function EditAccountPage() {
           bankCode: a.bankCode ?? '',
           accountHint: a.accountHint ?? '',
           parentAccountId: a.parentAccountId ?? '',
+          passThrough: a.passThrough,
         }}
         submitLabel="Salvar"
         pending={update.isPending}

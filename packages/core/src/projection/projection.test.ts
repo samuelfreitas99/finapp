@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { classifyPlannedTransfer, projectCashFlow, type ProjectionEntry } from './index';
+import {
+  classifyPlannedTransfer,
+  coverageGaps,
+  projectCashFlow,
+  type ProjectionEntry,
+} from './index';
 
 const entries: ProjectionEntry[] = [
   { date: '2026-10-07', amount: 300000, kind: 'income' },
@@ -167,5 +172,41 @@ describe('classifyPlannedTransfer (RN 7)', () => {
         included,
       ),
     ).toBeNull();
+  });
+});
+
+describe('coverageGaps (13.3)', () => {
+  it('finds the first uncovered debit per account, respects scheduled transfers, and prioritizes pass-through accounts', () => {
+    const accounts = [
+      { id: 'nu', name: 'Nubank', balance: 200000 },
+      { id: 'caixa', name: 'Caixa', balance: 0, passThrough: true },
+      { id: 'mp', name: 'Mercado Pago', balance: 10000, passThrough: true },
+    ];
+    const gaps = coverageGaps(
+      accounts,
+      [
+        { accountId: 'caixa', date: '2027-01-10', amount: -48363, description: 'Juros de obra' },
+        // Transferência programada no mesmo dia cobre a fatura do MP (100 + 300 - 400 = 0).
+        { accountId: 'mp', date: '2027-01-08', amount: 30000, description: 'Transf. Nubank' },
+        { accountId: 'mp', date: '2027-01-08', amount: -40000, description: 'Fatura MP' },
+        // Débito além do horizonte de 10 dias fica de fora.
+        { accountId: 'mp', date: '2027-01-25', amount: -50000, description: 'Distante' },
+      ],
+      { today: '2027-01-02', horizonDays: 10 },
+    );
+    expect(gaps).toEqual([
+      {
+        accountId: 'caixa',
+        accountName: 'Caixa',
+        passThrough: true,
+        date: '2027-01-10',
+        description: 'Juros de obra',
+        debitAmount: 48363,
+        shortfall: 48363,
+        currentBalance: 0,
+        suggestedSourceAccountId: 'nu',
+        suggestedSourceAccountName: 'Nubank',
+      },
+    ]);
   });
 });
