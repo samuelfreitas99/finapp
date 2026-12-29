@@ -4,6 +4,7 @@ import type {
   Recurrence,
   RecurrenceBody,
   RecurrenceFrequency,
+  RecurrenceType,
   UpdateRecurrenceBody,
 } from '@finapp/shared';
 import { Plus, Trash2, X } from 'lucide-react';
@@ -42,7 +43,7 @@ interface PartState extends RuleState {
 }
 
 interface FormState {
-  type: 'income' | 'expense';
+  type: RecurrenceType;
   description: string;
   amount: number;
   frequency: RecurrenceFrequency;
@@ -53,6 +54,7 @@ interface FormState {
   startDate: string;
   endDate: string;
   target: string;
+  toAccountId: string;
   categoryId: string | null;
   variableAmount: boolean;
 }
@@ -100,11 +102,19 @@ function fromDayRule(rule: DayRuleBody | null | undefined, adjust: Adjust = 'non
 const percentValue = (p: string) => Number(p.replace(',', '.'));
 
 function toBody(f: FormState): RecurrenceBody {
-  const cardId = isCardTarget(f.target) ? f.target.slice(CARD_PREFIX.length) : undefined;
-  const splitting = f.split && f.frequency !== 'weekly';
+  const isTransfer = f.type === 'transfer';
+  const cardId =
+    !isTransfer && isCardTarget(f.target) ? f.target.slice(CARD_PREFIX.length) : undefined;
+  const splitting = !isTransfer && f.split && f.frequency !== 'weekly';
   return {
     type: f.type,
-    description: f.description.trim() || (f.type === 'income' ? 'Receita fixa' : 'Despesa fixa'),
+    description:
+      f.description.trim() ||
+      (f.type === 'income'
+        ? 'Receita fixa'
+        : f.type === 'transfer'
+          ? 'Transferência programada'
+          : 'Despesa fixa'),
     amount: f.amount,
     frequency: f.frequency,
     interval: f.frequency === 'every_n_months' || f.frequency === 'weekly' ? f.interval : 1,
@@ -122,7 +132,8 @@ function toBody(f: FormState): RecurrenceBody {
     startDate: f.startDate,
     endDate: f.endDate || null,
     ...(cardId ? { cardId } : { accountId: f.target }),
-    categoryId: f.categoryId,
+    ...(isTransfer ? { toAccountId: f.toAccountId } : {}),
+    categoryId: isTransfer ? null : f.categoryId,
     variableAmount: f.variableAmount,
   };
 }
@@ -226,10 +237,14 @@ function RecurrenceForm({
   const setPart = (i: number, part: Partial<PartState>) =>
     setForm((f) => ({ ...f, parts: f.parts.map((p, k) => (k === i ? { ...p, ...part } : p)) }));
 
-  const canSplit = form.frequency !== 'weekly';
+  const isTransfer = form.type === 'transfer';
+  const canSplit = !isTransfer && form.frequency !== 'weekly';
   const percentSum = form.parts.reduce((s, p) => s + percentValue(p.percent), 0);
   const splitOk = !form.split || !canSplit || Math.abs(percentSum - 100) < 0.001;
-  const ready = form.amount > 0 && Boolean(form.target) && splitOk;
+  const transferOk =
+    !isTransfer ||
+    (Boolean(form.target) && Boolean(form.toAccountId) && form.target !== form.toAccountId);
+  const ready = form.amount > 0 && Boolean(form.target) && splitOk && transferOk;
   const deferred = useDeferredValue(form);
   const preview = useRecurrencePreview(ready ? toBody(deferred) : null);
   const cats = (categories.data ?? []).filter(
@@ -250,24 +265,35 @@ function RecurrenceForm({
       )}
       {!editing && (
         <div className="segmented" role="group" aria-label="Tipo">
-          {(['income', 'expense'] as const).map((t) => (
+          {(['income', 'expense', 'transfer'] as const).map((t) => (
             <button
               key={t}
               type="button"
               aria-pressed={form.type === t}
               className={`segmented--${t}`}
-              onClick={() =>
+              onClick={() => {
+                const list = accounts.data ?? [];
+                const nextTarget =
+                  t !== 'expense' && isCardTarget(form.target)
+                    ? (list[0]?.id ?? '')
+                    : form.target || (list[0]?.id ?? '');
+                const nextTo =
+                  t === 'transfer'
+                    ? form.toAccountId && form.toAccountId !== nextTarget
+                      ? form.toAccountId
+                      : (list.find((a) => a.id !== nextTarget)?.id ?? '')
+                    : '';
                 setForm((f) => ({
                   ...f,
                   type: t,
                   categoryId: null,
-                  ...(t === 'income' && isCardTarget(f.target)
-                    ? { target: accounts.data?.[0]?.id ?? '' }
-                    : {}),
-                }))
-              }
+                  split: t === 'income' ? f.split : false,
+                  target: nextTarget,
+                  toAccountId: nextTo,
+                }));
+              }}
             >
-              {t === 'income' ? 'Receita' : 'Despesa'}
+              {t === 'income' ? 'Receita' : t === 'expense' ? 'Despesa' : 'Transferência'}
             </button>
           ))}
         </div>
@@ -278,7 +304,13 @@ function RecurrenceForm({
           id="description"
           className="input"
           maxLength={120}
-          placeholder={form.type === 'income' ? 'Ex.: Salário' : 'Ex.: Aluguel, Internet'}
+          placeholder={
+            form.type === 'income'
+              ? 'Ex.: Salário'
+              : form.type === 'transfer'
+                ? 'Ex.: Juros de obra (Nubank → Caixa)'
+                : 'Ex.: Aluguel, Internet'
+          }
           value={form.description}
           onChange={(e) => set('description', e.target.value)}
         />
@@ -474,13 +506,30 @@ function RecurrenceForm({
       </div>
 
       <div className="field">
-        <label htmlFor="target">{form.type === 'income' ? 'Entra na conta' : 'Sai de'}</label>
+        <label htmlFor="target">
+          {form.type === 'income'
+            ? 'Entra na conta'
+            : form.type === 'transfer'
+              ? 'Sai da conta'
+              : 'Sai de'}
+        </label>
         <select
           id="target"
           className="input"
           value={form.target}
           disabled={editing}
-          onChange={(e) => set('target', e.target.value)}
+          onChange={(e) => {
+            const nextTarget = e.target.value;
+            setForm((f) => ({
+              ...f,
+              target: nextTarget,
+              ...(f.type === 'transfer' && f.toAccountId === nextTarget
+                ? {
+                    toAccountId: (accounts.data ?? []).find((a) => a.id !== nextTarget)?.id ?? '',
+                  }
+                : {}),
+            }));
+          }}
         >
           <optgroup label="Contas">
             {(accounts.data ?? []).map((a) => (
@@ -501,22 +550,46 @@ function RecurrenceForm({
         </select>
       </div>
 
-      <div className="field">
-        <label htmlFor="category">Categoria</label>
-        <select
-          id="category"
-          className="input"
-          value={form.categoryId ?? ''}
-          onChange={(e) => set('categoryId', e.target.value || null)}
-        >
-          <option value="">Sem categoria</option>
-          {cats.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </div>
+      {isTransfer && (
+        <div className="field">
+          <label htmlFor="toAccountId">Entra na conta</label>
+          <select
+            id="toAccountId"
+            className="input"
+            value={form.toAccountId}
+            disabled={editing}
+            onChange={(e) => set('toAccountId', e.target.value)}
+          >
+            <option value="">Escolha a conta de destino</option>
+            {(accounts.data ?? [])
+              .filter((a) => a.id !== form.target)
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
+
+      {!isTransfer && (
+        <div className="field">
+          <label htmlFor="category">Categoria</label>
+          <select
+            id="category"
+            className="input"
+            value={form.categoryId ?? ''}
+            onChange={(e) => set('categoryId', e.target.value || null)}
+          >
+            <option value="">Sem categoria</option>
+            {cats.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {ready && (
         <section className="preview" aria-live="polite" aria-label="Próximas ocorrências">
@@ -559,7 +632,12 @@ export function NewRecurrencePage() {
       <PageHeader title="Nova recorrência" back="/fixas" />
       <RecurrenceForm
         initial={{
-          type: params.get('tipo') === 'receita' ? 'income' : 'expense',
+          type:
+            params.get('tipo') === 'receita'
+              ? 'income'
+              : params.get('tipo') === 'transferencia'
+                ? 'transfer'
+                : 'expense',
           description: '',
           amount: 0,
           frequency: 'monthly',
@@ -570,6 +648,7 @@ export function NewRecurrencePage() {
           startDate: todayIn(),
           endDate: '',
           target: accounts.data?.[0]?.id ?? '',
+          toAccountId: accounts.data?.[1]?.id ?? '',
           categoryId: null,
           variableAmount: false,
         }}
@@ -609,6 +688,7 @@ function toState(r: Recurrence): FormState {
     startDate: r.startDate,
     endDate: r.endDate ?? '',
     target: r.cardId ? `${CARD_PREFIX}${r.cardId}` : (r.accountId ?? ''),
+    toAccountId: r.toAccountId ?? '',
     categoryId: r.categoryId,
     variableAmount: r.variableAmount,
   };

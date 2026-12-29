@@ -63,6 +63,9 @@ export type InvoiceStatusValue = (typeof INVOICE_STATUSES)[number];
 export const INSTALLMENT_PLAN_STATUSES = ['active', 'finished', 'cancelled'] as const;
 export type InstallmentPlanStatus = (typeof INSTALLMENT_PLAN_STATUSES)[number];
 
+export const RECURRENCE_TYPES = ['income', 'expense', 'transfer'] as const;
+export type RecurrenceType = (typeof RECURRENCE_TYPES)[number];
+
 export const RECURRENCE_FREQUENCIES = ['monthly', 'weekly', 'yearly', 'every_n_months'] as const;
 export type RecurrenceFrequency = (typeof RECURRENCE_FREQUENCIES)[number];
 

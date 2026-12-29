@@ -51,7 +51,7 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
       }));
     return {
       id: row.id,
-      type: row.type === 'income' ? 'income' : 'expense',
+      type: row.type,
       description: row.description,
       amount: row.amount,
       frequency: row.frequency,
@@ -62,6 +62,7 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
       startDate: row.startDate,
       endDate: row.endDate,
       accountId: row.accountId,
+      toAccountId: row.toAccountId,
       cardId: row.cardId,
       categoryId: row.categoryId,
       paymentMethod: row.paymentMethod,
@@ -119,12 +120,14 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
     const userId = currentUser(request).id;
     const row = await db.transaction(async (tx) => {
       // A conta só recebe as ocorrências geradas (do mês atual em diante).
-      if (body.accountId) {
-        const t = today();
-        await accountForEntry(tx, spaceId, body.accountId, body.startDate > t ? body.startDate : t);
-      }
+      const t = today();
+      const entryDate = body.startDate > t ? body.startDate : t;
+      if (body.accountId) await accountForEntry(tx, spaceId, body.accountId, entryDate);
+      if (body.toAccountId) await accountForEntry(tx, spaceId, body.toAccountId, entryDate);
       if (body.cardId) await cardForEntry(tx, spaceId, body.cardId);
-      if (body.categoryId) await categoryForEntry(tx, spaceId, body.categoryId, body.type);
+      if (body.categoryId && body.type !== 'transfer') {
+        await categoryForEntry(tx, spaceId, body.categoryId, body.type);
+      }
       // Valida a regra antes de gravar.
       occurrencesOf(
         toRule({
@@ -152,8 +155,9 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
           startDate: body.startDate,
           endDate: body.endDate ?? null,
           accountId: body.accountId ?? null,
+          toAccountId: body.type === 'transfer' ? (body.toAccountId ?? null) : null,
           cardId: body.cardId ?? null,
-          categoryId: body.categoryId ?? null,
+          categoryId: body.type === 'transfer' ? null : (body.categoryId ?? null),
           paymentMethod: body.cardId ? 'credit' : (body.paymentMethod ?? null),
           variableAmount: body.variableAmount,
         })
@@ -198,7 +202,7 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
     const t = today();
     const result = await db.transaction(async (tx) => {
       const current = await findRecurrence(tx, spaceId, id);
-      if (body.categoryId) {
+      if (body.categoryId && current.type !== 'transfer') {
         await categoryForEntry(
           tx,
           spaceId,
@@ -242,8 +246,14 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
             startDate: next.startDate,
             endDate: next.endDate ?? null,
             accountId: current.accountId,
+            toAccountId: current.toAccountId,
             cardId: current.cardId,
-            categoryId: body.categoryId !== undefined ? body.categoryId : current.categoryId,
+            categoryId:
+              current.type === 'transfer'
+                ? null
+                : body.categoryId !== undefined
+                  ? body.categoryId
+                  : current.categoryId,
             paymentMethod: current.paymentMethod,
             variableAmount: body.variableAmount ?? current.variableAmount,
           })
@@ -298,7 +308,7 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
             reference: '',
             ...(label ? { label } : {}),
           }),
-          categoryId: row.categoryId,
+          ...(row.type === 'transfer' ? {} : { categoryId: row.categoryId }),
         })
         .where(eq(transactions.id, p.id));
     }

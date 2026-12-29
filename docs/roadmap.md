@@ -127,7 +127,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 
 ## Fase 13: Contas de passagem, caixinhas e transferências programadas
 - [x] 13.1 Caixinhas dentro das contas (ADR-023)
-- [ ] 13.2 Transferência recorrente
+- [x] 13.2 Transferência recorrente
 - [ ] 13.3 Cobertura de débitos (aviso + transferir com um toque)
 
 ## Fase 14: Organização e telas
@@ -275,3 +275,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 12.6: `catchUpStatus` em `packages/core/src/catchup`, `GET /catch-up` e `POST /catch-up/settle-batch`; cartão "Colocar em dia" no Início e assistente guiado `/em-dia` em 6 passos (ordem sugerida, cartões, contas, previstos vencidos por mês com lote, valores variáveis e conferência final).
 - 28/12/2026: 12.8: aviso push opcional `import_reminder` (desligado por padrão, padrão 15 dias; migração `0027_import_reminder.sql`) no core, job diário e Configurações. **Fase 12 concluída.**
 - 28/12/2026: 13.1: caixinhas dentro das contas (`accounts.parent_account_id` 1 nível herdando `include_in_totals`, `goals.track_account_balance`, migração `0028_account_pockets.sql`, ADR-023); `aggregateAccountBalances` no core; `AccountsPage` com "Disponível · Guardado", Guardar/Resgatar e "+ Nova caixinha"; `GoalsPage` com acompanhamento automático do saldo da caixinha; importação reconhece `reserve_move` como transferência para a caixinha (por nome, histórico ou caixinha única).
+- 28/12/2026: 13.2: transferência recorrente (`recurrences.type = 'transfer'`, `to_account_id`, migração `0029_recurring_transfers.sql`); `materialize` gera pares previstos `transfer_out`/`transfer_in` com `recurrence_key` `#out`/`#in` (confirmar efetiva as duas pernas, excluir uma ocorrência não recria); suporte completo em `RecurrenceFormPage` e `RecurrencesPage`.

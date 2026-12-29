@@ -2,7 +2,7 @@ import {
   BUSINESS_DAY_ADJUSTS,
   PAYMENT_METHODS,
   RECURRENCE_FREQUENCIES,
-  TRANSACTION_TYPES,
+  RECURRENCE_TYPES,
 } from '@finapp/shared';
 import { sql } from 'drizzle-orm';
 import {
@@ -55,7 +55,7 @@ export const recurrences = pgTable(
     updatedAt: updatedAt(),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     deletedAt: deletedAt(),
-    type: text('type', { enum: TRANSACTION_TYPES }).notNull(),
+    type: text('type', { enum: RECURRENCE_TYPES }).notNull(),
     description: text('description').notNull(),
     amount: bigint('amount', { mode: 'number' }).notNull(),
     frequency: text('frequency', { enum: RECURRENCE_FREQUENCIES }).notNull(),
@@ -66,6 +66,8 @@ export const recurrences = pgTable(
     startDate: date('start_date', { mode: 'string' }).notNull(),
     endDate: date('end_date', { mode: 'string' }),
     accountId: uuid('account_id').references(() => accounts.id),
+    /** Conta destino quando `type = 'transfer'` (13.2). */
+    toAccountId: uuid('to_account_id').references(() => accounts.id),
     cardId: uuid('card_id').references(() => creditCards.id),
     categoryId: uuid('category_id').references(() => categories.id, { onDelete: 'set null' }),
     paymentMethod: text('payment_method', { enum: PAYMENT_METHODS }),
@@ -76,7 +78,11 @@ export const recurrences = pgTable(
   },
   (t) => [
     index('recurrences_space_idx').on(t.spaceId, t.deletedAt),
-    check('recurrences_type_check', sql`${t.type} in ('income', 'expense')`),
+    check('recurrences_type_check', inList(t.type, RECURRENCE_TYPES)),
+    check(
+      'recurrences_transfer_check',
+      sql`(${t.type} <> 'transfer' and ${t.toAccountId} is null) or (${t.type} = 'transfer' and ${t.accountId} is not null and ${t.toAccountId} is not null and ${t.cardId} is null and ${t.accountId} <> ${t.toAccountId})`,
+    ),
     check('recurrences_frequency_check', inList(t.frequency, RECURRENCE_FREQUENCIES)),
     check('recurrences_adjust_check', inList(t.adjust, BUSINESS_DAY_ADJUSTS)),
     check(

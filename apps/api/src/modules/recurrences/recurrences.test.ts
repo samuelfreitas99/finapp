@@ -319,4 +319,74 @@ describe.skipIf(!testDatabaseUrl)('recurrences API (integration)', () => {
     ).json();
     expect(settled).toMatchObject({ estimated: false, amount: 187500, status: 'settled' });
   });
+
+  it('creates recurring transfer pairs, settles both legs, and respects recurrence_key on re-run/delete (13.2)', async () => {
+    const caixa = (
+      await api('POST', '/accounts', {
+        name: 'Caixa',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-01-01',
+      })
+    ).json();
+
+    // Origem igual ao destino deve falhar.
+    const invalid = await api('POST', '/recurrences', {
+      type: 'transfer',
+      description: 'Inválida',
+      amount: 48363,
+      frequency: 'monthly',
+      dayRule: { kind: 'fixed_day', day: 9 },
+      startDate: '2026-10-01',
+      accountId,
+      toAccountId: accountId,
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const rec = (
+      await api('POST', '/recurrences', {
+        type: 'transfer',
+        description: 'Juros de obra (Nubank -> Caixa)',
+        amount: 48363,
+        frequency: 'monthly',
+        dayRule: { kind: 'fixed_day', day: 9 },
+        startDate: '2026-10-01',
+        accountId,
+        toAccountId: caixa.id,
+      })
+    ).json();
+    expect(rec).toMatchObject({ type: 'transfer', accountId, toAccountId: caixa.id });
+
+    const allLegs = (await api('GET', '/transactions?from=2026-10-01&to=2026-12-31&limit=100'))
+      .json()
+      .items.filter((t: { recurrenceId: string | null }) => t.recurrenceId === rec.id);
+    const octLegs = allLegs.filter((t: { date: string }) => t.date === '2026-10-09');
+    expect(octLegs).toHaveLength(2);
+    const outLeg = octLegs.find((t: { type: string }) => t.type === 'transfer_out');
+    const inLeg = octLegs.find((t: { type: string }) => t.type === 'transfer_in');
+    expect(outLeg.accountId).toBe(accountId);
+    expect(inLeg.accountId).toBe(caixa.id);
+    expect(outLeg.transferId).toBe(inLeg.transferId);
+
+    // Confirmar a perna de saída efetiva as duas pernas.
+    await api('POST', `/transactions/${outLeg.id}/settle`, { date: '2026-10-09' });
+    const inAfter = (await api('GET', `/transactions/${inLeg.id}`)).json();
+    expect(inAfter.status).toBe('settled');
+    expect((await api('GET', `/accounts/${caixa.id}`)).json().balance).toBe(48363);
+
+    // Excluir a ocorrência de novembro apaga as duas pernas e gerar de novo não recria.
+    const novOut = allLegs.find(
+      (t: { date: string; type: string }) => t.date === '2026-11-09' && t.type === 'transfer_out',
+    );
+    expect((await api('DELETE', `/transactions/${novOut.id}`)).statusCode).toBe(204);
+    const regen = (await api('POST', '/recurrences/generate')).json();
+    expect(regen.created).toBe(0);
+    const afterLegs = (await api('GET', '/transactions?from=2026-11-01&to=2026-11-30&limit=100'))
+      .json()
+      .items.filter(
+        (t: { recurrenceId: string | null; date: string }) =>
+          t.recurrenceId === rec.id && t.date === '2026-11-09',
+      );
+    expect(afterLegs).toHaveLength(0);
+  });
 });
