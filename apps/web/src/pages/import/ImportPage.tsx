@@ -1426,6 +1426,7 @@ export function ImportPage() {
                         </div>
                       )}
                       {l.chosenCategory !== '' &&
+                        suggestRulePattern(l.description).length >= 2 &&
                         (l.chosenCategory !== (l.categoryId ?? '') ||
                           Boolean(l.historySuggestion)) && (
                           <label className="toggle">

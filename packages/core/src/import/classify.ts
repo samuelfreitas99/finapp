@@ -516,7 +516,14 @@ export function matchInvoiceCandidate(
       : c.samePaymentAccount
         ? 0
         : 200;
-    const amountPenalty = c.remaining === absAmount ? 0 : absAmount < c.remaining ? 1000 : 2000;
+    const diffRatio =
+      c.remaining === absAmount
+        ? 0
+        : Math.abs(absAmount - c.remaining) / Math.max(absAmount, c.remaining);
+    const amountPenalty =
+      c.remaining === absAmount
+        ? 0
+        : Math.round(diffRatio * 2000) + (absAmount > c.remaining ? 150 : 0);
     return cardPenalty + amountPenalty;
   };
 

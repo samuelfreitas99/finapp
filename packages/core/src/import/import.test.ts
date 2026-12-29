@@ -3,6 +3,7 @@ import {
   explainBalanceGap,
   hasNearbyMatch,
   importKeys,
+  isGenericRulePattern,
   matchCategoryRule,
   parseCSVStatement,
   parseOFX,
@@ -10,7 +11,9 @@ import {
   parseStatementDate,
   isInvoicePaymentLine,
   reconcileStatement,
+  stripStatementBoilerplate,
   suggestRulePattern,
+  trigramSimilarity,
 } from './index';
 
 describe('parseStatementAmount', () => {
@@ -143,9 +146,48 @@ describe('category rules', () => {
     expect(matchCategoryRule('Padaria', rules)).toBeNull();
   });
 
-  it('suggests a short pattern without numbers', () => {
-    expect(suggestRulePattern('Pix Mercado Sol 12345 SP')).toBe('pix mercado sol');
-    expect(suggestRulePattern('Café do Zé')).toBe('cafe do ze');
+  it('ignores generic banking-prefix rules when matching categories', () => {
+    const poisoned = [
+      { id: 'bad-1', pattern: 'transferencia enviada pelo', categoryId: 'food' },
+      { id: 'bad-2', pattern: 'compra no debito', categoryId: 'food' },
+      { id: 'bad-3', pattern: 'transferencia recebida pelo', categoryId: 'reimb' },
+      { id: 'good', pattern: 'drogaria minas', categoryId: 'health' },
+    ];
+    expect(
+      matchCategoryRule('Transferência enviada pelo Pix - Padaria Central', poisoned),
+    ).toBeNull();
+    expect(
+      matchCategoryRule('Compra no débito - DROGARIA MINAS BRASIL', poisoned)?.categoryId,
+    ).toBe('health');
+  });
+
+  it('strips Brazilian banking boilerplate and suggests merchant-only rule patterns', () => {
+    expect(
+      stripStatementBoilerplate(
+        'Transferência enviada pelo Pix - UBER DO BRASIL TECNOLOGIA LTDA - 17.895.646/0001-87 - BCO ITAU (0341) Agência: 1 Conta: 123',
+      ),
+    ).toBe('uber do brasil tecnologia ltda');
+    expect(stripStatementBoilerplate('Compra no débito - DROGARIA MINAS BRASIL')).toBe(
+      'drogaria minas brasil',
+    );
+    expect(stripStatementBoilerplate('Compra no débito via NuPay - iFood')).toBe('ifood');
+    expect(suggestRulePattern('Compra no débito - DROGARIA MINAS BRASIL')).toBe('drogaria minas');
+    expect(
+      suggestRulePattern('Transferência enviada pelo Pix - UBER DO BRASIL - 17.895.646/0001-87'),
+    ).toBe('uber');
+    expect(suggestRulePattern('Compra no débito via NuPay - iFood')).toBe('ifood');
+    expect(suggestRulePattern('Pagamento recebido')).toBe('');
+    expect(suggestRulePattern('Crédito em conta')).toBe('');
+    expect(isGenericRulePattern('transferencia enviada pelo')).toBe(true);
+    expect(isGenericRulePattern('compra no debito')).toBe(true);
+    expect(isGenericRulePattern('drogaria minas')).toBe(false);
+    expect(trigramSimilarity('uber', 'uber')).toBe(1);
+    expect(trigramSimilarity('farmacia popular', 'padaria central')).toBeLessThan(0.3);
+  });
+
+  it('suggests a short pattern without numbers and boilerplate', () => {
+    expect(suggestRulePattern('Pix Mercado Sol 12345 SP')).toBe('mercado sol sp');
+    expect(suggestRulePattern('Café do Zé')).toBe('cafe ze');
   });
 });
 

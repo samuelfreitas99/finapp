@@ -203,3 +203,6 @@ docker compose -f infra/docker-compose.yml up -d api
   - `classifyStatementLine` separa entradas de banco externo identificado (ex.: Sicoob → portabilidade de salário) de Pix do mesmo titular sem banco informado (Caixa/PagBank/Mercado Pago → mantém `treatAsTransfer = true` e não sugere receita aleatória via IA).
   - `POST /import/preview` procura contrapartida exata (±3 dias) nas outras contas do espaço quando há exatamente 1 conta candidata, preenchendo `targetAccountId` automaticamente.
   - `isInvoicePaymentLine` (fatura) reconhece `"Pagamento de/da fatura"` independentemente do sinal em PDFs invertidos, e `findShiftedInstallmentPlan` tolera pequenas diferenças de arredondamento (`max(10, 2%)`).
+- **Remoção de prefixos bancários & score proporcional de fatura (`packages/core/src/import/*`, `apps/api/src/modules/import/routes.ts`, `apps/web/src/pages/import/ImportPage.tsx`):**
+  - `stripStatementBoilerplate`, `isGenericRulePattern` e `trigramSimilarity` limpam prefixos/sufixos bancários em `suggestRulePattern`, `matchCategoryRule`, `tokenizeForMatch` e no histórico de `POST /import/preview`; criação de regras genéricas é bloqueada na API e omitida na UI.
+  - `matchInvoiceCandidate` passa a pontuar por distância relativa ao valor restante da fatura e `POST /import/preview` usa o cartão da conta de origem como dica para `"Pagamento de fatura"`.

@@ -391,10 +391,7 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect(created.statusCode).toBe(201);
     expect(created.json().pattern).toBe('padaria pao');
     const list = (await api('GET', '/category-rules')).json().items;
-    expect(list.map((r: { pattern: string }) => r.pattern)).toEqual([
-      'compra mercado sol',
-      'padaria pao',
-    ]);
+    expect(list.map((r: { pattern: string }) => r.pattern)).toEqual(['mercado sol', 'padaria pao']);
     expect((await api('DELETE', `/category-rules/${created.json().id}`)).statusCode).toBe(204);
     expect((await api('DELETE', `/category-rules/${created.json().id}`)).statusCode).toBe(404);
   });
@@ -1234,5 +1231,45 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect(pre.rows[0].classification.kind).toBe('own_transfer');
     expect(pre.rows[0].classification.targetAccountId).toBe(nu.id);
     expect(pre.rows[0].classification.reason).toContain('Nubank Auto');
+  });
+
+  it('does not falsely match history suggestions on generic Pix prefixes', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Pix Limpo',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-09-01',
+      })
+    ).json();
+    const foodCat = (
+      await api('POST', '/categories', { name: 'Lanche Teste', kind: 'expense' })
+    ).json();
+
+    await api('POST', '/transactions', {
+      type: 'expense',
+      amount: 1500,
+      date: '2026-09-10',
+      description: 'Transferência enviada pelo Pix - PADARIA CENTRAL - 11.222.333/0001-44',
+      accountId: acc.id,
+      categoryId: foodCat.id,
+    });
+
+    const csv = [
+      'Data;Descrição;Valor',
+      '05/10/2026;Transferência enviada pelo Pix - FARMACIA POPULAR - 99.888.777/0001-66;-45,00',
+    ].join('\n');
+    const pre = (
+      await api('POST', '/import/preview', { accountId: acc.id, format: 'csv', content: csv })
+    ).json();
+    expect(pre.rows[0].categoryId).toBeNull();
+    expect(pre.rows[0].historySuggestion).toBeNull();
+
+    // Tentar criar manualmente uma regra genérica deve falhar com 400.
+    const badRule = await api('POST', '/category-rules', {
+      pattern: 'transferencia enviada pelo',
+      categoryId: foodCat.id,
+    });
+    expect(badRule.statusCode).toBe(400);
   });
 });

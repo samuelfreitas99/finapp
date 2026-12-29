@@ -324,17 +324,112 @@ export interface CategoryRuleLike {
   categoryId: string;
 }
 
-/** Regra que casa com a descrição: vence o trecho mais longo (mais específico). */
+const BOILERPLATE_PREFIX_RE =
+  /^(?:transferencia\s+(?:enviada|recebida)(?:\s+pelo\s+pix)?|transferencia\s+entre\s+contas|reembolso\s+recebido(?:\s+pelo\s+pix)?|devolucao\s+(?:pix\s+)?(?:recebida|enviada)|(?:qr\s*code\s+)?pix\s+(?:enviado|recebido)(?:\s+pelo\s+qr\s*code)?|compra\s+(?:no\s+)?(?:debito|credito)(?:\s+via\s+nupay)?|compra\s+com\s+cartao|pagamento\s+(?:de\s+boleto(?:\s+efetuado)?|efetuado|recebido|de\s+conta|de\s+fatura)|debito\s+automatico|ted\s+(?:enviada|recebida)|doc\s+(?:enviado|recebido)|estorno\s+de|credito\s+de|cred\s+pix(?:\s+chave)?|deb\s+pix|pix\s+qrs|pag\s+boleto)\s*(?:[-–—:]\s*|\s+)/;
+
+const BOILERPLATE_SUFFIX_RE =
+  /\s*[-–—]\s*(?:[•*]{2,}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\d{3}\.\d{3}\.\d{3}-\d{2}|cpf\b|cnpj\b|bco\b|banco\b|nu\s+pagamentos\b|mercado\s+pago\s+ip\b|pagseguro\s+internet\b|caixa\s+economica\b)[\s\S]*$/;
+
+const RULE_STOPWORDS = new Set([
+  'via',
+  'pelo',
+  'pela',
+  'com',
+  'por',
+  'dos',
+  'das',
+  'para',
+  'no',
+  'na',
+  'nos',
+  'nas',
+  'de',
+  'da',
+  'do',
+  'em',
+  'ao',
+  'aos',
+  'ltda',
+  'sa',
+  'me',
+  'epp',
+  'eireli',
+]);
+
+/**
+ * Remove prefixos operacionais dos bancos brasileiros ("Transferência enviada pelo Pix -",
+ * "Compra no débito -", "Pagamento de boleto efetuado -", etc.) e sufixos de CPF/CNPJ/banco,
+ * preservando o nome real do estabelecimento ou favorecido.
+ */
+export function stripStatementBoilerplate(description: string): string {
+  let s = normalizeText(description);
+  for (let i = 0; i < 3; i++) {
+    const next = s.replace(BOILERPLATE_PREFIX_RE, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  s = s.replace(BOILERPLATE_SUFFIX_RE, '').replace(/\s+agencia:\s*[\s\S]*$/, '');
+  return s
+    .replace(/^[\s"'«»()[\]:–—-]+|[\s"'«»()[\]:–—-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Indica se um padrão de regra contém apenas texto operacional genérico (ex.:
+ * "transferencia enviada pelo", "compra no debito", "pagamento recebido"), sem nenhum
+ * identificador real de estabelecimento/favorecido.
+ */
+export function isGenericRulePattern(pattern: string): boolean {
+  const cleaned = stripStatementBoilerplate(pattern);
+  if (!cleaned) return true;
+  const tokens = cleaned
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !NOISE_TOKENS.has(t) && !RULE_STOPWORDS.has(t));
+  return tokens.length === 0;
+}
+
+/**
+ * Similaridade de trigramas compatível com `pg_trgm` (0..1) sobre texto normalizado.
+ */
+export function trigramSimilarity(a: string, b: string): number {
+  const trigrams = (input: string) => {
+    const s = normalizeText(input);
+    if (s.length < 2) return new Set<string>();
+    const padded = `  ${s} `;
+    const set = new Set<string>();
+    for (let i = 0; i <= padded.length - 3; i++) {
+      set.add(padded.slice(i, i + 3));
+    }
+    return set;
+  };
+  const ta = trigrams(a);
+  const tb = trigrams(b);
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const g of ta) {
+    if (tb.has(g)) inter++;
+  }
+  return inter / (ta.size + tb.size - inter);
+}
+
+/**
+ * Regra que casa com a descrição: ignora regras genéricas de prefixo bancário e vence o
+ * trecho específico mais longo.
+ */
 export function matchCategoryRule<T extends CategoryRuleLike>(
   description: string,
   rules: readonly T[],
 ): T | null {
-  const text = normalizeText(description);
+  const cleanText = stripStatementBoilerplate(description);
+  const rawText = normalizeText(description);
   let best: T | null = null;
   let bestLen = 0;
   for (const rule of rules) {
     const pattern = normalizeText(rule.pattern);
-    if (pattern.length > bestLen && text.includes(pattern)) {
+    if (pattern.length <= bestLen || isGenericRulePattern(pattern)) continue;
+    if ((cleanText && cleanText.includes(pattern)) || rawText.includes(pattern)) {
       best = rule;
       bestLen = pattern.length;
     }
@@ -342,13 +437,21 @@ export function matchCategoryRule<T extends CategoryRuleLike>(
   return best;
 }
 
-/** Trecho sugerido para uma regra: as 3 primeiras palavras sem números ("Pix Mercado 123" → "pix mercado"). */
+/**
+ * Trecho sugerido para uma regra: remove prefixos/sufixos bancários e números e mantém até
+ * 3 palavras significativas ("Transferência enviada pelo Pix - UBER DO BRASIL - 17.895..." → "uber").
+ * Retorna string vazia para linhas puramente genéricas ("Pagamento recebido", "Crédito em conta").
+ */
 export function suggestRulePattern(description: string): string {
-  return normalizeText(description)
-    .split(' ')
-    .filter((w) => w.length > 1 && !/\d/.test(w))
-    .slice(0, 3)
-    .join(' ');
+  const cleaned = stripStatementBoilerplate(description);
+  if (!cleaned) return '';
+  const words = cleaned
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !/\d/.test(w));
+  const meaningful = words.filter((w) => !NOISE_TOKENS.has(w) && !RULE_STOPWORDS.has(w));
+  const candidate = meaningful.slice(0, 3).join(' ');
+  return isGenericRulePattern(candidate) ? '' : candidate;
 }
 
 export interface PossibleDuplicate {
@@ -451,6 +554,17 @@ const NOISE_TOKENS = new Set([
   'outra',
   'servicos',
   'brasil',
+  'efetuado',
+  'efetuada',
+  'recebido',
+  'enviado',
+  'nupay',
+  'qrcode',
+  'instituicao',
+  'pagamentos',
+  'comercio',
+  'tecnologia',
+  'eireli',
 ]);
 
 const FINANCING_ENTRY_RE =
@@ -462,7 +576,7 @@ const INSURANCE_ENTRY_RE =
 const INSURANCE_CANDIDATE_RE = /\b(seguro|protecao|mutualista|apolice)\b/;
 
 function tokenizeForMatch(text: string): string[] {
-  return normalizeText(text)
+  return stripStatementBoilerplate(text)
     .replace(/[^a-z0-9]+/g, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 4 && !NOISE_TOKENS.has(t));

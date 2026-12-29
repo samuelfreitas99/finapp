@@ -326,6 +326,26 @@ describe('classifyStatementLine (12.1)', () => {
     expect(
       matchInvoiceCandidate({ date: '2026-11-01', amount: -4346 }, candidates.slice(0, 1)),
     ).toBeNull();
+
+    // Pagamento de R$ 1.128,75 deve escolher a fatura de R$ 1.045,15 (próxima) em vez de R$ 43,40.
+    expect(
+      matchInvoiceCandidate({ date: '2026-12-22', amount: -112875, cardIdHint: null }, [
+        {
+          cardId: 'card-mp',
+          cardName: 'Mercado Pago',
+          referenceMonth: '2026-10',
+          dueDate: '2026-10-13',
+          remaining: 4340,
+        },
+        {
+          cardId: 'card-nu',
+          cardName: 'Nubank',
+          referenceMonth: '2026-12',
+          dueDate: '2026-12-28',
+          remaining: 104515,
+        },
+      ]),
+    ).toMatchObject({ cardId: 'card-nu', referenceMonth: '2026-12' });
   });
 
   it('finds a shifted active card installment plan when installment k is in another invoice (12.4)', () => {
