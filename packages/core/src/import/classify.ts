@@ -386,11 +386,22 @@ export function classifyStatementLine(
       ...(bankCode ? { bankCode } : {}),
     };
     if (line.amount > 0 && !targetMatch) {
+      if (bankCode) {
+        const bankName = BRAZILIAN_BANKS.find((b) => b.code === bankCode)?.name;
+        return {
+          kind: 'own_transfer',
+          confidence: nameMatch && matchedCpf ? 0.92 : 0.85,
+          reason: bankName
+            ? `Mesmo titular, mas o banco de origem (${bankName}) não está cadastrado no app (pode ser portabilidade de salário ou conta externa).`
+            : 'Mesmo titular, mas o banco de origem não está cadastrado no app (pode ser portabilidade de salário ou conta externa).',
+          hints,
+        };
+      }
       return {
         kind: 'own_transfer',
-        confidence: nameMatch && matchedCpf ? 0.92 : 0.85,
+        confidence: nameMatch && matchedCpf ? 0.95 : 0.88,
         reason:
-          'Mesmo titular, mas o banco de origem não está cadastrado no app (pode ser portabilidade de salário ou conta externa).',
+          'Transferência recebida do mesmo titular (o extrato não informa o banco de origem — escolha de qual conta sua veio ou trate como receita).',
         hints,
       };
     }
@@ -554,7 +565,8 @@ export function findShiftedInstallmentPlan(
     .flatMap((p) => {
       const entry = p.entries.find((e) => e.number === detected.current && !e.anticipated);
       if (!entry || entry.invoiceMonth === targetMonth) return [];
-      if (Math.abs(entry.amount - absAmount) > 2) return [];
+      if (Math.abs(entry.amount - absAmount) > Math.max(10, Math.round(absAmount * 0.02)))
+        return [];
       const planNorm = normalizeText(p.description);
       const tokenOverlap = cleanTokens.some((tok) => planNorm.includes(tok));
       return [{ plan: p, entry, tokenOverlap }];

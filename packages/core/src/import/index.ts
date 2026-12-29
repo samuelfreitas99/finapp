@@ -576,7 +576,10 @@ export function isInvoicePaymentLine(
 ): boolean {
   const text = normalizeText(description);
   if (source === 'card') {
-    return amount > 0 && /\b(pagamento|pagto|pgto|pag)\b/.test(text);
+    return (
+      (amount > 0 && /\b(pagamento|pagto|pgto|pag)\b/.test(text)) ||
+      /\b(pagamento|pagto|pgto|pag)\s+(de\s+|da\s+)?fatura\b/.test(text)
+    );
   }
   if (amount >= 0 || UTILITY_BILL_WORDS.test(text)) return false;
   return (

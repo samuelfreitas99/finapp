@@ -451,6 +451,7 @@ describe('card invoice helpers', () => {
       ['Pagamento recebido', 120000],
     ]);
     expect(isInvoicePaymentLine('Pagamento recebido', 120000)).toBe(true);
+    expect(isInvoicePaymentLine('Pagamento da fatura de novembro/2026', -4370, 'card')).toBe(true);
     expect(isInvoicePaymentLine('Estorno Mercado', 5290)).toBe(false);
     expect(isInvoicePaymentLine('Pagamento recebido', -100)).toBe(false);
   });

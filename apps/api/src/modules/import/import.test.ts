@@ -1189,4 +1189,50 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect(existingReplay.initialBalance).toBe(30000);
     expect(existingReplay.balance).toBe(50000);
   });
+
+  it('auto-matches counterpart account for own_transfer without bank code when exact amount exists in ±3 days', async () => {
+    const nu = (
+      await api('POST', '/accounts', {
+        name: 'Nubank Auto',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+    const caixa = (
+      await api('POST', '/accounts', {
+        name: 'Caixa Auto',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+    // Atualiza identificadores do titular para casar o nome completo.
+    await app.inject({
+      method: 'PATCH',
+      url: '/api/me/settings',
+      headers: { cookie, origin: appUrl },
+      payload: { selfIdentifiers: { names: ['Fulano Freitas Silva'], cpfFragments: ['111.222'] } },
+    });
+
+    await api('POST', '/transactions', {
+      type: 'expense',
+      amount: 52600,
+      date: '2026-10-07',
+      description: 'Pix enviado conta externa',
+      accountId: nu.id,
+    });
+
+    const csv = [
+      'Data;Descrição;Valor',
+      '08/10/2026;Pix recebido - Fulano Freitas Silva;526,00',
+    ].join('\n');
+    const pre = (
+      await api('POST', '/import/preview', { accountId: caixa.id, format: 'csv', content: csv })
+    ).json();
+
+    expect(pre.rows[0].classification.kind).toBe('own_transfer');
+    expect(pre.rows[0].classification.targetAccountId).toBe(nu.id);
+    expect(pre.rows[0].classification.reason).toContain('Nubank Auto');
+  });
 });
