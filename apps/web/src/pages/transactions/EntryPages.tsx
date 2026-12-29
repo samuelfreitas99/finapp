@@ -1,8 +1,8 @@
-import type { Transaction, TransactionList } from '@finapp/shared';
+import type { QuickEntryParseResponse, Transaction, TransactionList } from '@finapp/shared';
 import { useState } from 'react';
 import { api, spacePath } from '../../lib/api';
 import { enqueueEntry, isOffline } from '../../lib/offline-queue';
-import { Landmark, Trash2 } from 'lucide-react';
+import { Landmark, Sparkles, Trash2 } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -82,6 +82,11 @@ export function NewEntryPage() {
   // `?parcelado=andamento` (de Parcelamentos): abre no parcelado que já está sendo pago.
   const [params] = useSearchParams();
   const ongoingPlan = params.get('parcelado') === 'andamento';
+  const [quickText, setQuickText] = useState('');
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickHint, setQuickHint] = useState<string | null>(null);
+  const [quickOverride, setQuickOverride] = useState<Partial<EntryState> | null>(null);
+  const [formKey, setFormKey] = useState(0);
 
   if (accounts.isPending || categories.isPending || cards.isPending) {
     return <div className="skeleton" style={{ height: 520 }} />;
@@ -223,10 +228,100 @@ export function NewEntryPage() {
     });
   };
 
+  const parseText = async () => {
+    const text = quickText.trim();
+    if (!text) return;
+    setQuickBusy(true);
+    setQuickHint(null);
+    try {
+      const res = await api<QuickEntryParseResponse>(spacePath(spaceId, '/quick-entry/parse'), {
+        method: 'POST',
+        body: { text },
+      });
+      const p = res.parsed;
+      if (p.kind === 'loan_given' || p.kind === 'loan_received') {
+        const label = p.kind === 'loan_given' ? 'empréstimo concedido' : 'empréstimo recebido';
+        const val = p.amount ? money(p.amount, false) : 'valor a informar';
+        setQuickHint(
+          `Identificado como ${label} (${val}). Cadastre em Dívidas e empréstimos para controlar a devolução.`,
+        );
+        return;
+      }
+      const nextKind: EntryKind =
+        p.kind === 'transfer'
+          ? 'transfer'
+          : p.kind === 'income' || p.kind === 'reimbursement'
+            ? 'income'
+            : 'expense';
+      const nextAccount = p.cardId ? `${CARD_PREFIX}${p.cardId}` : (p.accountId ?? defaultAccount);
+      setQuickOverride({
+        kind: nextKind,
+        amount: p.amount ?? 0,
+        description: p.description,
+        date: p.date,
+        accountId: nextAccount,
+        toAccountId: p.toAccountId ?? '',
+        categoryId: p.categoryId,
+        installments: p.installments ?? 1,
+        specialKind:
+          p.kind === 'reimbursement'
+            ? 'reimbursement'
+            : p.kind === 'third_party'
+              ? 'third_party'
+              : null,
+      });
+      setFormKey((k) => k + 1);
+      setQuickHint(
+        res.source === 'ai'
+          ? 'Prévia preenchida com ajuda da IA local. Confira e clique em salvar.'
+          : 'Prévia preenchida automaticamente. Confira e clique em salvar.',
+      );
+    } catch (err) {
+      setQuickHint(errorText(err));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="Novo lançamento" back="/" />
+      <section className="card card--pad stack" style={{ marginBottom: 12 }}>
+        <form
+          className="row"
+          style={{ gap: 8, alignItems: 'center' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void parseText();
+          }}
+        >
+          <input
+            className="input"
+            style={{ flex: 1 }}
+            aria-label="Lançamento por texto"
+            placeholder="Ex.: Gastei 52,90 no mercado hoje pelo Nubank"
+            value={quickText}
+            onChange={(e) => setQuickText(e.target.value)}
+          />
+          <button
+            type="submit"
+            className="btn btn--ghost"
+            disabled={quickBusy || !quickText.trim()}
+          >
+            <Sparkles size={16} aria-hidden="true" /> {quickBusy ? 'Lendo…' : 'Interpretar'}
+          </button>
+        </form>
+        {quickHint && (
+          <p className="muted" role="status">
+            {quickHint}{' '}
+            {quickHint.includes('Dívidas e empréstimos') && (
+              <Link to="/dividas/nova">Abrir Dívidas e empréstimos</Link>
+            )}
+          </p>
+        )}
+      </section>
       <EntryForm
+        key={formKey}
         initial={{
           kind: 'expense',
           amount: 0,
@@ -250,6 +345,7 @@ export function NewEntryPage() {
                 amountIs: 'installment' as const,
               }
             : {}),
+          ...(quickOverride ?? {}),
         }}
         accounts={list}
         cards={cardList}
