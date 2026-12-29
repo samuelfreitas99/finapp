@@ -1,6 +1,6 @@
 # Roadmap e progresso
 
-**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 12** (Fase 11 concluída! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
+**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 13** (Fases 11 e 12 concluídas! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
 
 Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arquitetura.md, API = api.md, DS = design.md.
 
@@ -123,7 +123,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 12.5 Saldo do banco x app com explicação da diferença
 - [x] 12.6 Assistente "Colocar em dia" (`/em-dia`)
 - [x] 12.7 Categorização por histórico (`pg_trgm`)
-- [ ] 12.8 Lembrete opcional de importar
+- [x] 12.8 Lembrete opcional de importar
 
 ## Fase 13: Contas de passagem, caixinhas e transferências programadas
 - [ ] 13.1 Caixinhas dentro das contas (ADR-023)
@@ -270,3 +270,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 12.2: importação cria par `transfer_out`/`transfer_in` efetivado para `own_transfer` (com seletor de conta, "Cadastrar conta" ou "Tratar como despesa/receita"), `reconcileStatement` e `POST /import/commit` conciliam `transfer_in`/`transfer_out` sem duplicar ao importar o outro extrato; `POST /transactions/:id/convert-transfer` e cartão "Converter em transferência" na edição.
 - 28/12/2026: 12.3: serviço `payInvoice` extraído em `modules/cards/service.ts`, `matchInvoiceCandidate` no core; importação de extrato de conta sugere e dá baixa na fatura candidata (sem entrar nos relatórios); `POST /transactions/:id/convert-invoice-payment` e cartão "Converter em pagamento de fatura" na edição.
 - 28/12/2026: 12.4: `findShiftedInstallmentPlan` no core; importação de fatura de cartão cria parcelamentos k..N ancorados na fatura atual (descrição limpa + categoria por regra), liga parcelas seguintes sem duplicar e sugere corrigir posição de planos deslocados (`replanPlan`).
+- 28/12/2026: 12.5: `parseOFX` lê `<LEDGERBAL>` (`BALAMT`/`DTASOF`), `explainBalanceGap` no core procura combinações de 1–3 itens que fecham a diferença; migração `0025_account_reconciled.sql` (`accounts.last_reconciled_at`, `last_reconciled_balance`); `POST /import/balance-check` e componente `BalanceCheckCard` (prévia OFX, CSV com saldo manual, ações rápidas e ajuste/rendimento).
+- 28/12/2026: 12.7: migração `0026_pg_trgm.sql` (`pg_trgm` + índice GIN em `lower(description)`); `POST /import/preview` sugere categoria pelo histórico (`similarity >= 0.5`) com motivo e oferece criar regra após 3 ocorrências (`suggestRule`).
+- 28/12/2026: 12.6: `catchUpStatus` em `packages/core/src/catchup`, `GET /catch-up` e `POST /catch-up/settle-batch`; cartão "Colocar em dia" no Início e assistente guiado `/em-dia` em 6 passos (ordem sugerida, cartões, contas, previstos vencidos por mês com lote, valores variáveis e conferência final).
+- 28/12/2026: 12.8: aviso push opcional `import_reminder` (desligado por padrão, padrão 15 dias; migração `0027_import_reminder.sql`) no core, job diário e Configurações. **Fase 12 concluída.**

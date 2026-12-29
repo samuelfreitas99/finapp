@@ -17,7 +17,8 @@ export type AlertType =
   | 'income_unconfirmed'
   | 'negative_forecast'
   | 'card_limit'
-  | 'budget';
+  | 'budget'
+  | 'import_reminder';
 
 export interface AlertSettings {
   enabled: boolean;
@@ -53,6 +54,13 @@ export interface CardLimitSnapshot {
   currentMonth: string;
 }
 
+export interface AccountImportSnapshot {
+  accountId: string;
+  accountName: string;
+  /** Última data de atualização da conta (última importação, conferência ou data inicial). */
+  lastUpdatedAt: ISODate;
+}
+
 export interface AlertInput {
   today: ISODate;
   settings: Partial<Record<AlertType, AlertSettings>>;
@@ -61,6 +69,8 @@ export interface AlertInput {
   cards: readonly CardLimitSnapshot[];
   /** Saldo previsto no fim do mês (contas que somam nos totais). */
   forecastEndOfMonth: Cents | null;
+  /** Contas ativas para lembrete opcional de importar extrato (12.8). */
+  accounts?: readonly AccountImportSnapshot[];
 }
 
 export interface Alert {
@@ -69,7 +79,7 @@ export interface Alert {
   title: string;
   body: string;
   url: string;
-  entityType: 'transaction' | 'invoice' | 'card' | 'space' | 'category';
+  entityType: 'transaction' | 'invoice' | 'card' | 'space' | 'category' | 'account';
   entityId: string | null;
 }
 
@@ -206,6 +216,26 @@ export function buildAlerts(input: AlertInput): Alert[] {
       entityType: 'space',
       entityId: null,
     });
+  }
+
+  // Lembrete opcional de importar extrato (desligado por padrão, período padrão 15 dias; 12.8).
+  const importCfg = input.settings.import_reminder;
+  if (importCfg?.enabled && input.accounts?.length) {
+    const threshold = importCfg.daysBefore > 0 ? importCfg.daysBefore : 15;
+    for (const acc of input.accounts) {
+      const staleDays = diffDays(acc.lastUpdatedAt, today);
+      if (staleDays < threshold) continue;
+      const bucket = Math.floor(staleDays / threshold);
+      alerts.push({
+        type: 'import_reminder',
+        dedupeKey: `import_reminder:${acc.accountId}:${acc.lastUpdatedAt}:${bucket}`,
+        title: `Importar extrato: ${acc.accountName}`,
+        body: `Faz ${staleDays} dias que você não importa o extrato de ${acc.accountName}.`,
+        url: `/importar?conta=${acc.accountId}`,
+        entityType: 'account',
+        entityId: acc.accountId,
+      });
+    }
   }
   return alerts;
 }

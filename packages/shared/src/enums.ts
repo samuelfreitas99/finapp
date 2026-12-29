@@ -133,13 +133,15 @@ export const NOTIFICATION_TYPES = [
   'reminder',
   'weekly_summary',
   'monthly_summary',
+  'import_reminder',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 
-/** Avisos que começam desligados (resumos): o usuário liga em Configurações. */
+/** Avisos que começam desligados (resumos e lembrete de importar): o usuário liga em Configurações. */
 export const OFF_BY_DEFAULT_NOTIFICATIONS: readonly NotificationType[] = [
   'weekly_summary',
   'monthly_summary',
+  'import_reminder',
 ];
 
 export const REMINDER_REPEATS = ['none', 'daily', 'weekly', 'monthly', 'yearly'] as const;

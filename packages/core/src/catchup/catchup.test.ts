@@ -135,3 +135,4 @@ describe('catchUpStatus', () => {
     expect(out.estimatedMinutes).toBe(0);
   });
 });
+

@@ -247,3 +247,4 @@ export function catchUpRoutes(app: FastifyInstance, { db, today }: SpaceContext)
     return { confirmed };
   });
 }
+

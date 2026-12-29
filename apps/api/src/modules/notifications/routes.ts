@@ -16,6 +16,7 @@ import { currentUser, requireUser } from '../../plugins/auth';
 import type { PushSender } from './push';
 
 export const DEFAULT_DAYS_BEFORE = 3;
+const DEFAULT_IMPORT_REMINDER_DAYS = 15;
 
 /** Preferências do usuário com os padrões (ligado, 3 dias) para os tipos sem linha. */
 export async function settingsOf(db: Db, userId: string): Promise<NotificationSettings> {
@@ -30,7 +31,9 @@ export async function settingsOf(db: Db, userId: string): Promise<NotificationSe
     types: NOTIFICATION_TYPES.map((type) => ({
       type,
       enabled: byType.get(type)?.enabled ?? !OFF_BY_DEFAULT_NOTIFICATIONS.includes(type),
-      daysBefore: byType.get(type)?.daysBefore ?? DEFAULT_DAYS_BEFORE,
+      daysBefore:
+        byType.get(type)?.daysBefore ??
+        (type === 'import_reminder' ? DEFAULT_IMPORT_REMINDER_DAYS : DEFAULT_DAYS_BEFORE),
     })),
   };
 }
