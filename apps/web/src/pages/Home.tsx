@@ -1,5 +1,12 @@
 import { isPastDue, parseISODate } from '@finapp/core';
-import { AlertTriangle, CalendarCheck, Landmark, Plus } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarCheck,
+  CreditCard,
+  Landmark,
+  Plus,
+  TrendingDown,
+} from 'lucide-react';
 import { Link } from 'react-router';
 import { useMe } from '../auth/session';
 import { CoverageGapsCard } from '../components/CoverageGapsCard';
@@ -7,9 +14,9 @@ import { HomeObligations } from '../components/HomeObligations';
 import { OnboardingCard } from '../components/OnboardingCard';
 import { TopBar } from '../layout/AppLayout';
 import { dayLabel, monthLabel } from '../lib/dates';
-import { money, monthShort } from '../lib/format';
+import { formatDate, money, monthShort } from '../lib/format';
 import { useHiddenValues } from '../lib/hidden-values';
-import { transactionHref } from '../lib/links';
+import { categoryReportHref, transactionHref } from '../lib/links';
 import { useAccounts, useCards, useCatchUp, useConsolidated, useDashboard } from '../lib/queries';
 import { errorText } from './transactions/EntryForm';
 
@@ -75,6 +82,20 @@ export function HomePage() {
 
   const { month } = parseISODate(d.forecastDate);
   const accountName = new Map((accounts.data ?? []).map((a) => [a.id, a.name]));
+  const unpaidCardInvoices = (cards.data ?? []).filter(
+    (c) =>
+      c.invoiceToPay.remaining > 0 &&
+      (c.invoiceToPay.status === 'closed' ||
+        c.invoiceToPay.status === 'overdue' ||
+        c.invoiceToPay.status === 'partial'),
+  );
+  const needsAttention =
+    unpaidCardInvoices.length > 0 ||
+    d.overdueCount > 0 ||
+    d.coverageGaps.length > 0 ||
+    d.overBudget.length > 0 ||
+    Boolean(catchUp.data?.needsCatchUp);
+
   const upcomingItems = [
     ...d.upcoming.map((t) => ({ kind: 'tx' as const, date: t.date, tx: t })),
     ...d.upcomingInvoices.map((inv) => ({ kind: 'invoice' as const, date: inv.dueDate, inv })),
@@ -86,6 +107,7 @@ export function HomePage() {
     <>
       <TopBar />
 
+      {/* 1) Saldo · Previsto fim do mês · A pagar no mês */}
       <section className="hero" aria-label="Saldo">
         <span className="hero__label">Saldo nas contas</span>
         <strong className="hero__value num">{money(d.balance, hidden)}</strong>
@@ -102,24 +124,6 @@ export function HomePage() {
       </section>
 
       <OnboardingCard hasAccounts hasImports={d.hasImports} />
-
-      {catchUp.data?.needsCatchUp && (
-        <section className="card card--pad stack" aria-label="Colocar o app em dia">
-          <div>
-            <strong>
-              {catchUp.data.appStaleDays >= 15
-                ? `Seu app está há ${catchUp.data.appStaleDays} dias sem atualização`
-                : `${catchUp.data.totalPending} ${catchUp.data.totalPending === 1 ? 'pendência' : 'pendências'} para colocar em dia`}
-            </strong>
-            <p className="muted">
-              Atualize faturas, extratos e previstos vencidos passo a passo sem perder o fio.
-            </p>
-          </div>
-          <Link to="/em-dia" className="btn btn--primary">
-            Colocar em dia (≈{catchUp.data.estimatedMinutes} min)
-          </Link>
-        </section>
-      )}
 
       {consolidated.data && (
         <section className="card card--pad stack" aria-labelledby="all-spaces">
@@ -146,17 +150,70 @@ export function HomePage() {
         </section>
       )}
 
-      {d.overdueCount > 0 && (
-        <Link to="/lancamentos" className="alert alert--link">
-          <AlertTriangle size={18} aria-hidden="true" />
-          {d.overdueCount === 1
-            ? '1 lançamento previsto já venceu. Confirme ou ajuste a data.'
-            : `${d.overdueCount} lançamentos previstos já venceram. Confirme ou ajuste as datas.`}
-        </Link>
+      {/* 2) Precisa da sua atenção */}
+      {needsAttention && (
+        <section className="stack" aria-labelledby="attention-title">
+          <h2 id="attention-title">Precisa da sua atenção</h2>
+
+          {catchUp.data?.needsCatchUp && (
+            <div className="card card--pad stack">
+              <div>
+                <strong>
+                  {catchUp.data.appStaleDays >= 15
+                    ? `Seu app está há ${catchUp.data.appStaleDays} dias sem atualização`
+                    : `${catchUp.data.totalPending} ${catchUp.data.totalPending === 1 ? 'pendência' : 'pendências'} para colocar em dia`}
+                </strong>
+                <p className="muted">
+                  Atualize faturas, extratos e previstos vencidos passo a passo sem perder o fio.
+                </p>
+              </div>
+              <Link to="/em-dia" className="btn btn--primary">
+                Colocar em dia (≈{catchUp.data.estimatedMinutes} min)
+              </Link>
+            </div>
+          )}
+
+          {unpaidCardInvoices.map((c) => (
+            <Link
+              key={`unpaid-${c.id}`}
+              to={`/cartoes?cartao=${c.id}&mes=${c.invoiceToPay.referenceMonth}`}
+              className="alert alert--link"
+            >
+              <CreditCard size={18} aria-hidden="true" />
+              <span>
+                Fatura {c.name} ({monthLabel(c.invoiceToPay.referenceMonth)})
+                {c.invoiceToPay.status === 'overdue' ? ' venceu' : ' fechada'}: falta{' '}
+                <strong className="num">{money(c.invoiceToPay.remaining, hidden)}</strong>
+                {c.unpaidCount > 1 ? ` (+${c.unpaidCount - 1} em aberto)` : ''}.
+              </span>
+            </Link>
+          ))}
+
+          {d.overdueCount > 0 && (
+            <Link to="/lancamentos?atrasados=1" className="alert alert--link">
+              <AlertTriangle size={18} aria-hidden="true" />
+              {d.overdueCount === 1
+                ? '1 lançamento previsto já venceu. Confirme ou ajuste a data.'
+                : `${d.overdueCount} lançamentos previstos já venceram. Confirme ou ajuste as datas.`}
+            </Link>
+          )}
+
+          <CoverageGapsCard gaps={d.coverageGaps} accounts={accounts.data ?? []} today={d.today} />
+
+          {d.overBudget.length > 0 && (
+            <Link to="/orcamentos" className="alert alert--link">
+              <AlertTriangle size={18} aria-hidden="true" />
+              <span>
+                {d.overBudget.length === 1
+                  ? `Orçamento de ${d.overBudget[0]?.categoryName} passou em ${money(d.overBudget[0]?.overBy ?? 0, hidden)}.`
+                  : `${d.overBudget.length} orçamentos passaram do limite neste mês.`}
+              </span>
+            </Link>
+          )}
+        </section>
       )}
 
-      <CoverageGapsCard gaps={d.coverageGaps} accounts={accounts.data ?? []} today={d.today} />
-
+      {/* 3) Próximos 7 dias */}
       <section className="stack" aria-labelledby="upcoming-title">
         <div className="section-head">
           <h2 id="upcoming-title">Próximos vencimentos</h2>
@@ -225,7 +282,54 @@ export function HomePage() {
         )}
       </section>
 
+      {/* 4) Cartões e dívidas */}
       <HomeObligations cards={cards.data ?? []} />
+
+      {/* 5) Gastos do mês por categoria + Entradas/Saídas (mesma regra dos Relatórios) */}
+      {d.topCategories.length > 0 && (
+        <section className="card card--pad stack" aria-labelledby="top-cats-title">
+          <div className="section-head">
+            <h2 id="top-cats-title">Gastos de {monthShort(month)} por categoria</h2>
+            <Link to="/relatorios">Ver relatório</Link>
+          </div>
+          <ul className="list">
+            {d.topCategories.map((c) => {
+              const pct = Math.round(c.share * 100);
+              const href = categoryReportHref(c.id, d.month, 'expense');
+              const inner = (
+                <div className="stack" style={{ width: '100%', gap: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <span>
+                      <strong>{c.name}</strong> <span className="muted">({pct}%)</span>
+                    </span>
+                    <strong className="num">{money(c.amount, hidden)}</strong>
+                  </div>
+                  <span className="progress" aria-hidden="true">
+                    <span
+                      className="budget-bar budget-bar--ok"
+                      style={{
+                        width: `${Math.min(100, pct)}%`,
+                        ...(c.color ? { background: c.color } : {}),
+                      }}
+                    />
+                  </span>
+                </div>
+              );
+              return (
+                <li key={c.id}>
+                  {href ? (
+                    <Link to={href} className="row-link">
+                      {inner}
+                    </Link>
+                  ) : (
+                    <div className="row-link">{inner}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       <section className="month-summary" aria-label={`Receitas e despesas de ${monthShort(month)}`}>
         <div className="card card--pad">
@@ -242,6 +346,28 @@ export function HomePage() {
             <span className="muted num">+ {money(d.expense.planned, hidden)} previsto</span>
           )}
         </div>
+      </section>
+
+      {/* 6) Menor saldo previsto nos próximos 60 dias */}
+      <section className="card card--pad" aria-labelledby="lowest-60d-title">
+        <Link to="/planejamento" className="row-link" style={{ padding: 0 }}>
+          <TrendingDown
+            size={20}
+            aria-hidden="true"
+            className={d.lowestBalance60d.balance < 0 ? 'expense' : 'muted'}
+          />
+          <span className="row-link__main">
+            <span id="lowest-60d-title" className="row-link__title">
+              Menor saldo previsto (60 dias)
+            </span>
+            <span className="row-link__meta">
+              Em {formatDate(d.lowestBalance60d.date)} · ver no Planejamento
+            </span>
+          </span>
+          <strong className={`num ${d.lowestBalance60d.balance < 0 ? 'expense' : ''}`}>
+            {money(d.lowestBalance60d.balance, hidden)}
+          </strong>
+        </Link>
       </section>
     </>
   );

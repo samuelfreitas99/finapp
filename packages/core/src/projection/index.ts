@@ -283,3 +283,45 @@ export function coverageGaps(
   });
   return gaps;
 }
+
+export interface LowestBalancePoint {
+  date: ISODate;
+  balance: Cents;
+}
+
+/**
+ * Menor saldo previsto nos próximos `horizonDays` dias (padrão 60, 14.1).
+ * Saídas vencidas entram hoje; receitas vencidas não confirmadas ficam de fora (RN 7).
+ */
+export function lowestProjectedBalance(
+  startingBalance: Cents,
+  entries: readonly ProjectionEntry[],
+  { today, horizonDays = 60 }: { today: ISODate; horizonDays?: number },
+): LowestBalancePoint {
+  const endDate = addDays(today, horizonDays);
+  const byDate = new Map<ISODate, Cents>();
+  for (const e of entries) {
+    if (e.date > endDate) continue;
+    if (e.kind === 'income') {
+      if (e.date < today) continue;
+      byDate.set(e.date, (byDate.get(e.date) ?? 0) + e.amount);
+    } else {
+      const effectiveDate = e.date < today ? today : e.date;
+      byDate.set(effectiveDate, (byDate.get(effectiveDate) ?? 0) - e.amount);
+    }
+  }
+  const dates = [...byDate.keys()].sort();
+  let running = startingBalance;
+  let lowest: LowestBalancePoint = { date: today, balance: startingBalance };
+  // Se houver movimento em `today`, o saldo ao fim de `today` pode ser menor que `startingBalance`.
+  if (dates[0] === today) {
+    running += byDate.get(today) ?? 0;
+    if (running < lowest.balance) lowest = { date: today, balance: running };
+  }
+  for (const d of dates) {
+    if (d === today) continue;
+    running += byDate.get(d) ?? 0;
+    if (running < lowest.balance) lowest = { date: d, balance: running };
+  }
+  return lowest;
+}

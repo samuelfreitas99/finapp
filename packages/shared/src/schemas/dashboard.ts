@@ -40,6 +40,22 @@ export const coverageGapSchema = z.object({
 });
 export type CoverageGapDto = z.infer<typeof coverageGapSchema>;
 
+export const dashboardTopCategorySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: z.string().nullable(),
+  amount: z.int(),
+  share: z.number(),
+});
+
+export const dashboardOverBudgetSchema = z.object({
+  categoryId: z.uuid(),
+  categoryName: z.string(),
+  limit: z.int(),
+  spent: z.int(),
+  overBy: z.int(),
+});
+
 /** Resposta de `GET /api/spaces/:spaceId/dashboard`. */
 export const dashboardSchema = z.object({
   today: isoDateSchema,
@@ -61,6 +77,15 @@ export const dashboardSchema = z.object({
   overdueCount: z.int(),
   /** Débitos previstos nos próximos 10 dias sem cobertura de saldo na conta (13.3). */
   coverageGaps: z.array(coverageGapSchema),
+  /** Top 5 gastos do mês por categoria (mesma competência dos Relatórios, 14.1). */
+  topCategories: z.array(dashboardTopCategorySchema),
+  /** Orçamentos estourados no mês (14.1). */
+  overBudget: z.array(dashboardOverBudgetSchema),
+  /** Menor saldo previsto nos próximos 60 dias (14.1). */
+  lowestBalance60d: z.object({
+    date: isoDateSchema,
+    balance: z.int(),
+  }),
   hasAccounts: z.boolean(),
   /** Algum extrato ou fatura já foi importado no espaço (primeiros passos). */
   hasImports: z.boolean(),
