@@ -26,6 +26,8 @@ export const aiImportSuggestionSchema = z.object({
   importKey: z.string().min(1),
   categoryId: z.uuid().nullable(),
   categoryName: z.string().nullable(),
+  /** Nome sugerido para criar uma nova categoria quando nenhuma existente se encaixa bem. */
+  suggestedNewCategory: z.string().trim().min(1).max(40).nullable().optional(),
   specialKind: aiSpecialMovementKindSchema.nullable(),
   confidence: z.number().min(0).max(1),
   reason: z.string().max(240),

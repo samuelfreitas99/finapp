@@ -2003,6 +2003,35 @@ h3 {
   gap: 6px;
 }
 
+.import-line__check > span {
+  min-width: 0;
+}
+
+.import-line__check > span > strong {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
+}
+
+.import-new-cat {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.import-new-cat .input {
+  flex: 1 1 180px;
+  min-height: 40px;
+}
+
+.import-suggest-cat-btn {
+  align-self: flex-start;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
 .pin-input {
   font-size: 24px;
   letter-spacing: 0.4em;

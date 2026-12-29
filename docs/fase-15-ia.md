@@ -178,3 +178,15 @@ docker compose -f infra/docker-compose.yml up -d api
   - `parseRawPdfRows` valida cada linha individualmente e descarta `SALDO DIA` / linhas inválidas sem perder as demais movimentações.
 - **Conciliação entre contas para previstos (`import/index.ts`, `import/routes.ts`, `ImportPage.tsx`):**
   - `DEBITO PRESTACAO HAB` debitado na Caixa agora encontra e concilia `Apartamento Miami: Juros de obra` mesmo quando o financiamento está previsto em outra conta (ex.: Nubank), preferindo sempre a mesma conta (`+500` de penalidade para outra conta), com tolerância de ±60% para dívidas e confirmação que move e efetiva o lançamento na conta importada (e dá baixa na parcela da dívida).
+
+### Descrições completas (Nubank PDF / CSV), criação de categorias pela IA e conciliação conservadora (29/12/2026)
+
+- **Nubank Conta PDF e CSV multicoluna (`pdf.ts`, `import/index.ts`, `app.css`):**
+  - `parseBrazilianPdfStatement` normaliza acentos (`normalizeText`) antes de `IGNORE_RE`/`BALANCE_LINE_RE` (evitando que `"Total de saídas"` / `"Total de entradas"` fossem importados como lançamentos) e adiciona `parseSectionGroupedPdf` para agrupar linhas de 1 ou 2 linhas (ex.: `"Transferência enviada pelo Pix - FULANO - CAIXA"`).
+  - `parseCSVStatement` agora combina colunas de histórico/tipo + descrição/favorecido (ex.: Banco Inter `"Pix enviado - MARIA SILVA"`).
+  - CSS `.import-line__check` atualizado com `min-width: 0` e `overflow-wrap: anywhere` para exibir nomes completos sem cortes no celular e desktop.
+- **Sugestão e criação de novas categorias em `/importar` (`shared/schemas/ai.ts`, `ai/schemas.ts`, `ollama.ts`, `ImportPage.tsx`):**
+  - `aiImportSuggestionSchema` e `suggestImportLines` agora aceitam `suggestedNewCategory` apenas quando nenhuma categoria existente se encaixa bem (recolhendo para categoria existente se já existir por nome normalizado).
+  - Na prévia, aparece o botão 1-clique **`Criar categoria “…”`** (aplicando automaticamente a itens com a mesma sugestão) e a opção **`+ Criar nova categoria…`** dentro do `<select>` com input inline (nada é criado sem confirmação do usuário).
+- **Conciliação conservadora (`packages/core/src/import/index.ts`):**
+  - Remove ruído bancário (`NOISE_TOKENS`) e exige correspondência real de descrição (`hasStrongDescriptionMatch`) para conciliar previstos em outra conta ou com valor aproximado; na mesma conta sem descrição compatível, nunca casa valor estimado/aproximado e só casa valor exato em ±2 dias do vencimento.

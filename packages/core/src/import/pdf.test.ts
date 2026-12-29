@@ -109,6 +109,44 @@ describe('parseBrazilianPdfStatement (15.8)', () => {
     expect(res.ledgerBalance).toEqual({ amount: 682, date: '2026-11-10' });
   });
 
+  it('parses Nubank Conta PDF grouped by Total de saídas/entradas keeping full Pix descriptions', () => {
+    const nubank = [
+      'Saldo inicial R$ 1.000,00',
+      '07 NOV 2026 Total de saídas - 534,25',
+      'Transferência enviada pelo Pix',
+      'FULANO DE TAL - •••.123.456-•• - CAIXA ECONOMICA 526,00',
+      'Compra no débito Padaria Pão Quente 8,25',
+      '08 NOV 2026 Total de entradas + 200,00',
+      'Transferência recebida pelo Pix - MARIA SOUZA 200,00',
+      'Saldo final R$ 665,75',
+    ].join('\n');
+
+    const res = parseBrazilianPdfStatement(nubank, 2026);
+    expect(res.entries).toEqual([
+      {
+        date: '2026-11-07',
+        description:
+          'Transferência enviada pelo Pix - FULANO DE TAL - •••.123.456-•• - CAIXA ECONOMICA',
+        amount: -52600,
+        fitId: null,
+      },
+      {
+        date: '2026-11-07',
+        description: 'Compra no débito Padaria Pão Quente',
+        amount: -825,
+        fitId: null,
+      },
+      {
+        date: '2026-11-08',
+        description: 'Transferência recebida pelo Pix - MARIA SOUZA',
+        amount: 20000,
+        fitId: null,
+      },
+    ]);
+    expect(res.entries.some((e) => /total de/i.test(e.description))).toBe(false);
+    expect(res.ledgerBalance).toEqual({ amount: 66575, date: '2026-11-08' });
+  });
+
   it('ignores unknown layouts cleanly returning empty array so AI fallback can trigger', () => {
     const res = parseBrazilianPdfStatement('Documento sem formato tabular conhecido.', 2026);
     expect(res.entries).toEqual([]);

@@ -297,6 +297,62 @@ describe('reconcileStatement', () => {
       ),
     ).toEqual([null]);
   });
+
+  it('never falsely reconciles unrelated transactions just by close or equal amount', () => {
+    const seguro = {
+      ...c('seguro', '2026-11-23', -6833, 'planned', { estimated: true }),
+      description: 'Seguro Moto Inovar',
+    };
+    // Valor próximo (~9%) mas descrição totalmente diferente -> NÃO casa.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-20', amount: -6200, description: 'Pix - Padaria Central' }],
+        [seguro],
+      ),
+    ).toEqual([null]);
+
+    const aparelho = {
+      ...c('aparelho', '2026-11-10', -12000, 'planned'),
+      description: 'Manutenção Aparelho',
+    };
+    // Valor exato, mas 5 dias longe e sem descrição compatível -> NÃO casa.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-05', amount: -12000, description: 'Farmacia Sao Joao' }],
+        [aparelho],
+      ),
+    ).toEqual([null]);
+
+    // Em outra conta, nem mesmo valor exato no mesmo dia casa sem descrição compatível.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-10', amount: -12000, description: 'Restaurante Bom' }],
+        [{ ...aparelho, otherAccount: true }],
+      ),
+    ).toEqual([null]);
+
+    // Com palavra-chave real da descrição, casa normalmente mesmo em outra data.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-05', amount: -12000, description: 'Pix Clinica Aparelho Dental' }],
+        [aparelho],
+      ),
+    ).toEqual([{ id: 'aparelho', kind: 'planned' }]);
+  });
+
+  it('combines Histórico and Descrição columns in Banco Inter CSV statements', () => {
+    const interCsv = [
+      'Data Lançamento;Histórico;Descrição;Valor;Saldo',
+      '10/11/2026;Pix enviado;MARIA SILVA;-150,00;1.200,00',
+      '11/11/2026;Pix recebido;JOAO SOUZA;300,00;1.500,00',
+    ].join('\n');
+    const parsed = parseCSVStatement(interCsv);
+    expect(parsed.error).toBeNull();
+    expect(parsed.entries.map((e) => [e.description, e.amount])).toEqual([
+      ['Pix enviado - MARIA SILVA', -15000],
+      ['Pix recebido - JOAO SOUZA', 30000],
+    ]);
+  });
 });
 
 describe('card invoice helpers', () => {

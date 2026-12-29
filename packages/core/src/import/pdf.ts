@@ -1,4 +1,9 @@
-import type { LedgerBalance, ParsedStatement, StatementEntry } from './index';
+import {
+  normalizeText,
+  type LedgerBalance,
+  type ParsedStatement,
+  type StatementEntry,
+} from './index';
 
 const MONTH_PT: Record<string, string> = {
   jan: '01',
@@ -71,10 +76,184 @@ function normalizeDate(token: string, referenceYear: number): string | null {
   return null;
 }
 
+const SECTION_SUMMARY_RE = /\btotal\s+de\s+(entradas|saidas)\b/;
+const SECTION_NOISE_RE =
+  /\b(movimentacoes|extrato\s+de|saldo\s+inicial|saldo\s+final|valores\s+em\s+r\$|ouvidoria|atendimento|nubank|nu\s+pagamentos)\b/;
+
+function inferDirectionSign(normDesc: string): number {
+  if (/\b(recebid[ao]|resgate|estorno|rendimento|credito|reembolso|devolucao)\b/.test(normDesc)) {
+    return 1;
+  }
+  if (
+    /\b(enviad[ao]|pagamento|pagto|pgto|compra|debito|aplicacao|saque|tarifa|iof)\b/.test(normDesc)
+  ) {
+    return -1;
+  }
+  return 1;
+}
+
+/**
+ * Parser dedicado para extratos agrupados por dia e seção (ex.: Nubank Conta PDF:
+ * "07 NOV 2026 Total de saídas - 534,25", seguido das linhas individuais de Pix/compras).
+ * Nunca emite linhas de resumo ("Total de saídas" / "Total de entradas").
+ */
+function parseSectionGroupedPdf(
+  lines: string[],
+  referenceYear: number,
+  invert: boolean,
+  dateGroup: string,
+  amountGroup: string,
+): ParsedStatement {
+  const leadingDateRe = new RegExp(`^${dateGroup}(?:\\s+(.*))?$`, 'i');
+  const trailingAmtRe = new RegExp(`^(.+?)\\s+${amountGroup}$`, 'i');
+  const onlyAmtRe = new RegExp(`^${amountGroup}$`, 'i');
+  const inlineDateRe = new RegExp(dateGroup, 'i');
+  const allAmountsRe = new RegExp(amountGroup, 'gi');
+
+  const entries: StatementEntry[] = [];
+  let explicitBalance: LedgerBalance | null = null;
+  let currentDate: string | null = null;
+  let sectionSign = 0;
+  let pendingDesc: string[] = [];
+
+  for (const line of lines) {
+    const norm = normalizeText(line);
+
+    if (BALANCE_LINE_RE.test(norm)) {
+      const dm = inlineDateRe.exec(line);
+      const date = dm?.[1] ? normalizeDate(dm[1], referenceYear) : currentDate;
+      const amts = [...line.matchAll(allAmountsRe)]
+        .map((m) => (m[1] ? parseBrlCents(m[1]) : null))
+        .filter((v): v is number => v !== null);
+      const bal = amts.at(-1);
+      if (bal !== undefined) {
+        explicitBalance = updateBalance(explicitBalance, { amount: bal, date });
+      }
+      pendingDesc = [];
+      continue;
+    }
+
+    const dm = leadingDateRe.exec(line);
+    if (dm?.[1]) {
+      const parsedDate = normalizeDate(dm[1], referenceYear);
+      if (parsedDate) {
+        currentDate = parsedDate;
+        pendingDesc = [];
+        const rest = (dm[2] ?? '').trim();
+        const normRest = normalizeText(rest);
+        if (/\btotal\s+de\s+saidas\b/.test(normRest)) {
+          sectionSign = -1;
+          continue;
+        }
+        if (/\btotal\s+de\s+entradas\b/.test(normRest)) {
+          sectionSign = 1;
+          continue;
+        }
+        if (!rest || IGNORE_RE.test(normRest) || SECTION_NOISE_RE.test(normRest)) {
+          continue;
+        }
+        const mAmt = trailingAmtRe.exec(rest);
+        if (mAmt?.[1] && mAmt[2]) {
+          const rawAmt = mAmt[2];
+          const parsedAmt = parseBrlCents(rawAmt);
+          if (parsedAmt !== null) {
+            const hasExplicitSign = /[+\-dDcC()]/.test(rawAmt);
+            const sign = hasExplicitSign
+              ? Math.sign(parsedAmt)
+              : sectionSign !== 0
+                ? sectionSign
+                : inferDirectionSign(normalizeText(mAmt[1]));
+            const signed = sign * Math.abs(parsedAmt);
+            entries.push({
+              date: currentDate,
+              description: mAmt[1].replace(/[|]+/g, ' ').trim(),
+              amount: invert ? -signed : signed,
+              fitId: null,
+            });
+          }
+        } else {
+          pendingDesc.push(rest);
+        }
+        continue;
+      }
+    }
+
+    if (/\btotal\s+de\s+saidas\b/.test(norm)) {
+      sectionSign = -1;
+      pendingDesc = [];
+      continue;
+    }
+    if (/\btotal\s+de\s+entradas\b/.test(norm)) {
+      sectionSign = 1;
+      pendingDesc = [];
+      continue;
+    }
+    if (IGNORE_RE.test(norm) || SECTION_NOISE_RE.test(norm)) {
+      continue;
+    }
+    if (!currentDate) continue;
+
+    if (onlyAmtRe.test(line) && pendingDesc.length > 0) {
+      const parsedAmt = parseBrlCents(line);
+      if (parsedAmt !== null) {
+        const desc = pendingDesc.join(' - ').replace(/[|]+/g, ' ').trim();
+        const hasExplicitSign = /[+\-dDcC()]/.test(line);
+        const sign = hasExplicitSign
+          ? Math.sign(parsedAmt)
+          : sectionSign !== 0
+            ? sectionSign
+            : inferDirectionSign(normalizeText(desc));
+        const signed = sign * Math.abs(parsedAmt);
+        entries.push({
+          date: currentDate,
+          description: desc,
+          amount: invert ? -signed : signed,
+          fitId: null,
+        });
+      }
+      pendingDesc = [];
+      continue;
+    }
+
+    const mTrail = trailingAmtRe.exec(line);
+    if (mTrail?.[1] && mTrail[2]) {
+      const rawAmt = mTrail[2];
+      const parsedAmt = parseBrlCents(rawAmt);
+      if (parsedAmt !== null) {
+        const fullDesc = [...pendingDesc, mTrail[1].replace(/[|]+/g, ' ').trim()]
+          .filter(Boolean)
+          .join(' - ');
+        const hasExplicitSign = /[+\-dDcC()]/.test(rawAmt);
+        const sign = hasExplicitSign
+          ? Math.sign(parsedAmt)
+          : sectionSign !== 0
+            ? sectionSign
+            : inferDirectionSign(normalizeText(fullDesc));
+        const signed = sign * Math.abs(parsedAmt);
+        entries.push({
+          date: currentDate,
+          description: fullDesc,
+          amount: invert ? -signed : signed,
+          fitId: null,
+        });
+        pendingDesc = [];
+        continue;
+      }
+    }
+
+    if (line.length >= 3 && pendingDesc.length < 2) {
+      pendingDesc.push(line);
+    }
+  }
+
+  return { entries, ledgerBalance: explicitBalance, error: null };
+}
+
 /**
  * Parser determinístico para texto extraído de extratos e faturas brasileiras em PDF
- * (Caixa com valor + saldo do dia ou layout multilinha, Mercado Pago, Nubank, Inter e genéricos).
- * Quando retornar 0 linhas, a API pode acionar a IA local (texto ou visão) como reserva (15.8).
+ * (Caixa com valor + saldo do dia ou layout multilinha, Nubank Conta agrupado por seção,
+ * Mercado Pago, Inter e genéricos).
+ * Quando retornar 0 linhas, a API pode acionar OCR/IA local como reserva (15.8).
  */
 export function parseBrazilianPdfStatement(
   rawText: string,
@@ -89,6 +268,18 @@ export function parseBrazilianPdfStatement(
   const dateGroup = String.raw`(\d{2}\/\d{2}(?:\/\d{2,4})?|\d{2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\s+\d{4})?)`;
   const timeOpt = String.raw`(?:\s*-\s*\d{2}:\d{2}:\d{2})?`;
   const amountGroup = String.raw`(\(?[+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[DC+-]?\)?)`;
+
+  // Extrato Nubank Conta agrupado por "Total de entradas" / "Total de saídas".
+  if (SECTION_SUMMARY_RE.test(normalizeText(rawText))) {
+    const grouped = parseSectionGroupedPdf(
+      lines,
+      referenceYear,
+      Boolean(opts.invert),
+      dateGroup,
+      amountGroup,
+    );
+    if (grouped.entries.length > 0) return grouped;
+  }
 
   // Duas colunas numéricas no fim da linha (ex.: Caixa/BB/Itaú: "<valor> D <saldo> C").
   const twoColRe = new RegExp(
@@ -108,7 +299,8 @@ export function parseBrazilianPdfStatement(
   let lastBalanceDate: string | null = null;
 
   for (const line of lines) {
-    if (BALANCE_LINE_RE.test(line)) {
+    const normLine = normalizeText(line);
+    if (BALANCE_LINE_RE.test(normLine)) {
       const dm = inlineDateRe.exec(line);
       const date = dm?.[1] ? normalizeDate(dm[1], referenceYear) : null;
       if (date) lastBalanceDate = date;
@@ -124,7 +316,7 @@ export function parseBrazilianPdfStatement(
       }
       continue;
     }
-    if (line.length < 6 || IGNORE_RE.test(line)) continue;
+    if (line.length < 6 || IGNORE_RE.test(normLine)) continue;
 
     const m2 = twoColRe.exec(line);
     if (m2?.[1] && m2[2] && m2[3] && m2[4]) {

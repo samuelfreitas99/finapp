@@ -7,6 +7,7 @@ export const rawImportSuggestionsSchema = z.object({
     z.object({
       id: z.string().min(1),
       category: z.string().nullable().optional(),
+      suggestedNewCategory: z.string().trim().max(40).nullable().optional(),
       specialKind: aiSpecialMovementKindSchema.nullable().optional(),
       confidence: z.number().min(0).max(1).default(0.6),
       reason: z.string().max(240).default(''),

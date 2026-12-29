@@ -163,6 +163,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
               properties: {
                 id: { type: 'string' },
                 category: { type: ['string', 'null'] },
+                suggestedNewCategory: { type: ['string', 'null'] },
                 specialKind: {
                   type: ['string', 'null'],
                   enum: [...AI_SPECIAL_MOVEMENT_KINDS_LIST, null],
@@ -196,8 +197,10 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
               role: 'system',
               content:
                 `Você é um classificador financeiro brasileiro. Para cada lançamento, escolha ` +
-                `uma categoria EXATA da lista [${catNames.join(', ')}] (ou null se não tiver certeza) ` +
-                `e identifique specialKind quando não for receita/despesa comum: ` +
+                `preferencialmente uma categoria EXATA da lista [${catNames.join(', ')}]. ` +
+                `Somente se NENHUMA categoria da lista servir bem (e for receita/despesa real, não transferência nem empréstimo), ` +
+                `deixe category como null e sugira uma nova categoria curta em português (1 a 3 palavras, ex.: "Pet", "Moto", "Academia") em suggestedNewCategory. ` +
+                `Identifique specialKind quando não for receita/despesa comum: ` +
                 `own_transfer (transferência entre contas próprias), loan_given (empréstimo concedido), ` +
                 `loan_received (empréstimo recebido), loan_repayment_received (devolução recebida de empréstimo), ` +
                 `loan_repayment_paid (pagamento de empréstimo), reimbursement (reembolso de gasto), ` +
@@ -231,11 +234,19 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       const suggestions: AiImportSuggestion[] = [];
       for (const item of parsed.data.items) {
         if (!lineIds.has(item.id)) continue;
-        const matchedCat = item.category ? catByNorm.get(normalizeName(item.category)) : undefined;
+        const rawSuggestedNew = item.suggestedNewCategory?.trim() || null;
+        const matchedCat =
+          (item.category ? catByNorm.get(normalizeName(item.category)) : undefined) ??
+          (rawSuggestedNew ? catByNorm.get(normalizeName(rawSuggestedNew)) : undefined);
+        const isRegularKind =
+          !item.specialKind || item.specialKind === 'income' || item.specialKind === 'expense';
+        const suggestedNewCategory =
+          !matchedCat && isRegularKind && rawSuggestedNew ? rawSuggestedNew.slice(0, 40) : null;
         suggestions.push({
           importKey: item.id,
           categoryId: matchedCat?.id ?? null,
           categoryName: matchedCat?.name ?? null,
+          suggestedNewCategory,
           specialKind: item.specialKind ?? null,
           confidence: Math.max(0, Math.min(1, item.confidence)),
           reason: item.reason.slice(0, 240),
