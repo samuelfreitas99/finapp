@@ -425,6 +425,84 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       };
     },
 
+    async chatStream(
+      messages: readonly AiChatMessage[],
+      chatOpts?: { maxTokens?: number; numCtx?: number },
+      onDelta?: (chunk: string) => void,
+    ): Promise<string> {
+      if (!opts.model.trim()) return '';
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+      const startedAt = Date.now();
+      try {
+        const res = await fetchFn(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: opts.model,
+            stream: true,
+            think: false,
+            messages,
+            options: {
+              temperature: 0,
+              num_ctx: chatOpts?.numCtx ?? 2048,
+              num_predict: chatOpts?.maxTokens ?? 420,
+            },
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          log.warn?.(
+            { task: 'chatStream', status: res.status, ms: Date.now() - startedAt },
+            'ollama stream respondeu com erro',
+          );
+          return '';
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let full = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const parsed = parseJsonSafe(line) as { message?: { content?: string } } | null;
+            const delta = parsed?.message?.content;
+            if (delta) {
+              full += delta;
+              onDelta?.(delta);
+            }
+          }
+        }
+        if (buffer.trim()) {
+          const parsed = parseJsonSafe(buffer.trim()) as { message?: { content?: string } } | null;
+          const delta = parsed?.message?.content;
+          if (delta) {
+            full += delta;
+            onDelta?.(delta);
+          }
+        }
+        log.info?.({ task: 'chatStream', ms: Date.now() - startedAt }, 'ollama stream concluído');
+        return full;
+      } catch (err) {
+        const aborted = (err as { name?: string } | null)?.name === 'AbortError';
+        log.warn?.(
+          { task: 'chatStream', aborted, ms: Date.now() - startedAt },
+          aborted ? 'ollama stream excedeu tempo limite' : 'ollama stream indisponível',
+        );
+        return '';
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
     async extractPdfRows(text: string): Promise<RawPdfRow[]> {
       if (!text.trim() || !opts.model.trim()) return [];
       const format = {

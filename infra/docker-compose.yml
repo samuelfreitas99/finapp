@@ -85,8 +85,8 @@ services:
       OLLAMA_NO_CLOUD: '1'
       OLLAMA_FLASH_ATTENTION: '1'
       OLLAMA_KV_CACHE_TYPE: 'q8_0'
-    cpus: '4.0'
-    mem_limit: 6g
+    cpus: '6.0'
+    mem_limit: 7g
     healthcheck:
       test: ['CMD', 'ollama', 'list']
       interval: 30s

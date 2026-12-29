@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { api, spacePath } from '../../lib/api';
 import { BalanceCheckCard } from '../../components/BalanceCheckCard';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -593,11 +594,17 @@ export function ImportPage() {
           onClick={() => input.current?.click()}
         >
           <FileUp size={18} aria-hidden="true" />
-          {preview.isPending ? 'Lendo…' : 'Escolher arquivo OFX ou CSV'}
+          {preview.isPending ? 'Lendo arquivo…' : 'Escolher arquivo PDF, OFX ou CSV'}
         </button>
+        {preview.isPending && (
+          <AiLoadingBanner
+            label="Lendo arquivo e extraindo lançamentos…"
+            hint="PDFs mais longos podem levar alguns segundos."
+          />
+        )}
         <p className="muted">
-          Baixe o extrato no app ou site do banco (OFX é o mais confiável). Nada é gravado antes de
-          você confirmar.
+          Aceita PDF (Mercado Pago, Caixa, Nubank…), OFX ou CSV. Se o banco gera apenas 1 mês por
+          arquivo, envie um período depois do outro — o app nunca duplica lançamentos já importados.
         </p>
         {file?.format === 'csv' && (
           <label className="toggle">
@@ -675,13 +682,23 @@ export function ImportPage() {
               </div>
             </div>
           )}
-          {returnTo && (
-            <div className="form-actions">
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                reset();
+                window.setTimeout(() => input.current?.click(), 50);
+              }}
+            >
+              Importar outro mês / arquivo
+            </button>
+            {returnTo && (
               <button type="button" className="btn btn--primary" onClick={() => navigate(returnTo)}>
                 Voltar para Colocar em dia
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       )}
 
@@ -765,9 +782,11 @@ export function ImportPage() {
             </div>
           )}
           {aiPolling && (
-            <p className="muted" role="status" style={{ padding: '0 0 8px' }}>
-              Analisando descrições sem categoria automaticamente…
-            </p>
+            <AiLoadingBanner
+              compact
+              label="Analisando descrições e sugerindo categorias…"
+              hint="Você já pode revisar os itens enquanto isso."
+            />
           )}
           <ul className="import-lines">
             {lines.map((l, i) => (

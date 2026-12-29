@@ -16,7 +16,7 @@ const MONTH_PT: Record<string, string> = {
 };
 
 const IGNORE_RE =
-  /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|em\s+conta|bloqueado)|total\s+de\s+(entradas|saidas)|resumo\s+d|extrato\s+(de|emitido|conta)|pagina\s+\d+|agencia|conta\s+corrente|titular|cnpj|cpf)\b/i;
+  /\b(saldo\s+(anterior|atual|final|do\s+dia|disponivel|em\s+conta|bloqueado)|total\s+(de\s+(entradas|saidas)|da\s+fatura)|pagamento\s+minimo|valor\s+total|limite\s+(total|disponivel)|encargos|iof\s+total|resumo\s+d|extrato\s+(de|emitido|conta)|pagina\s+\d+|agencia|conta\s+corrente|titular|cnpj|cpf)\b/i;
 
 function parseBrlCents(raw: string): number | null {
   const cleaned = raw.replace(/r\$/gi, '').replace(/\s+/g, '').trim();
@@ -60,8 +60,8 @@ function normalizeDate(token: string, referenceYear: number): string | null {
 }
 
 /**
- * Parser determinístico para texto extraído de extratos bancários brasileiros em PDF
- * (Nubank, Mercado Pago, Caixa, Inter e layouts genéricos `DD/MM(/AAAA) <descrição> <valor>`).
+ * Parser determinístico para texto extraído de extratos e faturas brasileiras em PDF
+ * (Caixa com valor + saldo do dia, Mercado Pago, Nubank, Inter e layouts genéricos).
  * Quando retornar 0 linhas, a API pode acionar a IA local como reserva (15.8).
  */
 export function parseBrazilianPdfStatement(
@@ -73,21 +73,45 @@ export function parseBrazilianPdfStatement(
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 6);
 
+  const dateGroup = String.raw`(\d{2}\/\d{2}(?:\/\d{2,4})?|\d{2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\s+\d{4})?)`;
+  const amountGroup = String.raw`([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[DC+-]?)`;
+
+  // Duas colunas numéricas no fim da linha (ex.: Caixa/BB/Itaú: "<valor> D <saldo> C").
+  const twoColRe = new RegExp(`^${dateGroup}\\s+(.+?)\\s+${amountGroup}\\s+${amountGroup}$`, 'i');
+  // Uma coluna numérica no fim da linha (ex.: Nubank/Mercado Pago/Inter).
+  const oneColRe = new RegExp(`^${dateGroup}\\s+(.+?)\\s+${amountGroup}$`, 'i');
+
   const entries: StatementEntry[] = [];
-  // Ex.: "15/12/2026 MERCADO CARREFOUR -150,90" ou "15/12 PADARIA R$ 18,50 D" ou "03 DEZ 2026 Pix João +R$ 200,00"
-  const lineRe =
-    /^(\d{2}\/\d{2}(?:\/\d{2,4})?|\d{2}\s+(?:jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)(?:\s+\d{4})?)\s+(.+?)\s+([+-]?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}\s*[DC+-]?)$/i;
+  let ledgerBalance: ParsedStatement['ledgerBalance'] = null;
 
   for (const line of lines) {
     if (IGNORE_RE.test(line)) continue;
-    const m = lineRe.exec(line);
-    if (!m?.[1] || !m[2] || !m[3]) continue;
-    const date = normalizeDate(m[1], referenceYear);
-    const description = m[2].replace(/[|]+/g, ' ').trim();
-    const amount = parseBrlCents(m[3]);
+
+    const m2 = twoColRe.exec(line);
+    if (m2?.[1] && m2[2] && m2[3] && m2[4]) {
+      const date = normalizeDate(m2[1], referenceYear);
+      const description = m2[2]
+        .replace(/^\d{4,}\s+/, '')
+        .replace(/[|]+/g, ' ')
+        .trim();
+      const amount = parseBrlCents(m2[3]);
+      const runningBal = parseBrlCents(m2[4]);
+      if (!date || !description || amount === null) continue;
+      entries.push({ date, description, amount, fitId: null });
+      if (runningBal !== null) {
+        ledgerBalance = { amount: runningBal, date };
+      }
+      continue;
+    }
+
+    const m1 = oneColRe.exec(line);
+    if (!m1?.[1] || !m1[2] || !m1[3]) continue;
+    const date = normalizeDate(m1[1], referenceYear);
+    const description = m1[2].replace(/[|]+/g, ' ').trim();
+    const amount = parseBrlCents(m1[3]);
     if (!date || !description || amount === null) continue;
     entries.push({ date, description, amount, fitId: null });
   }
 
-  return { entries, ledgerBalance: null, error: null };
+  return { entries, ledgerBalance, error: null };
 }

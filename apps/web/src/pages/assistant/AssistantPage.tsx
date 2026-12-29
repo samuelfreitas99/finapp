@@ -1,36 +1,12 @@
-import type {
-  AiConversation,
-  AiConversationDetail,
-  AiMemory,
-  AiMemoryKind,
-  AiStatus,
-  AssistantAskResponse,
-} from '@finapp/shared';
+import type { AiMemory, AiMemoryKind } from '@finapp/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Brain, MessageSquare, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Brain, MessageSquare, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
 import { api, spacePath } from '../../lib/api';
-import { useSpaceId } from '../../lib/queries';
-import { FormattedMessage } from './format-message';
-
-interface ChatItem {
-  role: 'user' | 'assistant';
-  content: string;
-  toolsUsed?: string[];
-  mode?: AssistantAskResponse['mode'] | string | null;
-  createdAt?: string;
-}
-
-const SUGGESTIONS = [
-  'Quanto tenho disponível atualmente?',
-  'Quais foram minhas maiores despesas?',
-  'Quanto ainda tenho para pagar no cartão?',
-  'Quanto gastei este mês?',
-  'Quanto gastei com alimentação este mês?',
-  'Quanto provavelmente terei no final do mês?',
-];
+import { useAssistant } from '../../lib/assistant-context';
+import { ChatPanel } from './ChatPanel';
 
 const MEMORY_KIND_LABEL: Record<AiMemoryKind, string> = {
   preference: 'Preferência',
@@ -39,117 +15,28 @@ const MEMORY_KIND_LABEL: Record<AiMemoryKind, string> = {
   profile: 'Perfil',
 };
 
-function formatTime(iso?: string) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-}
-
 export function AssistantPage() {
-  const spaceId = useSpaceId();
+  const {
+    spaceId,
+    statusData,
+    isOnline,
+    conversations,
+    activeConvId,
+    loadConversation,
+    newConversation,
+    deleteConversation,
+    deletingConv,
+  } = useAssistant();
   const queryClient = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = useState<'chat' | 'memory'>('chat');
-  const [input, setInput] = useState('');
-  const [activeConvId, setActiveConvId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatItem[]>([]);
   const [memKind, setMemKind] = useState<AiMemoryKind>('preference');
   const [memContent, setMemContent] = useState('');
-  const endRef = useRef<HTMLDivElement>(null);
-
-  const status = useQuery({
-    queryKey: ['ai-status'],
-    queryFn: () => api<AiStatus>('/api/ai/status'),
-  });
-
-  const conversations = useQuery({
-    queryKey: ['ai-conversations', spaceId],
-    queryFn: () => api<{ items: AiConversation[] }>(spacePath(spaceId, '/assistant/conversations')),
-    enabled: Boolean(spaceId),
-  });
 
   const memories = useQuery({
     queryKey: ['ai-memories', spaceId],
     queryFn: () => api<{ items: AiMemory[] }>(spacePath(spaceId, '/ai/memories')),
     enabled: Boolean(spaceId),
-  });
-
-  const ask = useMutation({
-    mutationFn: (text: string) =>
-      api<AssistantAskResponse>(spacePath(spaceId, '/assistant/ask'), {
-        method: 'POST',
-        body: {
-          message: text,
-          ...(activeConvId ? { conversationId: activeConvId } : {}),
-          history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
-        },
-      }),
-    onSuccess: (res) => {
-      if (res.conversationId) setActiveConvId(res.conversationId);
-      setMessages((cur) => [
-        ...cur,
-        {
-          role: 'assistant',
-          content: res.reply,
-          toolsUsed: res.toolsUsed,
-          mode: res.mode,
-          createdAt: res.generatedAt,
-        },
-      ]);
-      void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
-    },
-    onError: () => {
-      setMessages((cur) => [
-        ...cur,
-        {
-          role: 'assistant',
-          content: 'Não foi possível enviar sua pergunta agora. Tente novamente.',
-          mode: 'unavailable',
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-    },
-  });
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, ask.isPending]);
-
-  const loadConversation = async (id: string) => {
-    if (!id) {
-      setActiveConvId(null);
-      setMessages([]);
-      return;
-    }
-    try {
-      const detail = await api<AiConversationDetail>(
-        spacePath(spaceId, `/assistant/conversations/${id}`),
-      );
-      setActiveConvId(detail.id);
-      setMessages(
-        detail.messages.map((m) => ({
-          role: m.role,
-          content: m.content,
-          toolsUsed: m.toolsUsed,
-          mode: m.mode,
-          createdAt: m.createdAt,
-        })),
-      );
-    } catch {
-      toast({ text: 'Não foi possível abrir essa conversa.' });
-    }
-  };
-
-  const deleteConv = useMutation({
-    mutationFn: (id: string) =>
-      api(spacePath(spaceId, `/assistant/conversations/${id}`), { method: 'DELETE' }),
-    onSuccess: () => {
-      setActiveConvId(null);
-      setMessages([]);
-      void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
-      toast({ text: 'Conversa removida.' });
-    },
   });
 
   const addMemory = useMutation({
@@ -172,24 +59,6 @@ export function AssistantPage() {
       toast({ text: 'Memória removida.' });
     },
   });
-
-  const send = (text: string) => {
-    const clean = text.trim();
-    if (!clean || ask.isPending) return;
-    setMessages((cur) => [
-      ...cur,
-      { role: 'user', content: clean, createdAt: new Date().toISOString() },
-    ]);
-    setInput('');
-    ask.mutate(clean);
-  };
-
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    send(input);
-  };
-
-  const isOnline = Boolean(status.data?.enabled && status.data?.available);
 
   return (
     <div className="stack">
@@ -214,13 +83,13 @@ export function AssistantPage() {
         </button>
       </div>
 
-      {status.data && !status.data.enabled && (
+      {statusData && !statusData.enabled && (
         <p className="alert" role="status">
           O assistente está desativado neste servidor. Os relatórios, saldos e projeções continuam
           funcionando normalmente.
         </p>
       )}
-      {status.data && status.data.enabled && !status.data.available && (
+      {statusData && statusData.enabled && !statusData.available && (
         <p className="alert" role="status">
           O assistente está temporariamente indisponível. Perguntas rápidas de saldo e faturas
           continuam funcionando normalmente.
@@ -228,135 +97,62 @@ export function AssistantPage() {
       )}
 
       {tab === 'chat' ? (
-        <section className="card chat-shell" aria-label="Conversa com o assistente">
-          <header className="chat-header">
-            <span
-              className={`chat-status ${isOnline ? 'chat-status--online' : 'chat-status--offline'}`}
-            >
-              <span className="chat-status__dot" aria-hidden="true" />
-              {isOnline ? 'Online' : 'Indisponível'}
-            </span>
-            <select
-              className="input chat-header__select"
-              aria-label="Conversas salvas"
-              value={activeConvId ?? ''}
-              onChange={(e) => void loadConversation(e.target.value)}
-            >
-              <option value="">Nova conversa</option>
-              {(conversations.data?.items ?? []).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="btn btn--ghost"
-              onClick={() => {
-                setActiveConvId(null);
-                setMessages([]);
-              }}
-            >
-              <Plus size={16} aria-hidden="true" /> Nova
-            </button>
-            {activeConvId && (
+        <div className="chat-layout">
+          <aside className="card chat-sidebar" aria-label="Histórico de conversas">
+            <div className="chat-sidebar__head">
+              <span
+                className={`chat-status ${isOnline ? 'chat-status--online' : 'chat-status--offline'}`}
+              >
+                <span className="chat-status__dot" aria-hidden="true" />
+                {isOnline ? 'Online' : 'Indisponível'}
+              </span>
               <button
                 type="button"
-                className="icon-btn"
-                aria-label="Excluir conversa"
-                disabled={deleteConv.isPending}
-                onClick={() => {
-                  if (!window.confirm('Excluir esta conversa?')) return;
-                  deleteConv.mutate(activeConvId);
-                }}
+                className="btn btn--ghost chat-header__btn"
+                onClick={newConversation}
               >
-                <Trash2 size={16} aria-hidden="true" />
+                <Plus size={16} aria-hidden="true" />
+                <span>Nova</span>
               </button>
-            )}
-          </header>
-
-          <div className="chat-thread" aria-live="polite">
-            {messages.length === 0 ? (
-              <div className="chat-welcome">
-                <div className="chat-avatar chat-avatar--lg" aria-hidden="true">
-                  <Sparkles size={24} />
-                </div>
-                <h2>Como posso ajudar nas suas finanças?</h2>
-                <p className="muted">
-                  Consulto seus saldos, faturas, despesas e previsões com privacidade — seus dados
-                  não saem do servidor e nada é alterado sem sua confirmação.
-                </p>
-                <div className="chips chat-welcome__chips">
-                  {SUGGESTIONS.map((s) => (
-                    <button key={s} type="button" className="chip" onClick={() => send(s)}>
-                      {s}
+            </div>
+            <ul className="chat-sidebar__list">
+              {conversations.length === 0 ? (
+                <li className="muted chat-sidebar__empty">Suas conversas aparecerão aqui.</li>
+              ) : (
+                conversations.map((c) => (
+                  <li key={c.id} className="chat-sidebar__item">
+                    <button
+                      type="button"
+                      className={
+                        c.id === activeConvId
+                          ? 'chat-sidebar__btn chat-sidebar__btn--active'
+                          : 'chat-sidebar__btn'
+                      }
+                      onClick={() => void loadConversation(c.id)}
+                    >
+                      {c.title}
                     </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              messages.map((m, idx) => (
-                <div key={idx} className={`chat-row chat-row--${m.role}`}>
-                  {m.role === 'assistant' && (
-                    <span className="chat-avatar" aria-hidden="true">
-                      <Sparkles size={15} />
-                    </span>
-                  )}
-                  <div className={`chat-bubble chat-bubble--${m.role}`}>
-                    {m.role === 'assistant' ? (
-                      <FormattedMessage content={m.content} />
-                    ) : (
-                      <p className="chat-bubble__text">{m.content}</p>
+                    {c.id === activeConvId && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="Excluir conversa"
+                        disabled={deletingConv}
+                        onClick={() => {
+                          if (!window.confirm('Excluir esta conversa?')) return;
+                          deleteConversation(c.id);
+                        }}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </button>
                     )}
-                    {m.toolsUsed && m.toolsUsed.length > 0 && (
-                      <div className="chat-tools">
-                        {m.toolsUsed.map((tool) => (
-                          <span key={tool} className="ai-badge">
-                            {tool}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {m.createdAt && <span className="chat-meta">{formatTime(m.createdAt)}</span>}
-                  </div>
-                </div>
-              ))
-            )}
-
-            {ask.isPending && (
-              <div className="chat-row chat-row--assistant" role="status" aria-label="Digitando">
-                <span className="chat-avatar" aria-hidden="true">
-                  <Sparkles size={15} />
-                </span>
-                <div className="chat-bubble chat-bubble--assistant">
-                  <span className="typing-dots" aria-hidden="true">
-                    <span />
-                    <span />
-                    <span />
-                  </span>
-                </div>
-              </div>
-            )}
-            <div ref={endRef} />
-          </div>
-
-          <form className="chat-composer" onSubmit={onSubmit}>
-            <input
-              className="input"
-              placeholder="Pergunte sobre gastos, faturas, saldo ou previsão…"
-              aria-label="Pergunta para o assistente"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn--primary"
-              disabled={ask.isPending || !input.trim()}
-            >
-              <Send size={16} aria-hidden="true" /> Enviar
-            </button>
-          </form>
-        </section>
+                  </li>
+                ))
+              )}
+            </ul>
+          </aside>
+          <ChatPanel />
+        </div>
       ) : (
         <>
           <section className="card card--pad stack">

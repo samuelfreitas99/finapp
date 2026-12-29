@@ -52,6 +52,22 @@ describe('assistant guardrails and fast-paths', () => {
       kind: 'fast_tool',
       intent: 'month_summary',
     });
+    expect(classifyAssistantInput('Estou gastando mais do que no mês passado?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'compare_prev_month',
+    });
+    expect(classifyAssistantInput('Quanto provavelmente terei no final do mês?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'projection',
+    });
+    expect(classifyAssistantInput('Quais são minhas dívidas?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'debts',
+    });
+    expect(classifyAssistantInput('Quais despesas aumentaram?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'insights',
+    });
     // Com filtro de categoria ou mês passado, vai para o LLM com ferramentas filtradas.
     expect(classifyAssistantInput('Quanto gastei com alimentação este mês?').kind).toBe('llm');
     expect(classifyAssistantInput('Quanto gastei em novembro?').kind).toBe('llm');

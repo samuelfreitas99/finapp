@@ -1,7 +1,9 @@
 import { Bell, Eye, EyeOff, Sparkles, Wallet } from 'lucide-react';
 import { Link, NavLink, Outlet, ScrollRestoration } from 'react-router';
 import { useActiveSpace, useMe } from '../auth/session';
+import { FloatingAssistant } from '../components/FloatingAssistant';
 import { OfflineBanner } from '../components/OfflineBanner';
+import { AssistantProvider } from '../lib/assistant-context';
 import { useHiddenValues } from '../lib/hidden-values';
 import { useNotifications, useSwitchSpace } from '../lib/queries';
 import { bottomNav, newEntry, sideNav, type NavItem } from './nav';
@@ -88,36 +90,39 @@ export function TopBar({ title }: { title?: string }) {
 export function AppLayout() {
   const NewIcon = newEntry.icon;
   return (
-    <div className="app">
-      <nav className="sidebar" aria-label="Principal">
-        <div className="sidebar__brand">
-          <Wallet size={24} aria-hidden="true" />
-          FinApp
-        </div>
-        <NavLink to={newEntry.to} className="btn btn--primary sidebar__new">
-          <NewIcon size={20} aria-hidden="true" />
-          {newEntry.label}
-        </NavLink>
-        {sideNav.map((item) => (
-          <Item key={item.to} item={item} size={20} />
-        ))}
-      </nav>
-      <ScrollRestoration />
-      <main className="app__main">
-        <OfflineBanner />
-        <Outlet />
-      </main>
-      <nav className="bottom-nav" aria-label="Principal">
-        {bottomNav.left.map((item) => (
-          <Item key={item.to} item={item} />
-        ))}
-        <NavLink to={newEntry.to} className="fab" aria-label={newEntry.label}>
-          <NewIcon size={26} strokeWidth={2.2} aria-hidden="true" />
-        </NavLink>
-        {bottomNav.right.map((item) => (
-          <Item key={item.to} item={item} />
-        ))}
-      </nav>
-    </div>
+    <AssistantProvider>
+      <div className="app">
+        <nav className="sidebar" aria-label="Principal">
+          <div className="sidebar__brand">
+            <Wallet size={24} aria-hidden="true" />
+            FinApp
+          </div>
+          <NavLink to={newEntry.to} className="btn btn--primary sidebar__new">
+            <NewIcon size={20} aria-hidden="true" />
+            {newEntry.label}
+          </NavLink>
+          {sideNav.map((item) => (
+            <Item key={item.to} item={item} size={20} />
+          ))}
+        </nav>
+        <ScrollRestoration />
+        <main className="app__main">
+          <OfflineBanner />
+          <Outlet />
+        </main>
+        <FloatingAssistant />
+        <nav className="bottom-nav" aria-label="Principal">
+          {bottomNav.left.map((item) => (
+            <Item key={item.to} item={item} />
+          ))}
+          <NavLink to={newEntry.to} className="fab" aria-label={newEntry.label}>
+            <NewIcon size={26} strokeWidth={2.2} aria-hidden="true" />
+          </NavLink>
+          {bottomNav.right.map((item) => (
+            <Item key={item.to} item={item} />
+          ))}
+        </nav>
+      </div>
+    </AssistantProvider>
   );
 }

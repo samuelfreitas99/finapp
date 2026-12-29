@@ -138,7 +138,7 @@ Domínio próprio: roteiro completo em `docs/trocar-dominio.md` (script do túne
 - Repositório privado recomendado.
 
 ## IA local opcional (Fases 15 e 18, ADR-024)
-- Serviço `ollama` em `infra/docker-compose.yml` no perfil `ai`, **sem porta publicada no host** (somente rede interna `http://ollama:11434`), `OLLAMA_NO_CLOUD=1`, `cpus: '4.0'`, `mem_limit: 6g`, volume `ollama_data`.
+- Serviço `ollama` em `infra/docker-compose.yml` no perfil `ai`, **sem porta publicada no host** (somente rede interna `http://ollama:11434`), `OLLAMA_NO_CLOUD=1`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `cpus: '6.0'`, `mem_limit: 7g`, volume `ollama_data`.
 - Provedor desacoplado em `apps/api/src/ai/` (`none` padrão, `ollama` com `think: false`, `num_ctx: 4096`, timeout e validação Zod).
 - Mascaramento PII (`redact.ts`) antes de enviar descrições bancárias ao modelo; logs sem valores, imagens ou descrições financeiras.
 - Assistente conversacional (`/assistente`) usa exclusivamente 8 ferramentas determinísticas somente-leitura presas ao `space_id` autenticado, com histórico persistente e **memória individual por `(space_id, user_id)`** (isolada inclusive em espaços compartilhados).
