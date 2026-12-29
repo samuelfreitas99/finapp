@@ -41,6 +41,8 @@ export function toTransaction(
     invoiceMonth: extra.invoiceMonth ?? null,
     invoiceCardId: extra.invoiceCardId ?? null,
     invoicePaymentId: row.invoicePaymentId,
+    reimbursesTransactionId: row.reimbursesTransactionId,
+    linkedTransactionId: row.linkedTransactionId,
     installmentPlanId: row.installmentPlanId,
     installmentNumber: row.installmentNumber,
     debtInstallmentId: row.debtInstallmentId,

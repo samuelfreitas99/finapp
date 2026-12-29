@@ -13,6 +13,10 @@ export type StatementLineKind =
   | 'reserve_move'
   | 'card_installment'
   | 'refund'
+  | 'reimbursement'
+  | 'loan_given'
+  | 'loan_received'
+  | 'third_party_transit'
   | 'fee'
   | 'debt_payment';
 
@@ -205,7 +209,12 @@ function matchTargetAccount(
 
 const RESERVE_RE =
   /\b(aplicacao\s+(rdb|cdb|lci|lca|fundo|poupanca)|resgate\s+(rdb|cdb|lci|lca|fundo|poupanca)|dinheiro\s+(guardado|resgatado)|guardar\s+dinheiro|resgatar\s+dinheiro|cofrinho|caixinha|rdb\s+(aplicacao|resgate))\b/;
-const REFUND_RE = /\b(estorno|reembolso|devolucao|cashback)\b/;
+const REFUND_RE = /\b(estorno|cashback)\b/;
+const REIMBURSEMENT_RE =
+  /\b(reembolso|ressarcimento|devolucao\s+(de\s+)?compra|racha|parte\s+d[aoe])\b/;
+const LOAN_RE = /\b(emprestimo|emprestei|emprestado|devolucao\s+(de\s+)?emprestimo)\b/;
+const THIRD_PARTY_RE =
+  /\b(pagar\s+conta\s+d[aoe]|conta\s+d[aoe]\s+(mae|pai|irmao|irma|amigo|amiga|terceir|sogr|tio|tia|namorad|espos)|dinheiro\s+de\s+terceir|repasse\s+d[aoe])\b/;
 const FEE_RE =
   /\b(iof|juros\s+(de\s+mora|rotativo|atraso)|multa\s+por\s+atraso|anuidade|tarifa\s+bancaria|tarifa\s+de|encargo|pacote\s+de\s+servicos)\b/;
 const DEBT_RE = /\b(juros\s+de\s+obra|prestacao\s+habitac|financiamento\s+imob|consorcio)\b/;
@@ -319,11 +328,41 @@ export function classifyStatementLine(
     };
   }
 
+  if (line.amount > 0 && REIMBURSEMENT_RE.test(norm)) {
+    return {
+      kind: 'reimbursement',
+      confidence: 0.72,
+      reason: 'Possível reembolso de despesa (vincule à compra para abater o gasto líquido).',
+      hints: {},
+    };
+  }
+
   if (line.amount > 0 && REFUND_RE.test(norm)) {
     return {
       kind: 'refund',
       confidence: 0.9,
-      reason: 'Reembolso ou estorno recebido.',
+      reason: 'Estorno recebido.',
+      hints: {},
+    };
+  }
+
+  if (THIRD_PARTY_RE.test(norm)) {
+    return {
+      kind: 'third_party_transit',
+      confidence: 0.7,
+      reason: 'Possível valor de terceiro em trânsito (não entra como renda nem despesa).',
+      hints: {},
+    };
+  }
+
+  if (LOAN_RE.test(norm) && !DEBT_RE.test(norm)) {
+    return {
+      kind: line.amount < 0 ? 'loan_given' : 'loan_received',
+      confidence: 0.65,
+      reason:
+        line.amount < 0
+          ? 'Possível empréstimo concedido ou devolução (não entra como despesa comum).'
+          : 'Possível empréstimo recebido ou devolução (não entra como renda).',
       hints: {},
     };
   }

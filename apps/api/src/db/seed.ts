@@ -1,6 +1,6 @@
 import { nationalHolidays } from '@finapp/core';
 import type { CategoryKind, SystemCategoryKey } from '@finapp/shared';
-import { and, eq, isNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Db } from './client';
 import { categories, holidays, spaces } from './schema';
 
@@ -70,6 +70,20 @@ export const SYSTEM_CATEGORIES: readonly (DefaultCategory & { systemKey: SystemC
     color: '#475569',
     systemKey: 'loan',
   },
+  {
+    name: 'Reembolso (abate despesa)',
+    kind: 'income',
+    icon: 'undo-2',
+    color: '#475569',
+    systemKey: 'reimbursement',
+  },
+  {
+    name: 'Terceiros (em trânsito)',
+    kind: 'expense',
+    icon: 'users',
+    color: '#475569',
+    systemKey: 'third_party',
+  },
 ];
 
 /**
@@ -125,12 +139,7 @@ export async function runSeed(db: Db, now = new Date()): Promise<void> {
     .where(
       and(
         isNull(spaces.deletedAt),
-        notExists(
-          db
-            .select({ one: sql`1` })
-            .from(categories)
-            .where(and(eq(categories.spaceId, spaces.id), eq(categories.isSystem, true))),
-        ),
+        sql`(select count(*) from ${categories} where ${categories.spaceId} = ${spaces.id} and ${categories.isSystem} = true and ${categories.deletedAt} is null) < ${SYSTEM_CATEGORIES.length}`,
       ),
     );
   for (const s of missing) await seedSpaceCategories(db, s.id, s.createdBy);

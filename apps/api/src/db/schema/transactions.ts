@@ -73,6 +73,16 @@ export const transactions = pgTable(
       (): AnyPgColumn => debtInstallments.id,
     ),
     invoicePaymentId: uuid('invoice_payment_id').references((): AnyPgColumn => invoicePayments.id),
+    /** Despesa original abatida quando este lançamento é um reembolso (Fase 15.3). */
+    reimbursesTransactionId: uuid('reimburses_transaction_id').references(
+      (): AnyPgColumn => transactions.id,
+      { onDelete: 'set null' },
+    ),
+    /** Liga entrada e saída correspondentes de valores de terceiros em trânsito (Fase 15.3). */
+    linkedTransactionId: uuid('linked_transaction_id').references(
+      (): AnyPgColumn => transactions.id,
+      { onDelete: 'set null' },
+    ),
     splitId: uuid('split_id'),
     /** Valor estimado (conta variável), confirmado com o valor real depois. */
     estimated: boolean('estimated').notNull().default(false),
@@ -98,6 +108,8 @@ export const transactions = pgTable(
     uniqueIndex('transactions_card_import_key_uq').on(t.cardId, t.importKey),
     index('transactions_installment_plan_idx').on(t.installmentPlanId),
     index('transactions_debt_installment_idx').on(t.debtInstallmentId),
+    index('transactions_reimburses_idx').on(t.reimbursesTransactionId),
+    index('transactions_linked_idx').on(t.linkedTransactionId),
     check(
       'transactions_installment_check',
       sql`(${t.installmentPlanId} is null) = (${t.installmentNumber} is null)`,

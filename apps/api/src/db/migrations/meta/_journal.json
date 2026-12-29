@@ -218,6 +218,13 @@
       "when": 1798508023735,
       "tag": "0030_pass_through_and_coverage",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798512000000,
+      "tag": "0031_special_movements",
+      "breakpoints": true
     }
   ]
 }

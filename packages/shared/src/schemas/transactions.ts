@@ -11,11 +11,16 @@ import {
 const notesSchema = z.string().trim().max(2000);
 const counterpartySchema = z.string().trim().min(1).max(120);
 
+export const SPECIAL_MOVEMENT_KINDS = ['reimbursement', 'third_party'] as const;
+export type SpecialMovementKind = (typeof SPECIAL_MOVEMENT_KINDS)[number];
+
 /**
  * Corpo de `POST /api/spaces/:spaceId/transactions`: receita ou despesa simples numa
  * conta (`accountId`) **ou** no cartão (`cardId`: despesa = compra, receita = estorno,
  * a fatura é escolhida pela data). Pix: `paymentMethod: 'pix'` com `pixCounterparty`
  * (quem recebeu/pagou) e/ou `contactId`.
+ * Suporta `specialKind` (`reimbursement` com `reimbursesTransactionId` opcional;
+ * `third_party` com `linkedTransactionId` opcional).
  */
 export const createTransactionBodySchema = z
   .object({
@@ -28,6 +33,9 @@ export const createTransactionBodySchema = z
     accountId: z.uuid().optional(),
     cardId: z.uuid().optional(),
     categoryId: z.uuid().nullish(),
+    specialKind: z.enum(SPECIAL_MOVEMENT_KINDS).nullish(),
+    reimbursesTransactionId: z.uuid().nullish(),
+    linkedTransactionId: z.uuid().nullish(),
     paymentMethod: z.enum(PAYMENT_METHODS).nullish(),
     pixCounterparty: counterpartySchema.nullish(),
     contactId: z.uuid().nullish(),
@@ -44,6 +52,10 @@ export const createTransactionBodySchema = z
   .refine((b) => !b.pixCounterparty || b.paymentMethod === 'pix', {
     message: 'pixCounterparty só vale com paymentMethod "pix"',
     path: ['pixCounterparty'],
+  })
+  .refine((b) => !b.reimbursesTransactionId || b.type === 'income', {
+    message: 'reembolso deve ser uma entrada (receita)',
+    path: ['reimbursesTransactionId'],
   });
 export type CreateTransactionBody = z.infer<typeof createTransactionBodySchema>;
 
@@ -61,6 +73,9 @@ export const updateTransactionBodySchema = z
     notes: notesSchema.nullable(),
     accountId: z.uuid(),
     categoryId: z.uuid().nullable(),
+    specialKind: z.enum(SPECIAL_MOVEMENT_KINDS).nullable(),
+    reimbursesTransactionId: z.uuid().nullable(),
+    linkedTransactionId: z.uuid().nullable(),
     paymentMethod: z.enum(PAYMENT_METHODS).nullable(),
     pixCounterparty: counterpartySchema.nullable(),
     contactId: z.uuid().nullable(),
@@ -169,6 +184,8 @@ export const transactionSchema = z.object({
   /** Cartão da fatura paga (quando for pagamento de fatura em conta). */
   invoiceCardId: z.uuid().nullable(),
   invoicePaymentId: z.uuid().nullable(),
+  reimbursesTransactionId: z.uuid().nullable().optional(),
+  linkedTransactionId: z.uuid().nullable().optional(),
   installmentPlanId: z.uuid().nullable(),
   installmentNumber: z.int().nullable(),
   /** Parcela de dívida ligada a este lançamento (e a dívida correspondente). */
