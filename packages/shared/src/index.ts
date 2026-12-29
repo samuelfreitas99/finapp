@@ -18,6 +18,7 @@ export * from './schemas/goals';
 export * from './schemas/reports';
 export * from './schemas/attachments';
 export * from './schemas/import';
+export * from './schemas/catchup';
 export * from './schemas/spaces';
 export * from './schemas/couple';
 export * from './schemas/racha';

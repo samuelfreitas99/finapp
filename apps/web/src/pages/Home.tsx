@@ -9,12 +9,13 @@ import { dayLabel, monthLabel } from '../lib/dates';
 import { money, monthShort } from '../lib/format';
 import { useHiddenValues } from '../lib/hidden-values';
 import { transactionHref } from '../lib/links';
-import { useAccounts, useCards, useConsolidated, useDashboard } from '../lib/queries';
+import { useAccounts, useCards, useCatchUp, useConsolidated, useDashboard } from '../lib/queries';
 import { errorText } from './transactions/EntryForm';
 
 export function HomePage() {
   const { data: me } = useMe();
   const dash = useDashboard();
+  const catchUp = useCatchUp(Boolean(dash.data?.hasAccounts));
   const accounts = useAccounts();
   const cards = useCards();
   const consolidated = useConsolidated((me?.spaces.length ?? 0) > 1);
@@ -100,6 +101,24 @@ export function HomePage() {
       </section>
 
       <OnboardingCard hasAccounts hasImports={d.hasImports} />
+
+      {catchUp.data?.needsCatchUp && (
+        <section className="card card--pad stack" aria-label="Colocar o app em dia">
+          <div>
+            <strong>
+              {catchUp.data.appStaleDays >= 15
+                ? `Seu app está há ${catchUp.data.appStaleDays} dias sem atualização`
+                : `${catchUp.data.totalPending} ${catchUp.data.totalPending === 1 ? 'pendência' : 'pendências'} para colocar em dia`}
+            </strong>
+            <p className="muted">
+              Atualize faturas, extratos e previstos vencidos passo a passo sem perder o fio.
+            </p>
+          </div>
+          <Link to="/em-dia" className="btn btn--primary">
+            Colocar em dia (≈{catchUp.data.estimatedMinutes} min)
+          </Link>
+        </section>
+      )}
 
       {consolidated.data && (
         <section className="card card--pad stack" aria-labelledby="all-spaces">

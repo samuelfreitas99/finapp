@@ -121,7 +121,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 12.3 Pagamento de fatura ligado à fatura certa ("Converter em pagamento de fatura")
 - [x] 12.4 Parcelamentos criados/ligados/corrigidos na importação da fatura
 - [x] 12.5 Saldo do banco x app com explicação da diferença
-- [ ] 12.6 Assistente "Colocar em dia" (`/em-dia`)
+- [x] 12.6 Assistente "Colocar em dia" (`/em-dia`)
 - [x] 12.7 Categorização por histórico (`pg_trgm`)
 - [ ] 12.8 Lembrete opcional de importar
 

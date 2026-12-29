@@ -140,6 +140,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
         icon: FileUp,
       },
       {
+        to: '/em-dia',
+        label: 'Colocar em dia',
+        hint: 'Assistente para atualizar faturas, contas e vencidos',
+        icon: ListChecks,
+      },
+      {
         to: '/exportar',
         label: 'Exportar dados',
         hint: 'Planilha ou cópia completa',

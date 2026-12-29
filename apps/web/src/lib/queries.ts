@@ -38,6 +38,7 @@ import type {
   AuditItem,
   BalanceCheck,
   BalanceCheckBody,
+  CatchUpStatus,
   CategoryRule,
   ImportCommitBody,
   ImportPreview,
@@ -106,6 +107,7 @@ function useInvalidateMoney() {
     Promise.all([
       qc.invalidateQueries({ queryKey: keys.accounts(spaceId) }),
       qc.invalidateQueries({ queryKey: keys.transactions(spaceId) }),
+      qc.invalidateQueries({ queryKey: ['catch-up', spaceId] }),
     ]);
 }
 
@@ -916,6 +918,7 @@ export function useImport() {
         // Fatura importada, previstos confirmados (parcelas de dívida, recorrências).
         void qc.invalidateQueries({ queryKey: cardKeys.all(spaceId) });
         void qc.invalidateQueries({ queryKey: debtKeys(spaceId) });
+        void qc.invalidateQueries({ queryKey: ['catch-up', spaceId] });
       },
     }),
     balanceCheck: useMutation({
@@ -923,9 +926,47 @@ export function useImport() {
         api<BalanceCheck>(spacePath(spaceId, '/import/balance-check'), { method: 'POST', body }),
       onSuccess: () => {
         void qc.invalidateQueries({ queryKey: keys.accounts(spaceId) });
+        void qc.invalidateQueries({ queryKey: ['catch-up', spaceId] });
       },
     }),
   };
+}
+
+export function useCatchUp(enabled = true) {
+  const spaceId = useSpaceId();
+  return useQuery({
+    queryKey: ['catch-up', spaceId],
+    queryFn: () => api<CatchUpStatus>(spacePath(spaceId, '/catch-up')),
+    enabled,
+  });
+}
+
+export function useCatchUpSettleBatch() {
+  const spaceId = useSpaceId();
+  const invalidateMoney = useInvalidateMoney();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) =>
+      api<{ confirmed: number }>(spacePath(spaceId, '/catch-up/settle-batch'), {
+        method: 'POST',
+        body: { ids },
+      }),
+    onSuccess: () =>
+      Promise.all([invalidateMoney(), qc.invalidateQueries({ queryKey: debtKeys(spaceId) })]),
+  });
+}
+
+export function usePayAnyInvoice() {
+  const spaceId = useSpaceId();
+  const invalidate = useInvalidateCards();
+  return useMutation({
+    mutationFn: ({ cardId, month, ...body }: PayInvoiceBody & { cardId: string; month: string }) =>
+      api<InvoiceDetail>(spacePath(spaceId, `/cards/${cardId}/invoices/${month}/payments`), {
+        method: 'POST',
+        body,
+      }),
+    onSuccess: invalidate,
+  });
 }
 
 export function useCategoryRules() {

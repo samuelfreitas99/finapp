@@ -21,6 +21,7 @@ import { inviteRoutes } from './modules/invites/routes';
 import { meRoutes } from './modules/me/routes';
 import { coupleRoutes } from './modules/couple/routes';
 import { auditRoutes } from './modules/audit/routes';
+import { catchUpRoutes } from './modules/catchup/routes';
 import { exportRoutes } from './modules/export/routes';
 import { importRoutes } from './modules/import/routes';
 import { attachmentRoutes } from './modules/attachments/routes';
@@ -127,6 +128,7 @@ export function buildApp({
       reportRoutes(scoped, ctx);
       attachmentRoutes(scoped, ctx);
       importRoutes(scoped, ctx);
+      catchUpRoutes(scoped, ctx);
       exportRoutes(scoped, ctx);
       auditRoutes(scoped, ctx);
       coupleRoutes(scoped, ctx);

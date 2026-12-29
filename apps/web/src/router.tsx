@@ -25,6 +25,7 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { GoalsPage } from './pages/planning/GoalsPage';
 import { ReportsPage } from './pages/reports/ReportsPage';
 import { ImportPage } from './pages/import/ImportPage';
+import { CatchUpPage } from './pages/catchup/CatchUpPage';
 import { ExportPage } from './pages/export/ExportPage';
 import { AuditPage } from './pages/audit/AuditPage';
 import { InvitesPage } from './pages/invites/InvitesPage';
@@ -90,6 +91,7 @@ export const router = createBrowserRouter([
           { path: '/historico', element: <AuditPage /> },
           { path: '/exportar', element: <ExportPage /> },
           { path: '/importar', element: <ImportPage /> },
+          { path: '/em-dia', element: <CatchUpPage /> },
           { path: '/relatorios', element: <ReportsPage /> },
           { path: '/metas', element: <GoalsPage /> },
           { path: '/orcamentos', element: <BudgetsPage /> },
