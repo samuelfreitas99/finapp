@@ -36,6 +36,7 @@ describe.skipIf(!testDatabaseUrl)('AI-assisted import suggestions (15.4)', () =>
       health: async () => true,
       suggestImportLines: suggestSpy,
       parseQuickEntry: async () => null,
+      parseReceiptImage: async () => null,
       chatWithTools: async () => ({ content: '', toolCalls: [] }),
       extractPdfRows: async () => [],
       summarizeInsights: async () => null,

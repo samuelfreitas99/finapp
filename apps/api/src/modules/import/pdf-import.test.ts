@@ -68,6 +68,7 @@ describe.skipIf(!testDatabaseUrl)('PDF statement import API (15.8)', () => {
       health: async () => aiEnabled,
       suggestImportLines: async () => [],
       parseQuickEntry: async () => null,
+      parseReceiptImage: async () => null,
       chatWithTools: async () => ({ content: '', toolCalls: [] }),
       extractPdfRows: extractSpy,
       summarizeInsights: async () => null,

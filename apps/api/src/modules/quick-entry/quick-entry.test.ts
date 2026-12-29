@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { AiProvider } from '../../ai';
+import { createNoneAiProvider, type AiProvider } from '../../ai';
 import { buildApp } from '../../app';
 import { createAuth } from '../../auth/auth';
 import { createAdminInvite } from '../../cli/create-invite';
@@ -7,12 +7,14 @@ import { createTempDb, testDatabaseUrl } from '../../test/temp-db';
 
 const appUrl = 'http://localhost:5174';
 
-describe.skipIf(!testDatabaseUrl)('quick-entry parse API (15.6)', () => {
+describe.skipIf(!testDatabaseUrl)('quick-entry parse API (15.6 & 18.3)', () => {
   let drop: () => Promise<void>;
   let app: ReturnType<typeof buildApp>;
+  let appDisabled: ReturnType<typeof buildApp>;
   let cookie: string;
   let spaceId: string;
   const aiParseSpy = vi.fn<AiProvider['parseQuickEntry']>();
+  const aiImageSpy = vi.fn<AiProvider['parseReceiptImage']>();
 
   const api = (method: 'GET' | 'POST', path: string, payload?: unknown) =>
     app.inject({
@@ -38,11 +40,19 @@ describe.skipIf(!testDatabaseUrl)('quick-entry parse API (15.6)', () => {
       health: async () => true,
       suggestImportLines: async () => [],
       parseQuickEntry: aiParseSpy,
+      parseReceiptImage: aiImageSpy,
       chatWithTools: async () => ({ content: '', toolCalls: [] }),
       extractPdfRows: async () => [],
       summarizeInsights: async () => null,
     };
     app = buildApp({ db: temp.db, auth, appUrl, today: () => '2026-12-29', ai: fakeAi });
+    appDisabled = buildApp({
+      db: temp.db,
+      auth,
+      appUrl,
+      today: () => '2026-12-29',
+      ai: createNoneAiProvider(),
+    });
     const res = await app.inject({
       method: 'POST',
       url: '/api/auth/sign-up/email',
@@ -68,6 +78,7 @@ describe.skipIf(!testDatabaseUrl)('quick-entry parse API (15.6)', () => {
   });
 
   afterAll(async () => {
+    await appDisabled?.close();
     await app?.close();
     await drop?.();
   });
@@ -105,5 +116,48 @@ describe.skipIf(!testDatabaseUrl)('quick-entry parse API (15.6)', () => {
 
     const txs = (await api('GET', '/transactions')).json().items;
     expect(txs).toHaveLength(0);
+  });
+
+  it('parses a receipt image via AI preview without writing to DB', async () => {
+    const fakeBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(120);
+    aiImageSpy.mockResolvedValueOnce({
+      kind: 'expense',
+      amountCents: 4750,
+      description: 'Padaria Central',
+      date: '2026-12-29',
+      accountHint: 'Nubank',
+      categoryHint: 'Alimentação',
+      confidence: 0.92,
+    });
+    const res = await api('POST', '/quick-entry/parse-image', { imageBase64: fakeBase64 });
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.source).toBe('ai');
+    expect(data.parsed.amount).toBe(4750);
+    expect(data.parsed.description).toBe('Padaria Central');
+    expect(data.parsed.accountId).toBeTruthy();
+    expect(data.parsed.categoryId).toBeTruthy();
+    expect(aiImageSpy).toHaveBeenCalledTimes(1);
+
+    const txs = (await api('GET', '/transactions')).json().items;
+    expect(txs).toHaveLength(0);
+  });
+
+  it('returns 400 receipt_unreadable when AI cannot read the image', async () => {
+    aiImageSpy.mockResolvedValueOnce(null);
+    const res = await api('POST', '/quick-entry/parse-image', { imageBase64: 'B'.repeat(120) });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('receipt_unreadable');
+  });
+
+  it('returns 400 ai_disabled when AI provider is disabled', async () => {
+    const res = await appDisabled.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceId}/quick-entry/parse-image`,
+      headers: { cookie, origin: appUrl },
+      payload: { imageBase64: 'C'.repeat(120) },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('ai_disabled');
   });
 });

@@ -77,6 +77,16 @@ export interface AiProvider {
       contacts: readonly string[];
     },
   ): Promise<RawQuickEntry | null>;
+  parseReceiptImage(
+    imageBase64: string,
+    context: {
+      today: string;
+      accounts: readonly string[];
+      cards: readonly string[];
+      categories: readonly string[];
+      contacts: readonly string[];
+    },
+  ): Promise<RawQuickEntry | null>;
   chatWithTools(
     messages: readonly AiChatMessage[],
     tools: readonly AiToolDefinition[],
