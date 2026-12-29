@@ -1,6 +1,6 @@
 # Roadmap e progresso
 
-**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 13** (Fases 11 e 12 concluídas! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
+**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 14** (Fases 11, 12 e 13 concluídas! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
 
 Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arquitetura.md, API = api.md, DS = design.md.
 
@@ -128,7 +128,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 ## Fase 13: Contas de passagem, caixinhas e transferências programadas
 - [x] 13.1 Caixinhas dentro das contas (ADR-023)
 - [x] 13.2 Transferência recorrente
-- [ ] 13.3 Cobertura de débitos (aviso + transferir com um toque)
+- [x] 13.3 Cobertura de débitos (aviso + transferir com um toque)
 
 ## Fase 14: Organização e telas
 - [ ] 14.1 Início revisado ("Precisa da sua atenção", gastos por categoria, menor saldo previsto)
@@ -276,3 +276,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 12.8: aviso push opcional `import_reminder` (desligado por padrão, padrão 15 dias; migração `0027_import_reminder.sql`) no core, job diário e Configurações. **Fase 12 concluída.**
 - 28/12/2026: 13.1: caixinhas dentro das contas (`accounts.parent_account_id` 1 nível herdando `include_in_totals`, `goals.track_account_balance`, migração `0028_account_pockets.sql`, ADR-023); `aggregateAccountBalances` no core; `AccountsPage` com "Disponível · Guardado", Guardar/Resgatar e "+ Nova caixinha"; `GoalsPage` com acompanhamento automático do saldo da caixinha; importação reconhece `reserve_move` como transferência para a caixinha (por nome, histórico ou caixinha única).
 - 28/12/2026: 13.2: transferência recorrente (`recurrences.type = 'transfer'`, `to_account_id`, migração `0029_recurring_transfers.sql`); `materialize` gera pares previstos `transfer_out`/`transfer_in` com `recurrence_key` `#out`/`#in` (confirmar efetiva as duas pernas, excluir uma ocorrência não recria); suporte completo em `RecurrenceFormPage` e `RecurrencesPage`.
+- 28/12/2026: 13.3: cobertura de débitos (`coverageGaps` no core, `accounts.pass_through` e tipo de alerta `coverage` na migração `0030_pass_through_and_coverage.sql`); `collectCoverageGaps` cobre previstos de conta e faturas na conta de pagamento; Início exibe `CoverageGapsCard` com transferência em um toque (hoje ou agendada) e job diário envia alerta push `coverage`. **Fase 13 concluída.**

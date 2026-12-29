@@ -21,6 +21,8 @@ export const createAccountBodySchema = z.object({
   accountHint: z.string().trim().max(40).nullish(),
   /** Conta-mãe quando esta conta é uma caixinha/cofrinho dentro dela (13.1). */
   parentAccountId: z.uuid().nullish(),
+  /** Conta de passagem (ex.: Caixa para juros de obra): destaca avisos de cobertura (13.3). */
+  passThrough: z.boolean().default(false),
 });
 export type CreateAccountBody = z.infer<typeof createAccountBodySchema>;
 
@@ -38,6 +40,7 @@ export const updateAccountBodySchema = z
     bankCode: z.string().trim().max(10).nullable(),
     accountHint: z.string().trim().max(40).nullable(),
     parentAccountId: z.uuid().nullable(),
+    passThrough: z.boolean(),
     archived: z.boolean(),
   })
   .partial();
@@ -66,6 +69,7 @@ export const accountSchema = z.object({
   lastReconciledAt: isoDateSchema.nullable(),
   lastReconciledBalance: z.int().nullable(),
   parentAccountId: z.uuid().nullable(),
+  passThrough: z.boolean(),
   archived: z.boolean(),
   /** Saldo atual disponível (próprio da conta, efetivados até hoje). */
   balance: z.int(),

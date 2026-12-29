@@ -137,6 +137,7 @@ export const NOTIFICATION_TYPES = [
   'weekly_summary',
   'monthly_summary',
   'import_reminder',
+  'coverage',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

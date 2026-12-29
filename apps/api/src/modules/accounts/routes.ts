@@ -42,6 +42,7 @@ function toAccount(
     lastReconciledAt: row.lastReconciledAt,
     lastReconciledBalance: row.lastReconciledBalance,
     parentAccountId: row.parentAccountId,
+    passThrough: row.passThrough,
     archived: row.archivedAt !== null,
     balance: balance.current,
     reservedBalance: pocket.reservedBalance,
@@ -216,6 +217,7 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
         bankCode: body.bankCode || null,
         accountHint: body.accountHint || null,
         parentAccountId: parent ? parent.id : null,
+        passThrough: body.passThrough,
       })
       .returning();
     if (!row) throw new Error('falha ao criar conta');

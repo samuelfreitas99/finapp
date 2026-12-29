@@ -1,7 +1,11 @@
 import {
+  addDays,
   classifyPlannedTransfer,
+  coverageGaps,
   yearMonthOf,
   type Cents,
+  type CoverageGap,
+  type CoveragePlannedItem,
   type ISODate,
   type ProjectionEntry,
   type TransferLegLike,
@@ -208,4 +212,100 @@ export async function collectProjectionEntries(
     kind,
   }));
   return { startingBalance, entries, detailed, unpaidInvoices };
+}
+
+/**
+ * Cobertura de débitos para todas as contas ativas do espaço (13.3): verifica previstos
+ * (despesas, receitas, transferências programadas) e faturas em aberto ligadas à conta de
+ * pagamento do cartão. Usada pelo Início e pelo job de alertas.
+ */
+export async function collectCoverageGaps(
+  db: Db,
+  spaceId: string,
+  today: ISODate,
+  horizonDays = 10,
+): Promise<CoverageGap[]> {
+  const limitDate = addDays(today, horizonDays);
+  const activeAccounts = await db
+    .select()
+    .from(accounts)
+    .where(
+      and(eq(accounts.spaceId, spaceId), isNull(accounts.deletedAt), isNull(accounts.archivedAt)),
+    );
+  if (activeAccounts.length === 0) return [];
+  const accountIds = activeAccounts.map((a) => a.id);
+  const [balances, plannedRows, cards] = await Promise.all([
+    balancesFor(db, spaceId, activeAccounts, today, today),
+    db
+      .select({
+        accountId: transactions.accountId,
+        type: transactions.type,
+        date: transactions.date,
+        amount: transactions.amount,
+        description: transactions.description,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.spaceId, spaceId),
+          isNull(transactions.deletedAt),
+          eq(transactions.status, 'planned'),
+          inArray(transactions.accountId, accountIds),
+          inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
+          lte(transactions.date, limitDate),
+        ),
+      ),
+    db
+      .select()
+      .from(creditCards)
+      .where(
+        and(
+          eq(creditCards.spaceId, spaceId),
+          isNull(creditCards.deletedAt),
+          isNull(creditCards.archivedAt),
+          isNotNull(creditCards.paymentAccountId),
+        ),
+      ),
+  ]);
+
+  const planned: CoveragePlannedItem[] = [];
+  for (const p of plannedRows) {
+    if (!p.accountId) continue;
+    const signed = p.type === 'income' || p.type === 'transfer_in' ? p.amount : -p.amount;
+    planned.push({
+      accountId: p.accountId,
+      date: p.date,
+      amount: signed,
+      description: p.description,
+    });
+  }
+
+  const lastMonth = yearMonthOf(limitDate);
+  const activeIdSet = new Set(accountIds);
+  for (const card of cards) {
+    if (!card.paymentAccountId || !activeIdSet.has(card.paymentAccountId)) continue;
+    const ledger = await cardLedger(db, card, today, { to: lastMonth });
+    for (const row of ledger.rows) {
+      if (row.remaining > 0 && row.dueDate <= limitDate) {
+        planned.push({
+          accountId: card.paymentAccountId,
+          date: row.dueDate,
+          amount: -row.remaining,
+          description: `Fatura ${card.name}`,
+        });
+      }
+    }
+  }
+
+  return coverageGaps(
+    activeAccounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      balance: balances.get(a.id)?.current ?? 0,
+      passThrough: a.passThrough,
+      parentAccountId: a.parentAccountId,
+    })),
+    planned,
+    { today, horizonDays },
+  );
 }

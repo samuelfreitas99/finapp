@@ -28,6 +28,7 @@ const TYPE_LABEL: Record<NotificationType, { label: string; days?: boolean }> = 
   weekly_summary: { label: 'Resumo da semana (toda segunda)' },
   monthly_summary: { label: 'Resumo do mês (todo dia 1)' },
   import_reminder: { label: 'Lembrete para importar extrato', days: true },
+  coverage: { label: 'Cobertura de débitos (saldo insuficiente na conta)', days: true },
 };
 
 const KEY = ['notification-settings'];
@@ -158,7 +159,9 @@ function AlertSettings() {
                     >
                       {(t.type === 'import_reminder'
                         ? [7, 10, 15, 20, 30]
-                        : [0, 1, 2, 3, 5, 7]
+                        : t.type === 'coverage'
+                          ? [3, 5, 7, 10, 15]
+                          : [0, 1, 2, 3, 5, 7]
                       ).map((n) => (
                         <option key={n} value={n}>
                           {t.type === 'import_reminder'

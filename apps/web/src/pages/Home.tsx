@@ -2,6 +2,7 @@ import { isPastDue, parseISODate } from '@finapp/core';
 import { AlertTriangle, CalendarCheck, Landmark, Plus } from 'lucide-react';
 import { Link } from 'react-router';
 import { useMe } from '../auth/session';
+import { CoverageGapsCard } from '../components/CoverageGapsCard';
 import { HomeObligations } from '../components/HomeObligations';
 import { OnboardingCard } from '../components/OnboardingCard';
 import { TopBar } from '../layout/AppLayout';
@@ -153,6 +154,8 @@ export function HomePage() {
             : `${d.overdueCount} lançamentos previstos já venceram. Confirme ou ajuste as datas.`}
         </Link>
       )}
+
+      <CoverageGapsCard gaps={d.coverageGaps} accounts={accounts.data ?? []} today={d.today} />
 
       <section className="stack" aria-labelledby="upcoming-title">
         <div className="section-head">
