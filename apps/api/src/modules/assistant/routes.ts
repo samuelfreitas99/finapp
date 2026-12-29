@@ -1,4 +1,11 @@
-import { addDays, addYearMonths, normalizeText, yearMonthOf, type ISODate } from '@finapp/core';
+import {
+  addDays,
+  addYearMonths,
+  clampDay,
+  normalizeText,
+  yearMonthOf,
+  type ISODate,
+} from '@finapp/core';
 import {
   aiConversationDetailSchema,
   aiConversationSchema,
@@ -10,8 +17,9 @@ import {
   type AssistantAskResponse,
   type AssistantProposedAction,
 } from '@finapp/shared';
-import { and, asc, desc, eq, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, ne } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import type { AiChatMessage, AiProvider } from '../../ai';
 import type { Db } from '../../db/client';
 import { aiConversations, aiMessages } from '../../db/schema';
@@ -23,41 +31,76 @@ import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { classifyAssistantInput, sanitizeAssistantReply, type FastToolIntent } from './guardrails';
 import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
 
+const clearConversationsQuerySchema = z.object({
+  keepId: z.uuid().optional(),
+});
+
+function formatBrl(cents: number): string {
+  return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+function formatShortBrDate(iso: string): string {
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+}
+
 function parseReminderFromText(text: string, t: ISODate): AssistantProposedAction {
   const cleaned = text
     .trim()
     .replace(
-      /^(por favor[, ]*)?(me\s+lembr[ea]\s+(de|para|que)?|lembrar\s+(de|para)?|cria(r)?\s+(um\s+)?lembrete\s*(de|para|:)?|adiciona(r)?\s+(um\s+)?lembrete\s*(de|para|:)?|anota(r)?\s+(um\s+)?lembrete\s*(de|para|:)?)\s*/i,
+      /^(?:por favor[, ]*)?(?:quero\s+|preciso\s+|pode\s+|poderia\s+|gostaria\s+de\s+)?(?:me\s+lembr[ea]\s*(?:de|para|que|:)?|lembrar\s*(?:de|para|:)?|cri(?:a|ar|e)\s+(?:um\s+)?lembrete\s*(?:de|para|:)?|adicion(?:a|ar|e)\s+(?:um\s+)?lembrete\s*(?:de|para|:)?|anot(?:a|ar|e)\s+(?:um\s+)?lembrete\s*(?:de|para|:)?|novo\s+lembrete\s*(?:de|para|:)?)\s*/i,
       '',
     )
     .trim();
 
   let dueDate: string | null = null;
   const norm = normalizeText(cleaned);
-  if (/\bamanha\b/.test(norm)) {
+  if (/\bdepois de amanha\b/.test(norm)) {
+    dueDate = addDays(t, 2);
+  } else if (/\bamanha\b/.test(norm)) {
     dueDate = addDays(t, 1);
   } else if (/\bhoje\b/.test(norm)) {
     dueDate = t;
   } else {
     const dmy = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(cleaned);
     if (dmy?.[1] && dmy[2]) {
-      const day = String(Number(dmy[1])).padStart(2, '0');
-      const month = String(Number(dmy[2])).padStart(2, '0');
-      const year = dmy[3] ? (dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]) : t.slice(0, 4);
-      dueDate = `${year}-${month}-${day}`;
+      const day = Number(dmy[1]);
+      const month = Number(dmy[2]);
+      const year = dmy[3]
+        ? Number(dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3])
+        : Number(t.slice(0, 4));
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        dueDate = clampDay(year, month, day);
+      }
+    } else {
+      const dayOnly = /\bdia\s+(\d{1,2})\b/.exec(norm);
+      if (dayOnly?.[1]) {
+        const day = Number(dayOnly[1]);
+        if (day >= 1 && day <= 31) {
+          const curDay = Number(t.slice(8, 10));
+          const targetYm = day < curDay ? addYearMonths(yearMonthOf(t), 1) : yearMonthOf(t);
+          const y = Number(targetYm.slice(0, 4));
+          const m = Number(targetYm.slice(5, 7));
+          dueDate = clampDay(y, m, day);
+        }
+      }
     }
   }
 
   const title = cleaned
-    .replace(/\b(amanh[aã]|hoje)\b/gi, '')
-    .replace(/\s+(em|no dia|dia)\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/gi, '')
+    .replace(/(^|\s)depois\s+de\s+amanh[aã](?=\s|$|[.,;:!?])/gi, ' ')
+    .replace(/(^|\s)(?:amanh[aã]|hoje)(?=\s|$|[.,;:!?])/gi, ' ')
+    .replace(/\b(?:em|no\s+dia|dia)\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/gi, ' ')
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
+    .replace(/\b(?:no\s+)?dia\s+\d{1,2}\b/gi, ' ')
+    .replace(/^(?:de|para|no|na|em|o|a)\s+/i, '')
+    .replace(/\s+(?:de|para|no|na|em)$/i, '')
     .replace(/\s+/g, ' ')
     .replace(/[.,;:]+$/, '')
     .trim();
 
   return {
     type: 'create_reminder',
-    title: (title || cleaned || text.trim()).slice(0, 200),
+    title: title ? title.charAt(0).toUpperCase() + title.slice(1, 199) : '',
     dueAt: dueDate ? `${dueDate}T09:00:00-03:00` : null,
     repeat: 'none',
   };
@@ -70,6 +113,25 @@ async function buildProposedActionReply(
 ): Promise<{ reply: string; proposedAction: AssistantProposedAction | null }> {
   if (actionType === 'reminder') {
     const reminder = parseReminderFromText(message, ctx.today);
+    if (reminder.type !== 'create_reminder') {
+      return { reply: 'Preparei o lembrete abaixo:', proposedAction: reminder };
+    }
+    if (!reminder.title) {
+      return {
+        reply:
+          'Claro! **O que deseja lembrar** e para quando?\n\n' +
+          'Você pode preencher direto no card abaixo ou responder aqui mesmo (ex.: *"Pagar a internet dia 10"*).',
+        proposedAction: reminder,
+      };
+    }
+    if (!reminder.dueAt) {
+      return {
+        reply:
+          `Preparei o lembrete **“${reminder.title}”**. Se quiser, informe a **data** no card abaixo ` +
+          'ou responda aqui (ex.: *"dia 10"* ou *"amanhã"*):',
+        proposedAction: reminder,
+      };
+    }
     return {
       reply:
         'Preparei este lembrete. Confira os dados abaixo e clique em **Criar lembrete** para salvar:',
@@ -77,7 +139,16 @@ async function buildProposedActionReply(
     };
   }
 
-  const { parsed } = await parseQuickEntryForSpace(ctx.db, ctx.spaceId, message, ctx.today, ctx.ai);
+  const { parsed } = await parseQuickEntryForSpace(
+    ctx.db,
+    ctx.spaceId,
+    message,
+    ctx.today,
+    ctx.ai,
+    {
+      skipAiIfAmountKnown: true,
+    },
+  );
   if (parsed.kind === 'loan_given' || parsed.kind === 'loan_received') {
     const label = parsed.kind === 'loan_given' ? 'empréstimo concedido' : 'empréstimo recebido';
     return {
@@ -86,9 +157,21 @@ async function buildProposedActionReply(
     };
   }
 
+  let reply =
+    'Preparei o lançamento abaixo. Confira ou ajuste os campos e clique em **Confirmar e salvar**:';
+  if (!parsed.amount) {
+    reply =
+      'Claro! **Qual foi o valor** e do que foi esse lançamento?\n\n' +
+      'Complete no card abaixo ou responda aqui (ex.: *"52,90 no mercado hoje pelo Nubank"*).';
+  } else if (!parsed.description && parsed.kind !== 'transfer') {
+    const shortDate = formatShortBrDate(parsed.date);
+    reply =
+      `Entendi **${formatBrl(parsed.amount)}** em **${shortDate}**. ` +
+      '**Do que foi esse lançamento?** Complete no card abaixo (ou responda aqui) e escolha a categoria se quiser antes de confirmar:';
+  }
+
   return {
-    reply:
-      'Preparei o lançamento abaixo. Confira ou ajuste os campos e clique em **Confirmar e salvar**:',
+    reply,
     proposedAction: {
       type: 'create_entry',
       kind: parsed.kind,
@@ -373,7 +456,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         ),
       )
       .orderBy(desc(aiConversations.updatedAt))
-      .limit(20);
+      .limit(30);
     return {
       items: rows.map((r) =>
         aiConversationSchema.parse({
@@ -384,6 +467,24 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         }),
       ),
     };
+  });
+
+  app.delete('/assistant/conversations', async (request): Promise<{ deleted: number }> => {
+    const spaceId = spaceIdOf(request);
+    const userId = currentUser(request).id;
+    const { keepId } = clearConversationsQuerySchema.parse(request.query ?? {});
+    const conditions = [
+      eq(aiConversations.spaceId, spaceId),
+      eq(aiConversations.userId, userId),
+      isNull(aiConversations.deletedAt),
+    ];
+    if (keepId) conditions.push(ne(aiConversations.id, keepId));
+    const removed = await db
+      .update(aiConversations)
+      .set({ deletedAt: new Date() })
+      .where(and(...conditions))
+      .returning({ id: aiConversations.id });
+    return { deleted: removed.length };
   });
 
   app.get('/assistant/conversations/:id', async (request): Promise<AiConversationDetail> => {
@@ -486,13 +587,29 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       toolsUsed: string[],
     ) => {
       if (!conversationId) return;
+      const userAt = new Date();
+      const assistantAt = new Date(userAt.getTime() + 1);
       await db.insert(aiMessages).values([
-        { conversationId, role: 'user', content: body.message, toolsUsed: [], mode: null },
-        { conversationId, role: 'assistant', content: reply, toolsUsed, mode },
+        {
+          conversationId,
+          role: 'user',
+          content: body.message,
+          toolsUsed: [],
+          mode: null,
+          createdAt: userAt,
+        },
+        {
+          conversationId,
+          role: 'assistant',
+          content: reply,
+          toolsUsed,
+          mode,
+          createdAt: assistantAt,
+        },
       ]);
       await db
         .update(aiConversations)
-        .set({ updatedAt: new Date() })
+        .set({ updatedAt: assistantAt })
         .where(eq(aiConversations.id, conversationId));
     };
 
@@ -510,7 +627,10 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
     }
 
     const t = today();
-    const classified = classifyAssistantInput(body.message);
+    const recentHistory = persistedHistory.length > 0 ? persistedHistory : body.history;
+    const lastTurn = recentHistory.at(-1);
+    const lastAssistantMessage = lastTurn?.role === 'assistant' ? lastTurn.content : undefined;
+    const classified = classifyAssistantInput(body.message, lastAssistantMessage);
 
     // Respostas instantâneas: segurança, fora de escopo e saudações (<5 ms, sem chamar o LLM).
     if (
@@ -711,13 +831,29 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       toolsUsed: string[],
     ) => {
       if (!conversationId) return;
+      const userAt = new Date();
+      const assistantAt = new Date(userAt.getTime() + 1);
       await db.insert(aiMessages).values([
-        { conversationId, role: 'user', content: body.message, toolsUsed: [], mode: null },
-        { conversationId, role: 'assistant', content: replyText, toolsUsed, mode },
+        {
+          conversationId,
+          role: 'user',
+          content: body.message,
+          toolsUsed: [],
+          mode: null,
+          createdAt: userAt,
+        },
+        {
+          conversationId,
+          role: 'assistant',
+          content: replyText,
+          toolsUsed,
+          mode,
+          createdAt: assistantAt,
+        },
       ]);
       await db
         .update(aiConversations)
-        .set({ updatedAt: new Date() })
+        .set({ updatedAt: assistantAt })
         .where(eq(aiConversations.id, conversationId));
     };
 
@@ -762,7 +898,10 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       }
 
       const t = today();
-      const classified = classifyAssistantInput(body.message);
+      const recentHistory = persistedHistory.length > 0 ? persistedHistory : body.history;
+      const lastTurn = recentHistory.at(-1);
+      const lastAssistantMessage = lastTurn?.role === 'assistant' ? lastTurn.content : undefined;
+      const classified = classifyAssistantInput(body.message, lastAssistantMessage);
 
       if (
         classified.kind === 'security_blocked' ||

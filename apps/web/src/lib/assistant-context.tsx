@@ -49,8 +49,10 @@ interface AssistantContextValue {
   loadConversation: (id: string) => Promise<void>;
   newConversation: () => void;
   deleteConversation: (id: string) => void;
+  clearHistory: () => void;
   updateActionStatus: (idx: number, status: 'saved' | 'cancelled') => void;
   deletingConv: boolean;
+  clearingHistory: boolean;
 }
 
 const AssistantContext = createContext<AssistantContextValue | null>(null);
@@ -169,6 +171,25 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }
       void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
       toast({ text: 'Conversa removida.' });
+    },
+  });
+
+  const clearHistoryMutation = useMutation({
+    mutationFn: () => {
+      const keepId = activeConvRef.current;
+      const qs = keepId ? `?keepId=${encodeURIComponent(keepId)}` : '';
+      return api<{ deleted: number }>(spacePath(spaceId, `/assistant/conversations${qs}`), {
+        method: 'DELETE',
+      });
+    },
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['ai-conversations', spaceId] });
+      toast({
+        text:
+          res.deleted > 0
+            ? `${res.deleted} ${res.deleted === 1 ? 'conversa antiga removida' : 'conversas antigas removidas'}.`
+            : 'Nenhuma conversa antiga para limpar.',
+      });
     },
   });
 
@@ -455,8 +476,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         loadConversation,
         newConversation,
         deleteConversation: (id) => deleteConvMutation.mutate(id),
+        clearHistory: () => clearHistoryMutation.mutate(),
         updateActionStatus,
         deletingConv: deleteConvMutation.isPending,
+        clearingHistory: clearHistoryMutation.isPending,
       }}
     >
       {children}

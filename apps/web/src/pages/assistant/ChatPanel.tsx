@@ -72,6 +72,21 @@ function formatTime(iso?: string) {
   return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
 
+export function formatConversationDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (sameDay(d, now)) return 'Hoje';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(d, yesterday)) return 'Ontem';
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
 export function ChatPanel({
   compact = false,
   hideConversationControls = false,
@@ -92,9 +107,11 @@ export function ChatPanel({
     loadConversation,
     newConversation,
     deleteConversation,
+    clearHistory,
     updateActionStatus,
     setWidgetOpen,
     deletingConv,
+    clearingHistory,
   } = useAssistant();
   const toast = useToast();
   const [input, setInput] = useState('');
@@ -183,38 +200,66 @@ export function ChatPanel({
                       Nenhuma conversa salva ainda.
                     </p>
                   ) : (
-                    <ul className="chat-history-popover__list">
-                      {conversations.map((c) => (
-                        <li key={c.id} className="chat-history-popover__item">
+                    <>
+                      <ul className="chat-history-popover__list">
+                        {conversations.map((c) => (
+                          <li key={c.id} className="chat-history-popover__item">
+                            <button
+                              type="button"
+                              className={
+                                c.id === activeConvId
+                                  ? 'chat-sidebar__btn chat-sidebar__btn--active'
+                                  : 'chat-sidebar__btn'
+                              }
+                              onClick={() => {
+                                void loadConversation(c.id);
+                                setHistoryOpen(false);
+                              }}
+                            >
+                              <span className="chat-conv-title">{c.title}</span>
+                              <span className="chat-conv-date">
+                                {formatConversationDate(c.updatedAt)}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`Excluir conversa ${c.title}`}
+                              disabled={deletingConv}
+                              onClick={() => {
+                                if (!window.confirm('Excluir esta conversa?')) return;
+                                deleteConversation(c.id);
+                              }}
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      {conversations.length > 1 && (
+                        <div className="chat-history-footer">
                           <button
                             type="button"
-                            className={
-                              c.id === activeConvId
-                                ? 'chat-sidebar__btn chat-sidebar__btn--active'
-                                : 'chat-sidebar__btn'
-                            }
+                            className="btn btn--ghost chat-clear-btn"
+                            disabled={clearingHistory}
                             onClick={() => {
-                              void loadConversation(c.id);
+                              if (
+                                !window.confirm(
+                                  'Limpar todas as conversas antigas (mantendo apenas a atual)?',
+                                )
+                              ) {
+                                return;
+                              }
+                              clearHistory();
                               setHistoryOpen(false);
                             }}
                           >
-                            {c.title}
+                            <Trash2 size={13} aria-hidden="true" />
+                            <span>{clearingHistory ? 'Limpando…' : 'Limpar antigas'}</span>
                           </button>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`Excluir conversa ${c.title}`}
-                            disabled={deletingConv}
-                            onClick={() => {
-                              if (!window.confirm('Excluir esta conversa?')) return;
-                              deleteConversation(c.id);
-                            }}
-                          >
-                            <Trash2 size={14} aria-hidden="true" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}

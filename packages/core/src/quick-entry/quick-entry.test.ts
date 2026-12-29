@@ -55,4 +55,21 @@ describe('parseQuickEntry (15.6)', () => {
     expect(inst.cardId).toBe('card-nu');
     expect(inst.categoryId).toBe('cat-casa');
   });
+
+  it('strips informal date phrases and matched account name without garbage description', () => {
+    const r = parseQuickEntry('Gastei 52,90 dia 27/12 no nubank', ctx);
+    expect(r.kind).toBe('expense');
+    expect(r.amount).toBe(5290);
+    expect(r.date).toBe('2026-12-27');
+    expect(r.accountId).toBe('acc-nu');
+    expect(r.description).toBe('');
+    expect(r.missingFields).toContain('description');
+
+    const tomorrow = parseQuickEntry('Paguei 80 de mercado amanhã no nubank', ctx);
+    expect(tomorrow.date).toBe('2026-12-30');
+    expect(tomorrow.description).toBe('Mercado');
+
+    const afterTomorrow = parseQuickEntry('Paguei 80 de mercado depois de amanhã no nubank', ctx);
+    expect(afterTomorrow.date).toBe('2026-12-31');
+  });
 });

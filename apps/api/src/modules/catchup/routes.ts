@@ -2,7 +2,7 @@ import { catchUpStatus, endOfMonth, type CatchUpInvoiceInput } from '@finapp/cor
 import { catchUpSettleBatchBodySchema, type CatchUpStatus } from '@finapp/shared';
 import { and, asc, eq, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { accounts, creditCards, transactions } from '../../db/schema';
+import { accounts, creditCards, invoices, transactions } from '../../db/schema';
 import { currentUser } from '../../plugins/auth';
 import { balancesFor } from '../accounts/service';
 import { cardLedger } from '../cards/service';
@@ -17,104 +17,169 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
     const t = today();
     const monthEnd = endOfMonth(t);
 
-    const [activeAccounts, activeCards, activityStats, overdueRows, variableRows] =
-      await Promise.all([
-        db
-          .select()
-          .from(accounts)
-          .where(
-            and(
-              eq(accounts.spaceId, spaceId),
-              isNull(accounts.deletedAt),
-              isNull(accounts.archivedAt),
-            ),
-          )
-          .orderBy(asc(accounts.createdAt)),
-        db
-          .select()
-          .from(creditCards)
-          .where(
-            and(
-              eq(creditCards.spaceId, spaceId),
-              isNull(creditCards.deletedAt),
-              isNull(creditCards.archivedAt),
-            ),
-          )
-          .orderBy(asc(creditCards.createdAt)),
-        db
-          .select({
-            accountId: transactions.accountId,
-            lastDate: sql<string | null>`max(${transactions.date})`,
-            count: sql<string>`count(*)`,
-          })
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.spaceId, spaceId),
-              eq(transactions.status, 'settled'),
-              isNotNull(transactions.accountId),
-              isNull(transactions.deletedAt),
-            ),
-          )
-          .groupBy(transactions.accountId),
-        db
-          .select({
-            id: transactions.id,
-            date: transactions.date,
-            type: transactions.type,
-            amount: transactions.amount,
-            description: transactions.description,
-            accountId: transactions.accountId,
-            estimated: transactions.estimated,
-            recurrenceId: transactions.recurrenceId,
-            debtInstallmentId: transactions.debtInstallmentId,
-          })
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.spaceId, spaceId),
-              eq(transactions.status, 'planned'),
-              isNotNull(transactions.accountId),
-              isNull(transactions.invoiceId),
-              lt(transactions.date, t),
-              inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
-              isNull(transactions.deletedAt),
-            ),
-          )
-          .orderBy(asc(transactions.date)),
-        db
-          .select({
-            id: transactions.id,
-            date: transactions.date,
-            type: transactions.type,
-            amount: transactions.amount,
-            description: transactions.description,
-            accountId: transactions.accountId,
-            estimated: transactions.estimated,
-            recurrenceId: transactions.recurrenceId,
-            debtInstallmentId: transactions.debtInstallmentId,
-          })
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.spaceId, spaceId),
-              eq(transactions.status, 'planned'),
-              eq(transactions.estimated, true),
-              isNotNull(transactions.accountId),
-              isNull(transactions.invoiceId),
-              lte(transactions.date, monthEnd),
-              inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
-              isNull(transactions.deletedAt),
-            ),
-          )
-          .orderBy(asc(transactions.date)),
-      ]);
+    const [
+      activeAccounts,
+      activeCards,
+      activityStats,
+      accountImportStats,
+      invoiceImportStats,
+      overdueRows,
+      variableRows,
+    ] = await Promise.all([
+      db
+        .select()
+        .from(accounts)
+        .where(
+          and(
+            eq(accounts.spaceId, spaceId),
+            isNull(accounts.deletedAt),
+            isNull(accounts.archivedAt),
+          ),
+        )
+        .orderBy(asc(accounts.createdAt)),
+      db
+        .select()
+        .from(creditCards)
+        .where(
+          and(
+            eq(creditCards.spaceId, spaceId),
+            isNull(creditCards.deletedAt),
+            isNull(creditCards.archivedAt),
+          ),
+        )
+        .orderBy(asc(creditCards.createdAt)),
+      db
+        .select({
+          accountId: transactions.accountId,
+          lastDate: sql<string | null>`max(${transactions.date})`,
+          count: sql<string>`count(*)`,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.status, 'settled'),
+            isNotNull(transactions.accountId),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .groupBy(transactions.accountId),
+      db
+        .select({
+          accountId: transactions.accountId,
+          lastImportedDate: sql<string | null>`max(${transactions.date})`,
+          lastImportedAt: sql<
+            string | null
+          >`to_char(max(${transactions.createdAt}) AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD')`,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNotNull(transactions.importKey),
+            isNotNull(transactions.accountId),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .groupBy(transactions.accountId),
+      db
+        .select({
+          cardId: invoices.cardId,
+          referenceMonth: invoices.referenceMonth,
+          count: sql<string>`count(*)`,
+          lastImportedAt: sql<
+            string | null
+          >`to_char(max(${transactions.createdAt}) AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD')`,
+        })
+        .from(transactions)
+        .innerJoin(invoices, eq(transactions.invoiceId, invoices.id))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNotNull(transactions.importKey),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .groupBy(invoices.cardId, invoices.referenceMonth),
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          type: transactions.type,
+          amount: transactions.amount,
+          description: transactions.description,
+          accountId: transactions.accountId,
+          estimated: transactions.estimated,
+          recurrenceId: transactions.recurrenceId,
+          debtInstallmentId: transactions.debtInstallmentId,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.status, 'planned'),
+            isNotNull(transactions.accountId),
+            isNull(transactions.invoiceId),
+            lt(transactions.date, t),
+            inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .orderBy(asc(transactions.date)),
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          type: transactions.type,
+          amount: transactions.amount,
+          description: transactions.description,
+          accountId: transactions.accountId,
+          estimated: transactions.estimated,
+          recurrenceId: transactions.recurrenceId,
+          debtInstallmentId: transactions.debtInstallmentId,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.status, 'planned'),
+            eq(transactions.estimated, true),
+            isNotNull(transactions.accountId),
+            isNull(transactions.invoiceId),
+            lte(transactions.date, monthEnd),
+            inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
+            isNull(transactions.deletedAt),
+          ),
+        )
+        .orderBy(asc(transactions.date)),
+    ]);
 
     const balances = await balancesFor(db, spaceId, activeAccounts, t, t);
     const statsMap = new Map(
       activityStats.flatMap((s) =>
         s.accountId ? [[s.accountId, { lastDate: s.lastDate, count: Number(s.count) }]] : [],
       ),
+    );
+    const accountImportMap = new Map(
+      accountImportStats.flatMap((s) =>
+        s.accountId
+          ? [
+              [
+                s.accountId,
+                {
+                  lastImportedDate: s.lastImportedDate,
+                  lastImportedAt: s.lastImportedAt,
+                },
+              ],
+            ]
+          : [],
+      ),
+    );
+    const invoiceImportMap = new Map(
+      invoiceImportStats.map((s) => [
+        `${s.cardId}:${s.referenceMonth}`,
+        { count: Number(s.count), lastImportedAt: s.lastImportedAt },
+      ]),
     );
     const accountNames = new Map(activeAccounts.map((a) => [a.id, a.name]));
 
@@ -131,6 +196,7 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
           row.remaining > 0 &&
           (row.status === 'closed' || row.status === 'overdue' || row.status === 'partial')
         ) {
+          const imp = invoiceImportMap.get(`${c.id}:${row.referenceMonth}`);
           unpaidInvoices.push({
             cardId: c.id,
             cardName: c.name,
@@ -142,6 +208,8 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
             paid: row.paid,
             remaining: row.remaining,
             paymentAccountId: c.paymentAccountId,
+            importedItemsCount: imp?.count ?? 0,
+            lastImportedAt: imp?.lastImportedAt ?? null,
           });
         }
       }
@@ -164,6 +232,7 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
       today: t,
       accounts: activeAccounts.map((a) => {
         const st = statsMap.get(a.id);
+        const imp = accountImportMap.get(a.id);
         return {
           id: a.id,
           name: a.name,
@@ -172,6 +241,8 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
           initialDate: a.initialDate,
           lastReconciledAt: a.lastReconciledAt,
           lastActivityDate: st?.lastDate ?? null,
+          lastImportedDate: imp?.lastImportedDate ?? null,
+          lastImportedAt: imp?.lastImportedAt ?? null,
           activityCount: st?.count ?? 0,
           includeInTotals: a.includeInTotals,
         };

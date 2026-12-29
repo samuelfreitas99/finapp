@@ -358,4 +358,87 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(txsAfter).toBe(txsBefore);
     expect(remsAfter).toHaveLength(0);
   });
+
+  it('handles informal partial entries, empty reminder prompts and multi-turn continuation', async () => {
+    aiEnabled = true;
+
+    const partial = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Gastei 52,90 dia 27/12 no Nubank A' },
+    });
+    expect(partial.statusCode).toBe(200);
+    const pJson = partial.json();
+    expect(pJson.proposedAction?.type).toBe('create_entry');
+    expect(pJson.proposedAction?.amount).toBe(5290);
+    expect(pJson.proposedAction?.date).toBe('2026-12-27');
+    expect(pJson.proposedAction?.description).toBe('');
+    expect(pJson.reply).toContain('Do que foi esse lançamento');
+
+    const askRem = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Crie um lembrete' },
+    });
+    expect(askRem.statusCode).toBe(200);
+    const r1 = askRem.json();
+    expect(r1.proposedAction?.type).toBe('create_reminder');
+    expect(r1.proposedAction?.title).toBe('');
+    expect(r1.proposedAction?.dueAt).toBeNull();
+    expect(r1.reply).toContain('O que deseja lembrar');
+
+    // Continuação multi-turno usando conversationId persistido.
+    const followRem = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { conversationId: r1.conversationId, message: 'Pagar a internet dia 10' },
+    });
+    expect(followRem.statusCode).toBe(200);
+    const r2 = followRem.json();
+    expect(r2.proposedAction?.type).toBe('create_reminder');
+    expect(r2.proposedAction?.title.toLowerCase()).toContain('pagar a internet');
+    // today é 2026-12-20, então "dia 10" rola para 2027-01-10.
+    expect(r2.proposedAction?.dueAt).toBe('2027-01-10T09:00:00-03:00');
+  });
+
+  it('clears old conversations while keeping the active conversation', async () => {
+    aiEnabled = false;
+    const c1 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'Conversa antiga 1' },
+      })
+    ).json().conversationId as string;
+    const c2 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'Conversa atual 2' },
+      })
+    ).json().conversationId as string;
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/spaces/${spaceA}/assistant/conversations?keepId=${c2}`,
+      headers: { cookie: cookieA, origin: appUrl },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().deleted).toBeGreaterThanOrEqual(1);
+
+    const list = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations`,
+        headers: { cookie: cookieA },
+      })
+    ).json().items as { id: string }[];
+    expect(list.map((c) => c.id)).toEqual([c2]);
+    expect(list.some((c) => c.id === c1)).toBe(false);
+  });
 });
