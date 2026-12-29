@@ -111,10 +111,7 @@ describe('classifyStatementLine (12.1)', () => {
     ).toMatchObject({ kind: 'reimbursement' });
 
     expect(
-      classifyStatementLine(
-        { description: 'Estorno compra cancelada', amount: 2249 },
-        accountCtx,
-      ),
+      classifyStatementLine({ description: 'Estorno compra cancelada', amount: 2249 }, accountCtx),
     ).toMatchObject({ kind: 'refund' });
 
     expect(

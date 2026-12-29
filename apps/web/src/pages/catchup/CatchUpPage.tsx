@@ -6,9 +6,12 @@ import {
   FileUp,
   Landmark,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { api, spacePath } from '../../lib/api';
+import { useSpaceId } from '../../lib/queries';
 import { BalanceCheckCard } from '../../components/BalanceCheckCard';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
@@ -451,10 +454,27 @@ export function CatchUpPage() {
   const setStep = (next: number) => setSearchParams({ passo: String(next) }, { replace: true });
 
   const toast = useToast();
+  const spaceId = useSpaceId();
   const { hidden } = useHiddenValues();
   const catchUp = useCatchUp();
   const accountsQuery = useAccounts();
   const batchSettle = useCatchUpSettleBatch();
+  const [aiTip, setAiTip] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+
+  const askAiGuide = async () => {
+    setAiLoading(true);
+    try {
+      const res = await api<{ source: string; summary: string }>(
+        spacePath(spaceId, '/catch-up/summary-ai'),
+      );
+      setAiTip(res.summary);
+    } catch {
+      toast({ text: 'Não foi possível gerar a orientação agora.' });
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   if (catchUp.isPending) {
     return (
@@ -524,6 +544,22 @@ export function CatchUpPage() {
               <strong>{data.variableEntries.length}</strong>
             </button>
           </div>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={aiLoading}
+              onClick={() => void askAiGuide()}
+            >
+              <Sparkles size={16} aria-hidden="true" />
+              {aiLoading ? 'Analisando…' : 'Orientação da IA sobre o que falta'}
+            </button>
+          </div>
+          {aiTip && (
+            <p className="alert" role="status">
+              {aiTip}
+            </p>
+          )}
         </section>
       )}
 

@@ -185,4 +185,49 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(downRes.statusCode).toBe(200);
     expect(downRes.json().mode).toBe('unavailable');
   });
+
+  it('persists conversations per user and blocks cross-user access (18.2)', async () => {
+    aiEnabled = false;
+    const first = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Minha primeira pergunta salva' },
+    });
+    expect(first.statusCode).toBe(200);
+    const convId = first.json().conversationId as string;
+    expect(convId).toBeTruthy();
+
+    const listA = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(listA.items.some((c: { id: string }) => c.id === convId)).toBe(true);
+
+    const detailA = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations/${convId}`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(detailA.messages).toHaveLength(2);
+
+    const cross = await app.inject({
+      method: 'GET',
+      url: `/api/spaces/${spaceA}/assistant/conversations/${convId}`,
+      headers: { cookie: cookieB },
+    });
+    expect(cross.statusCode).toBe(404);
+
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/api/spaces/${spaceA}/assistant/conversations/${convId}`,
+      headers: { cookie: cookieA, origin: appUrl },
+    });
+    expect(del.statusCode).toBe(204);
+  });
 });
