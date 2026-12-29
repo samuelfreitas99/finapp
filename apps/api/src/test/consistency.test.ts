@@ -204,5 +204,13 @@ describe.skipIf(!testDatabaseUrl)('consistency across screens (integration)', ()
     const novHome = (await api('GET', '/dashboard?month=2026-11')).json();
     expect(novHome.forecastBalance).toBe(proj.months[1].closingBalance);
     expect(novHome.toPay).toBe(proj.months[1].committed + proj.months[1].otherExpenses);
+
+    // 14.1: Saídas do mês e top categorias no Início batem exatamente com Relatórios (competência).
+    const octReport = (await api('GET', '/reports/by-category?from=2026-10&to=2026-10')).json();
+    expect(home.expense.settled).toBe(octReport.total);
+    expect(home.topCategories.reduce((s: number, c: { amount: number }) => s + c.amount, 0)).toBe(
+      octReport.total,
+    );
+    expect(home.lowestBalance60d.balance).toBeLessThanOrEqual(home.forecastBalance);
   });
 });

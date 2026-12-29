@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyPlannedTransfer,
   coverageGaps,
+  lowestProjectedBalance,
   projectCashFlow,
   type ProjectionEntry,
 } from './index';
@@ -208,5 +209,22 @@ describe('coverageGaps (13.3)', () => {
         suggestedSourceAccountName: 'Nubank',
       },
     ]);
+  });
+});
+
+describe('lowestProjectedBalance (14.1)', () => {
+  it('finds the lowest balance day within 60 days even when later income recovers it', () => {
+    const out = lowestProjectedBalance(
+      100000,
+      [
+        { date: '2026-10-10', amount: 20000, kind: 'fixed_expense' }, // vencido -> cai hoje (15/10)
+        { date: '2026-10-12', amount: 50000, kind: 'income' }, // receita vencida -> ignorada
+        { date: '2026-10-20', amount: 110000, kind: 'invoice' }, // 100k - 20k - 110k = -30k
+        { date: '2026-11-05', amount: 300000, kind: 'income' }, // recupera para +270k
+        { date: '2027-01-10', amount: 500000, kind: 'invoice' }, // fora de 60 dias
+      ],
+      { today: '2026-10-15', horizonDays: 60 },
+    );
+    expect(out).toEqual({ date: '2026-10-20', balance: -30000 });
   });
 });
