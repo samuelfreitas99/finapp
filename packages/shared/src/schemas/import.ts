@@ -259,6 +259,8 @@ export const importCommitBodySchema = z
             .object({
               kind: z.enum(['reimbursement', 'third_party', 'loan_given', 'loan_received']),
               reimbursesTransactionId: z.uuid().nullish(),
+              /** Vincula o reembolso a uma despesa que está sendo importada neste mesmo extrato. */
+              reimbursesImportKey: z.string().min(1).max(300).nullish(),
               linkedTransactionId: z.uuid().nullish(),
               contactId: z.uuid().nullish(),
             })
@@ -272,6 +274,11 @@ export const importCommitBodySchema = z
      * item mais antigo e o saldo inicial é recalculado para o saldo de hoje não mudar.
      */
     extendStart: z.boolean().default(false),
+    /**
+     * Conta de destino/origem em transferências: se a transferência for anterior à data inicial
+     * da contraparte (ex.: caixinha recém-criada), recua a data inicial dela.
+     */
+    extendCounterpartStart: z.boolean().default(false),
     /** Saldo do extrato (ex.: `<LEDGERBAL>` do OFX) para conferência pós-importação (12.5). */
     statementBalance: z
       .object({

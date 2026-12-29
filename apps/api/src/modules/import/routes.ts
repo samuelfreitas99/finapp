@@ -1021,6 +1021,9 @@ export function importRoutes(
       }
       kindOf.set(id, c.kind);
     }
+    const expenseImportKeys = new Set(
+      body.items.filter((i) => i.type === 'expense').map((i) => i.importKey),
+    );
     for (const item of body.items) {
       if (item.transferAccountId) {
         if (target.kind !== 'account') {
@@ -1029,7 +1032,14 @@ export function importRoutes(
         if (item.transferAccountId === target.account.id) {
           throw badRequest('invalid_transfer', 'A conta de destino deve ser diferente da origem.');
         }
-        await accountForEntry(db, spaceId, item.transferAccountId, item.date);
+        if (body.extendCounterpartStart) {
+          const dest = await findAccount(db, spaceId, item.transferAccountId);
+          if (dest.archivedAt) {
+            throw badRequest('account_archived', `A conta "${dest.name}" está arquivada.`);
+          }
+        } else {
+          await accountForEntry(db, spaceId, item.transferAccountId, item.date);
+        }
       }
       if (item.invoicePaymentTarget) {
         if (target.kind !== 'account' || item.type !== 'expense') {
@@ -1041,6 +1051,20 @@ export function importRoutes(
         await findCard(db, spaceId, item.invoicePaymentTarget.cardId);
       }
       if (item.specialAction) {
+        if (item.specialAction.reimbursesImportKey) {
+          if (item.specialAction.kind !== 'reimbursement' || item.type !== 'income') {
+            throw badRequest(
+              'invalid_reimbursement',
+              'Reembolso precisa ser uma entrada vinculada a uma despesa.',
+            );
+          }
+          if (!expenseImportKeys.has(item.specialAction.reimbursesImportKey)) {
+            throw badRequest(
+              'invalid_reimbursement',
+              'Despesa original do reembolso não está selecionada neste extrato.',
+            );
+          }
+        }
         if (item.specialAction.reimbursesTransactionId) {
           const [orig] = await db
             .select({ id: transactions.id, type: transactions.type })
@@ -1127,9 +1151,11 @@ export function importRoutes(
     const t = today();
 
     // Itens que são um lançamento existente: confirma o previsto ou liga o feito à mão.
+    const txIdByImportKey = new Map<string, string>();
     let confirmed = 0;
     let linked = 0;
     for (const item of usable.filter((i) => i.matchId)) {
+      txIdByImportKey.set(item.importKey, item.matchId as string);
       await db.transaction(async (tx) => {
         const [row] = await tx
           .select()
@@ -1451,6 +1477,57 @@ export function importRoutes(
     }
 
     if (transferItems.length && target.kind === 'account') {
+      if (body.extendCounterpartStart) {
+        const existingTransferKeys = new Set(
+          (
+            await db
+              .select({ key: transactions.importKey })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.accountId, target.account.id),
+                  inArray(
+                    transactions.importKey,
+                    transferItems.map((i) => i.importKey),
+                  ),
+                ),
+              )
+          ).flatMap((r) => (r.key ? [r.key] : [])),
+        );
+        const byCounterpart = new Map<string, typeof transferItems>();
+        for (const item of transferItems) {
+          if (existingTransferKeys.has(item.importKey)) continue;
+          const destId = item.transferAccountId as string;
+          const list = byCounterpart.get(destId) ?? [];
+          list.push(item);
+          byCounterpart.set(destId, list);
+        }
+        for (const [counterpartId, itemsForCounterpart] of byCounterpart) {
+          const counterpart = await findAccount(db, spaceId, counterpartId);
+          const earlier = itemsForCounterpart.filter((i) => i.date < counterpart.initialDate);
+          if (earlier.length === 0) continue;
+          const earliestDate = earlier.map((i) => i.date).sort()[0] as string;
+          const [existingTx] = await db
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(and(eq(transactions.accountId, counterpart.id), isNull(transactions.deletedAt)))
+            .limit(1);
+          const effect = earlier.reduce(
+            (s, i) => s + (i.type === 'expense' ? i.amount : -i.amount),
+            0,
+          );
+          // Caixinha recém-criada (saldo inicial 0 e sem lançamentos): mantém saldo inicial 0
+          // para que os depósitos componham o saldo guardado. Conta já usada: preserva saldo atual.
+          const nextInitialBalance =
+            counterpart.initialBalance === 0 && !existingTx
+              ? 0
+              : counterpart.initialBalance - effect;
+          await db
+            .update(accounts)
+            .set({ initialDate: earliestDate, initialBalance: nextInitialBalance })
+            .where(eq(accounts.id, counterpart.id));
+        }
+      }
       const transferCatId = await systemCategoryId(db, spaceId, 'transfer');
       for (const item of transferItems) {
         const counterpartId = item.transferAccountId as string;
@@ -1583,8 +1660,15 @@ export function importRoutes(
       ? await systemCategoryId(db, spaceId, 'third_party')
       : null;
 
-    for (let start = 0; start < regularItems.length; start += 200) {
-      const chunk = regularItems.slice(start, start + 200);
+    const firstPassRegular = regularItems.filter((i) => !i.specialAction?.reimbursesImportKey);
+    const deferredReimbursements = regularItems.filter((i) =>
+      Boolean(i.specialAction?.reimbursesImportKey),
+    );
+
+    const insertRegularChunk = async (
+      chunk: typeof regularItems,
+      resolveReimbursesId: (item: (typeof regularItems)[number]) => string | null,
+    ) => {
       const inserted = await db
         .insert(transactions)
         .values(
@@ -1605,9 +1689,7 @@ export function importRoutes(
               description: i.description,
               categoryId: resolvedCategoryId,
               reimbursesTransactionId:
-                specialKind === 'reimbursement'
-                  ? (i.specialAction?.reimbursesTransactionId ?? null)
-                  : null,
+                specialKind === 'reimbursement' ? resolveReimbursesId(i) : null,
               linkedTransactionId:
                 specialKind === 'third_party'
                   ? (i.specialAction?.linkedTransactionId ?? null)
@@ -1623,8 +1705,55 @@ export function importRoutes(
           }),
         )
         .onConflictDoNothing()
-        .returning({ id: transactions.id });
+        .returning({ id: transactions.id, importKey: transactions.importKey });
+      for (const row of inserted) {
+        if (row.importKey) txIdByImportKey.set(row.importKey, row.id);
+      }
       created += inserted.length;
+    };
+
+    for (let start = 0; start < firstPassRegular.length; start += 200) {
+      const chunk = firstPassRegular.slice(start, start + 200);
+      await insertRegularChunk(chunk, (i) => i.specialAction?.reimbursesTransactionId ?? null);
+    }
+
+    if (deferredReimbursements.length > 0) {
+      const missingKeys = [
+        ...new Set(
+          deferredReimbursements
+            .map((i) => i.specialAction?.reimbursesImportKey)
+            .filter((k): k is string => Boolean(k && !txIdByImportKey.has(k))),
+        ),
+      ];
+      if (missingKeys.length > 0) {
+        const existingExpenses = await db
+          .select({ id: transactions.id, importKey: transactions.importKey })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.spaceId, spaceId),
+              target.kind === 'account'
+                ? eq(transactions.accountId, target.account.id)
+                : eq(transactions.cardId, target.card.id),
+              inArray(transactions.importKey, missingKeys),
+              isNull(transactions.deletedAt),
+            ),
+          );
+        for (const row of existingExpenses) {
+          if (row.importKey) txIdByImportKey.set(row.importKey, row.id);
+        }
+      }
+      for (let start = 0; start < deferredReimbursements.length; start += 200) {
+        const chunk = deferredReimbursements.slice(start, start + 200);
+        await insertRegularChunk(chunk, (i) => {
+          const key = i.specialAction?.reimbursesImportKey;
+          return (
+            (key ? txIdByImportKey.get(key) : null) ??
+            i.specialAction?.reimbursesTransactionId ??
+            null
+          );
+        });
+      }
     }
 
     let rulesCreated = 0;
