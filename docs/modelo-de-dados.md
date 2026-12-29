@@ -24,7 +24,7 @@ Regras detalhadas em `regras-de-negocio.md`.
 ## Cadastros
 | Tabela | Colunas principais |
 |---|---|
-| `accounts` | id, space_id, name, type (`checking`/`savings`/`cash`/`investment`/`benefit`/`wallet`), initial_balance, initial_date, color, icon, include_in_totals, archived_at, owner_user_id (no espaço compartilhado: de quem é), bank_code, account_hint (migração 0024), last_reconciled_at, last_reconciled_balance (migração 0025) |
+| `accounts` | id, space_id, name, type (`checking`/`savings`/`cash`/`investment`/`benefit`/`wallet`), initial_balance, initial_date, color, icon, include_in_totals, archived_at, owner_user_id (no espaço compartilhado: de quem é), bank_code, account_hint (migração 0024), last_reconciled_at, last_reconciled_balance (migração 0025), parent_account_id (caixinha dentro da conta, um nível; migração 0028) |
 | `credit_cards` | id, space_id, name, brand (`visa`/`mastercard`/`elo`/`amex`/`hipercard`/`other`), limit_amount (≥0), closing_day e due_day (1–31), closing_day_goes_to_next (padrão true), payment_account_id, color, archived_at, parent_card_id (adicional) |
 | `categories` | id, space_id, name, kind (`income`/`expense`), parent_id, icon, color, is_system, system_key (`invoice_payment`/`adjustment`/`transfer`/`loan`, único por espaço: identifica as técnicas), archived_at |
 | `category_rules` | id, space_id, pattern (normalizado: sem acento, minúsculas; único por espaço), category_id, deleted_at |
@@ -62,7 +62,7 @@ Itens da fatura = `transactions` com `invoice_id` (e `card_id`). Total da fatura
 | Tabela | Colunas principais |
 |---|---|
 | `budgets` | id, space_id, category_id (despesa, categoria principal), month (`YYYY-MM`, null = todo mês; único por categoria+mês), amount, rollover, deleted_at |
-| `goals` | id, space_id, name, target_amount, target_date (opcional), account_id (opcional, só informativo), archived_at, deleted_at |
+| `goals` | id, space_id, name, target_amount, target_date (opcional), account_id (opcional), track_account_balance (boolean: quando true o guardado acompanha o saldo da caixinha/conta; migração 0028), archived_at, deleted_at |
 | `goal_deposits` | id, space_id, goal_id, amount (com sinal, ≠0), date, note, created_by, deleted_at: o guardado da meta é a soma |
 
 ## Divisão (casal) e racha

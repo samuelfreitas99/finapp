@@ -210,7 +210,10 @@ export function ImportPage() {
           setLines(
             data.rows.map((r) => {
               const isOwnTransfer =
-                !isCard && !r.match && r.classification?.kind === 'own_transfer';
+                !isCard &&
+                !r.match &&
+                (r.classification?.kind === 'own_transfer' ||
+                  r.classification?.kind === 'reserve_move');
               const invCand = !isCard && !r.match ? r.classification?.invoiceCandidate : null;
               const shifted = isCard && !r.match ? r.classification?.shiftedPlan : null;
               const detectedInst =
@@ -263,7 +266,15 @@ export function ImportPage() {
     [chosen],
   );
   const otherAccounts = useMemo(
-    () => (accounts.data ?? []).filter((a) => a.id !== targetId),
+    () =>
+      (accounts.data ?? [])
+        .filter((a) => a.id !== targetId)
+        // Caixinhas da conta selecionada aparecem primeiro para `reserve_move`.
+        .sort((a, b) => {
+          const aPocket = a.parentAccountId === targetId ? 0 : 1;
+          const bPocket = b.parentAccountId === targetId ? 0 : 1;
+          return aPocket - bPocket;
+        }),
     [accounts.data, targetId],
   );
   const totals = useMemo(() => {
@@ -661,20 +672,35 @@ export function ImportPage() {
                       onChange={(e) => update(i, { transferAccountId: e.target.value })}
                     >
                       <option value="">
-                        {l.type === 'expense'
-                          ? 'Transferência para qual conta?'
-                          : 'Transferência de qual conta?'}
+                        {l.classification?.kind === 'reserve_move'
+                          ? l.type === 'expense'
+                            ? 'Guardar em qual caixinha?'
+                            : 'Resgatar de qual caixinha?'
+                          : l.type === 'expense'
+                            ? 'Transferência para qual conta?'
+                            : 'Transferência de qual conta?'}
                       </option>
                       {otherAccounts.map((a) => (
                         <option key={a.id} value={a.id}>
-                          Transferência {l.type === 'expense' ? 'para' : 'de'} {a.name}
+                          {a.parentAccountId === targetId
+                            ? `Caixinha: ${a.name}`
+                            : `Transferência ${l.type === 'expense' ? 'para' : 'de'} ${a.name}`}
                         </option>
                       ))}
                     </select>
                     <div className="form-actions">
                       {!l.transferAccountId && (
-                        <Link to="/contas/nova" className="btn btn--ghost">
-                          Cadastrar conta
+                        <Link
+                          to={
+                            l.classification?.kind === 'reserve_move'
+                              ? `/contas/nova?mae=${targetId}`
+                              : '/contas/nova'
+                          }
+                          className="btn btn--ghost"
+                        >
+                          {l.classification?.kind === 'reserve_move'
+                            ? 'Nova caixinha'
+                            : 'Cadastrar conta'}
                         </Link>
                       )}
                       <button

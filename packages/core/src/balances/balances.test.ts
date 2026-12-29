@@ -3,6 +3,7 @@ import { todayIn } from '../dates';
 import {
   accountBalance,
   adjustmentAmount,
+  aggregateAccountBalances,
   monthFlow,
   signedAmount,
   type LedgerEntry,
@@ -79,5 +80,18 @@ describe('monthFlow (RN 1)', () => {
       income: { settled: 500000, planned: 100000 },
       expense: { settled: 4590, planned: 150000 },
     });
+  });
+});
+
+describe('aggregateAccountBalances (13.1)', () => {
+  it('sums active child pockets into parent reservedBalance and totalBalance', () => {
+    const map = aggregateAccountBalances([
+      { id: 'nu', parentAccountId: null, balance: 100000 },
+      { id: 'p1', parentAccountId: 'nu', balance: 50000 },
+      { id: 'p2', parentAccountId: 'nu', balance: 25000 },
+      { id: 'p3', parentAccountId: 'nu', balance: 10000, archived: true },
+    ]);
+    expect(map.get('nu')).toEqual({ reservedBalance: 75000, totalBalance: 175000 });
+    expect(map.get('p1')).toEqual({ reservedBalance: 0, totalBalance: 50000 });
   });
 });

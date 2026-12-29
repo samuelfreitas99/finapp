@@ -44,11 +44,15 @@ async function toGoals(db: Db, spaceId: string, rows: GoalRow[], today: string):
     : [];
   const balances = await balancesFor(db, spaceId, accountRows, today, today);
   const nameOf = new Map(accountRows.map((a) => [a.id, a.name]));
-  // Reservado numa conta: o guardado de todas as metas ativas dela (não só das listadas).
+  // Reservado numa conta: o guardado das metas em modo cofrinho (não inclui as que acompanham o saldo).
   const reserved = new Map<string, number>();
   if (accountIds.length) {
     const sameAccount = await db
-      .select({ id: goals.id, accountId: goals.accountId })
+      .select({
+        id: goals.id,
+        accountId: goals.accountId,
+        trackAccountBalance: goals.trackAccountBalance,
+      })
       .from(goals)
       .where(
         and(
@@ -58,32 +62,40 @@ async function toGoals(db: Db, spaceId: string, rows: GoalRow[], today: string):
           isNull(goals.archivedAt),
         ),
       );
+    const manualGoals = sameAccount.filter((g) => !g.trackAccountBalance);
     const all = await savedByGoal(
       db,
-      sameAccount.map((g) => g.id),
+      manualGoals.map((g) => g.id),
     );
-    for (const g of sameAccount) {
+    for (const g of manualGoals) {
       if (!g.accountId) continue;
       reserved.set(g.accountId, (reserved.get(g.accountId) ?? 0) + (all.get(g.id) ?? 0));
     }
   }
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    targetAmount: r.targetAmount,
-    targetDate: r.targetDate,
-    accountId: r.accountId,
-    accountName: r.accountId ? (nameOf.get(r.accountId) ?? null) : null,
-    accountBalance: r.accountId ? (balances.get(r.accountId)?.current ?? 0) : null,
-    reservedInAccount: r.accountId ? (reserved.get(r.accountId) ?? 0) : null,
-    archived: r.archivedAt !== null,
-    ...goalProgress({
+  return rows.map((r) => {
+    const accBal = r.accountId ? (balances.get(r.accountId)?.current ?? 0) : null;
+    const effectiveSaved =
+      r.trackAccountBalance && accBal !== null ? Math.max(0, accBal) : (saved.get(r.id) ?? 0);
+    return {
+      id: r.id,
+      name: r.name,
       targetAmount: r.targetAmount,
-      saved: saved.get(r.id) ?? 0,
       targetDate: r.targetDate,
-      today,
-    }),
-  }));
+      accountId: r.accountId,
+      accountName: r.accountId ? (nameOf.get(r.accountId) ?? null) : null,
+      trackAccountBalance: r.trackAccountBalance,
+      accountBalance: accBal,
+      reservedInAccount:
+        r.accountId && !r.trackAccountBalance ? (reserved.get(r.accountId) ?? 0) : null,
+      archived: r.archivedAt !== null,
+      ...goalProgress({
+        targetAmount: r.targetAmount,
+        saved: effectiveSaved,
+        targetDate: r.targetDate,
+        today,
+      }),
+    };
+  });
 }
 
 /** Metas de poupança em estilo cofrinho, com aporte mensal sugerido. @see RN 8 */
@@ -115,6 +127,12 @@ export function goalRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
   app.post('/goals', async (request, reply) => {
     const spaceId = spaceIdOf(request);
     const body = createGoalBodySchema.parse(request.body ?? {});
+    if (body.trackAccountBalance && !body.accountId) {
+      throw badRequest(
+        'goal_missing_account',
+        'Escolha a caixinha ou conta cujo saldo esta meta deve acompanhar.',
+      );
+    }
     if (body.accountId) await findAccount(db, spaceId, body.accountId);
     const userId = currentUser(request).id;
     const row = await db.transaction(async (tx) => {
@@ -126,11 +144,12 @@ export function goalRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
           targetAmount: body.targetAmount,
           targetDate: body.targetDate ?? null,
           accountId: body.accountId ?? null,
+          trackAccountBalance: body.trackAccountBalance,
           createdBy: userId,
         })
         .returning();
       if (!g) throw new Error('falha ao criar meta');
-      if (body.savedAmount > 0) {
+      if (!body.trackAccountBalance && body.savedAmount > 0) {
         await tx.insert(goalDeposits).values({
           spaceId,
           goalId: g.id,
@@ -150,11 +169,23 @@ export function goalRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     const body = updateGoalBodySchema.parse(request.body ?? {});
     const current = await find(spaceId, id);
     if (body.accountId) await findAccount(db, spaceId, body.accountId);
+    const nextAccountId = body.accountId !== undefined ? body.accountId : current.accountId;
+    const nextTrack =
+      body.trackAccountBalance !== undefined
+        ? body.trackAccountBalance
+        : current.trackAccountBalance;
+    if (nextTrack && !nextAccountId) {
+      throw badRequest(
+        'goal_missing_account',
+        'Escolha a caixinha ou conta cujo saldo esta meta deve acompanhar.',
+      );
+    }
     const set: Partial<typeof goals.$inferInsert> = {};
     if (body.name !== undefined) set.name = body.name;
     if (body.targetAmount !== undefined) set.targetAmount = body.targetAmount;
     if (body.targetDate !== undefined) set.targetDate = body.targetDate;
     if (body.accountId !== undefined) set.accountId = body.accountId;
+    if (body.trackAccountBalance !== undefined) set.trackAccountBalance = body.trackAccountBalance;
     if (body.archived !== undefined) set.archivedAt = body.archived ? new Date() : null;
     if (Object.keys(set).length === 0) return one(spaceId, current);
     const [row] = await db.update(goals).set(set).where(eq(goals.id, id)).returning();
@@ -169,6 +200,12 @@ export function goalRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     const current = await find(spaceId, id);
     if (current.archivedAt)
       throw badRequest('goal_archived', 'A meta está arquivada. Reabra para mexer.');
+    if (current.trackAccountBalance) {
+      throw badRequest(
+        'goal_tracks_account',
+        'Esta meta acompanha o saldo da caixinha: faça uma transferência em Contas para guardar ou resgatar.',
+      );
+    }
     const saved = (await savedByGoal(db, [id])).get(id) ?? 0;
     if (saved + body.amount < 0) {
       throw badRequest('goal_negative', 'A retirada é maior que o valor guardado.');

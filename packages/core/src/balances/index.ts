@@ -97,3 +97,42 @@ export function monthFlow(
   }
   return flow;
 }
+
+export interface AccountPocketSummary {
+  /** Soma dos saldos das caixinhas (filhas ativas) desta conta; 0 para caixinhas ou contas sem filhas. */
+  reservedBalance: Cents;
+  /** Saldo próprio + saldo das caixinhas (`balance + reservedBalance`). */
+  totalBalance: Cents;
+}
+
+/**
+ * Calcula `reservedBalance` e `totalBalance` de contas-mãe com caixinhas (13.1, ADR-023).
+ * O total do espaço continua somando só o `balance` próprio de cada conta para nunca contar em dobro.
+ */
+export function aggregateAccountBalances(
+  accounts: readonly {
+    id: string;
+    parentAccountId: string | null;
+    balance: Cents;
+    archived?: boolean;
+  }[],
+): Map<string, AccountPocketSummary> {
+  const reservedByParent = new Map<string, Cents>();
+  for (const a of accounts) {
+    if (a.parentAccountId && !a.archived) {
+      reservedByParent.set(
+        a.parentAccountId,
+        (reservedByParent.get(a.parentAccountId) ?? 0) + a.balance,
+      );
+    }
+  }
+  const out = new Map<string, AccountPocketSummary>();
+  for (const a of accounts) {
+    const reservedBalance = reservedByParent.get(a.id) ?? 0;
+    out.set(a.id, {
+      reservedBalance,
+      totalBalance: a.balance + reservedBalance,
+    });
+  }
+  return out;
+}

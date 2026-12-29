@@ -53,10 +53,19 @@ export const accounts = pgTable(
     lastReconciledAt: date('last_reconciled_at', { mode: 'string' }),
     /** Saldo conferido na data acima, em centavos. */
     lastReconciledBalance: bigint('last_reconciled_balance', { mode: 'number' }),
+    /** Conta-mãe quando esta conta é uma caixinha/cofrinho dentro dela (13.1, um nível). */
+    parentAccountId: uuid('parent_account_id').references((): AnyPgColumn => accounts.id, {
+      onDelete: 'restrict',
+    }),
   },
   (t) => [
     index('accounts_space_idx').on(t.spaceId, t.deletedAt),
+    index('accounts_parent_idx').on(t.parentAccountId),
     check('accounts_type_check', inList(t.type, ACCOUNT_TYPES)),
+    check(
+      'accounts_parent_not_self_check',
+      sql`${t.parentAccountId} is null or ${t.parentAccountId} <> ${t.id}`,
+    ),
   ],
 );
 

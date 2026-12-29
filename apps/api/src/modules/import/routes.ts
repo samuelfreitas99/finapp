@@ -347,6 +347,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
                   name: accounts.name,
                   bankCode: accounts.bankCode,
                   accountHint: accounts.accountHint,
+                  parentAccountId: accounts.parentAccountId,
                 })
                 .from(accounts)
                 .where(
@@ -393,6 +394,54 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           },
         ),
       );
+
+      // Para `reserve_move` em extrato de conta, tenta identificar a caixinha (nome, histórico ou única; 13.1).
+      if (target.kind === 'account' && classifications.some((c) => c.kind === 'reserve_move')) {
+        const pockets = spaceAccounts.filter((a) => a.parentAccountId === target.account.id);
+        if (pockets.length > 0) {
+          const pocketIds = new Set(pockets.map((p) => p.id));
+          for (let i = 0; i < classifications.length; i++) {
+            const c = classifications[i];
+            const entry = parsed.entries[i];
+            if (!c || !entry || c.kind !== 'reserve_move' || c.hints.targetAccountId) continue;
+            const norm = normalizeText(entry.description);
+            const byName = pockets.find(
+              (p) =>
+                (p.name.length >= 3 && norm.includes(normalizeText(p.name))) ||
+                (p.accountHint &&
+                  p.accountHint.length >= 3 &&
+                  norm.includes(normalizeText(p.accountHint))),
+            );
+            if (byName) {
+              c.hints.targetAccountId = byName.id;
+              continue;
+            }
+            // Histórico: transferência anterior semelhante desta conta para uma de suas caixinhas.
+            const hist = await db.execute(sql`
+              SELECT t2.account_id AS "pocketId"
+              FROM transactions t1
+              INNER JOIN transactions t2
+                ON t2.transfer_id = t1.transfer_id AND t2.id <> t1.id
+              WHERE t1.space_id = ${spaceId}
+                AND t1.account_id = ${target.account.id}
+                AND t1.transfer_id IS NOT NULL
+                AND t1.deleted_at IS NULL
+                AND t2.deleted_at IS NULL
+                AND similarity(lower(t1.description), lower(${entry.description})) >= 0.5
+              ORDER BY similarity(lower(t1.description), lower(${entry.description})) DESC, t1.date DESC
+              LIMIT 5
+            `);
+            const remembered = (hist.rows as { pocketId: string | null }[]).find(
+              (r) => r.pocketId && pocketIds.has(r.pocketId),
+            );
+            if (remembered?.pocketId) {
+              c.hints.targetAccountId = remembered.pocketId;
+            } else if (pockets.length === 1 && pockets[0]) {
+              c.hints.targetAccountId = pockets[0].id;
+            }
+          }
+        }
+      }
 
       // Carrega faturas em aberto só se houver algum pagamento de fatura no extrato de conta.
       const invoiceCandidates: InvoiceCandidate[] = [];

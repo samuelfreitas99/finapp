@@ -19,6 +19,8 @@ export const createAccountBodySchema = z.object({
   bankCode: z.string().trim().max(10).nullish(),
   /** Trecho da agência/conta (ex.: últimos dígitos) para casar com o extrato. */
   accountHint: z.string().trim().max(40).nullish(),
+  /** Conta-mãe quando esta conta é uma caixinha/cofrinho dentro dela (13.1). */
+  parentAccountId: z.uuid().nullish(),
 });
 export type CreateAccountBody = z.infer<typeof createAccountBodySchema>;
 
@@ -35,6 +37,7 @@ export const updateAccountBodySchema = z
     ownerUserId: z.uuid().nullable(),
     bankCode: z.string().trim().max(10).nullable(),
     accountHint: z.string().trim().max(40).nullable(),
+    parentAccountId: z.uuid().nullable(),
     archived: z.boolean(),
   })
   .partial();
@@ -62,9 +65,14 @@ export const accountSchema = z.object({
   accountHint: z.string().nullable(),
   lastReconciledAt: isoDateSchema.nullable(),
   lastReconciledBalance: z.int().nullable(),
+  parentAccountId: z.uuid().nullable(),
   archived: z.boolean(),
-  /** Saldo atual (efetivados até hoje). */
+  /** Saldo atual disponível (próprio da conta, efetivados até hoje). */
   balance: z.int(),
+  /** Soma dos saldos das caixinhas (filhas ativas) desta conta; 0 para caixinhas. */
+  reservedBalance: z.int(),
+  /** Saldo próprio + caixinhas (`balance + reservedBalance`). */
+  totalBalance: z.int(),
   /** Saldo previsto em `forecastDate`. */
   forecastBalance: z.int(),
   forecastDate: isoDateSchema,

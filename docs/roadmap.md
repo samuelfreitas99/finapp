@@ -126,7 +126,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 12.8 Lembrete opcional de importar
 
 ## Fase 13: Contas de passagem, caixinhas e transferências programadas
-- [ ] 13.1 Caixinhas dentro das contas (ADR-023)
+- [x] 13.1 Caixinhas dentro das contas (ADR-023)
 - [ ] 13.2 Transferência recorrente
 - [ ] 13.3 Cobertura de débitos (aviso + transferir com um toque)
 
@@ -274,3 +274,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 12.7: migração `0026_pg_trgm.sql` (`pg_trgm` + índice GIN em `lower(description)`); `POST /import/preview` sugere categoria pelo histórico (`similarity >= 0.5`) com motivo e oferece criar regra após 3 ocorrências (`suggestRule`).
 - 28/12/2026: 12.6: `catchUpStatus` em `packages/core/src/catchup`, `GET /catch-up` e `POST /catch-up/settle-batch`; cartão "Colocar em dia" no Início e assistente guiado `/em-dia` em 6 passos (ordem sugerida, cartões, contas, previstos vencidos por mês com lote, valores variáveis e conferência final).
 - 28/12/2026: 12.8: aviso push opcional `import_reminder` (desligado por padrão, padrão 15 dias; migração `0027_import_reminder.sql`) no core, job diário e Configurações. **Fase 12 concluída.**
+- 28/12/2026: 13.1: caixinhas dentro das contas (`accounts.parent_account_id` 1 nível herdando `include_in_totals`, `goals.track_account_balance`, migração `0028_account_pockets.sql`, ADR-023); `aggregateAccountBalances` no core; `AccountsPage` com "Disponível · Guardado", Guardar/Resgatar e "+ Nova caixinha"; `GoalsPage` com acompanhamento automático do saldo da caixinha; importação reconhece `reserve_move` como transferência para a caixinha (por nome, histórico ou caixinha única).
