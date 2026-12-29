@@ -27,6 +27,7 @@ const TYPE_LABEL: Record<NotificationType, { label: string; days?: boolean }> = 
   reminder: { label: 'Lembretes no horário' },
   weekly_summary: { label: 'Resumo da semana (toda segunda)' },
   monthly_summary: { label: 'Resumo do mês (todo dia 1)' },
+  import_reminder: { label: 'Lembrete para importar extrato', days: true },
 };
 
 const KEY = ['notification-settings'];
@@ -145,7 +146,9 @@ function AlertSettings() {
                 </label>
                 {meta.days && t.enabled && (
                   <label className="settings-days">
-                    <span className="muted">Avisar</span>
+                    <span className="muted">
+                      {t.type === 'import_reminder' ? 'Lembrar após' : 'Avisar'}
+                    </span>
                     <select
                       className="input"
                       value={t.daysBefore}
@@ -153,9 +156,16 @@ function AlertSettings() {
                         save.mutate({ types: [{ ...t, daysBefore: Number(e.target.value) }] })
                       }
                     >
-                      {[0, 1, 2, 3, 5, 7].map((n) => (
+                      {(t.type === 'import_reminder'
+                        ? [7, 10, 15, 20, 30]
+                        : [0, 1, 2, 3, 5, 7]
+                      ).map((n) => (
                         <option key={n} value={n}>
-                          {n === 0 ? 'só no dia' : `${n} dia${n > 1 ? 's' : ''} antes`}
+                          {t.type === 'import_reminder'
+                            ? `${n} dias sem importar`
+                            : n === 0
+                              ? 'só no dia'
+                              : `${n} dia${n > 1 ? 's' : ''} antes`}
                         </option>
                       ))}
                     </select>

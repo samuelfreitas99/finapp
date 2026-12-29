@@ -93,6 +93,28 @@ describe('buildAlerts (RN 9)', () => {
     expect(alerts.find((a) => a.type === 'card_limit')?.title).toBe('Nubank: 85% do limite usado');
     expect(alerts.at(-1)?.dedupeKey).toBe('negative_forecast:2026-10');
   });
+
+  it('triggers optional import_reminder only when enabled and account is stale (12.8)', () => {
+    const accounts = [
+      { accountId: 'a1', accountName: 'Nubank', lastUpdatedAt: '2026-09-25' },
+      { accountId: 'a2', accountName: 'Caixa', lastUpdatedAt: '2026-10-10' },
+    ];
+    // Desligado por padrão (mesmo sem entrada em settings).
+    expect(buildAlerts({ ...base, accounts })).toEqual([]);
+    // Ligado com 15 dias: dispara só para Nubank (20 dias) e não para Caixa (5 dias).
+    const alerts = buildAlerts({
+      ...base,
+      accounts,
+      settings: { import_reminder: { enabled: true, daysBefore: 15 } },
+    });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      type: 'import_reminder',
+      dedupeKey: 'import_reminder:a1:2026-09-25:1',
+      title: 'Importar extrato: Nubank',
+      url: '/importar?conta=a1',
+    });
+  });
 });
 
 describe('inQuietHours', () => {

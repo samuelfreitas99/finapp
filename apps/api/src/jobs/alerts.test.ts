@@ -130,5 +130,19 @@ describe.skipIf(!testDatabaseUrl)('daily alerts job (integration)', () => {
 
     const center = (await api('GET', '/api/notifications')).json();
     expect(center.unread).toBe(rows.length);
+
+    // Lembrete opcional de importar (12.8): desligado por padrão; ao ligar, gera para conta parada.
+    await api('PATCH', '/api/notification-settings', {
+      types: [{ type: 'import_reminder', enabled: true, daysBefore: 15 }],
+    });
+    const impCreated = await generateAlerts(db, TODAY);
+    expect(impCreated).toBe(1);
+    const impRows = await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.type, 'import_reminder'));
+    expect(impRows).toHaveLength(1);
+    expect(impRows[0]?.title).toBe('Importar extrato: Conta');
+    expect(await generateAlerts(db, TODAY)).toBe(0);
   });
 });

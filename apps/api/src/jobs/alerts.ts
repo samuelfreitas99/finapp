@@ -13,7 +13,7 @@ import {
   type InvoiceSnapshot,
   type ISODate,
 } from '@finapp/core';
-import { and, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import {
   accounts,
@@ -162,6 +162,44 @@ export async function generateAlerts(db: Db, today: ISODate): Promise<number> {
       entityId: a.categoryId,
     }));
 
+    const accountLastActivity = accountRows.length
+      ? await db
+          .select({
+            accountId: transactions.accountId,
+            lastDate: sql<string | null>`max(${transactions.date})`,
+          })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.spaceId, spaceId),
+              eq(transactions.status, 'settled'),
+              isNotNull(transactions.accountId),
+              isNull(transactions.deletedAt),
+              inArray(
+                transactions.accountId,
+                accountRows.map((a) => a.id),
+              ),
+            ),
+          )
+          .groupBy(transactions.accountId)
+      : [];
+    const lastDateByAccount = new Map(
+      accountLastActivity.flatMap((r) =>
+        r.accountId && r.lastDate ? [[r.accountId, r.lastDate]] : [],
+      ),
+    );
+    const accountSnapshots = accountRows.map((a) => {
+      const dates = [a.initialDate, a.lastReconciledAt, lastDateByAccount.get(a.id)].filter(
+        (d): d is string => Boolean(d),
+      );
+      dates.sort();
+      return {
+        accountId: a.id,
+        accountName: a.name,
+        lastUpdatedAt: dates.at(-1) ?? a.initialDate,
+      };
+    });
+
     for (const { userId } of members) {
       const s = await settingsOf(db, userId);
       const settings: Partial<Record<AlertType, AlertSettings>> = {};
@@ -180,6 +218,7 @@ export async function generateAlerts(db: Db, today: ISODate): Promise<number> {
         invoices,
         cards,
         forecastEndOfMonth: forecastWithInvoices,
+        accounts: accountSnapshots,
       });
       if (settings.budget?.enabled ?? true) alerts.push(...budgetAlerts);
       if (!alerts.length) continue;
