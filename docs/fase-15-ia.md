@@ -168,3 +168,13 @@ docker compose -f infra/docker-compose.yml up -d api
 - **IA sob demanda em Financiamentos e Fixas (`debts/routes.ts`, `DebtPage.tsx`, `recurrences/routes.ts`, `RecurrencesPage.tsx`):**
   - `GET /debts/:id/ai-advice`: compara exatamente via `amortizeExtra` (10% do saldo ou mín. R$ 1.000) o ganho de **reduzir prazo × reduzir parcela**, comprometimento da renda e resumo opcional da IA.
   - `GET /recurrences/ai-review`: detecta recorrências ainda não cadastradas (`detectRecurringPatterns`, com link pré-preenchido para `/fixas/nova`) e desvios >15% em fixas ativas, com resumo opcional da IA.
+
+### OCR Tesseract para PDF da Caixa e conciliação entre contas (29/12/2026)
+
+- **Diagnóstico real (`comprovante2026-12-29_120813.pdf`):** o PDF da Caixa era 100% rasterizado (0 itens de texto) e a visão do LLM retornava `SALDO DIA 0,00` junto das linhas válidas, fazendo `rawPdfRowsSchema.safeParse` descartar o array inteiro (`resposta JSON da IA inválida`).
+- **Tesseract OCR + parser Caixa (`infra/Dockerfile`, `pdf-extract.ts`, `pdf.ts`, `schemas.ts`):**
+  - Instalados `tesseract-ocr` e `tesseract-ocr-data-por` no runtime Alpine; nova `extractPdfTextViaOcr` (`pdftoppm -png -r 300` + `tesseract -l por --psm 6`) roda antes do fallback de visão (~0,5s).
+  - `parseBrazilianPdfStatement` suporta timestamps (`10/11/2026 - 05:15:37`), linhas `SALDO DIA 0,00 C 6,82 C` (pegando o último valor da linha) e ordenação mais-recente-primeiro via `updateBalance`.
+  - `parseRawPdfRows` valida cada linha individualmente e descarta `SALDO DIA` / linhas inválidas sem perder as demais movimentações.
+- **Conciliação entre contas para previstos (`import/index.ts`, `import/routes.ts`, `ImportPage.tsx`):**
+  - `DEBITO PRESTACAO HAB` debitado na Caixa agora encontra e concilia `Apartamento Miami: Juros de obra` mesmo quando o financiamento está previsto em outra conta (ex.: Nubank), preferindo sempre a mesma conta (`+500` de penalidade para outra conta), com tolerância de ±60% para dívidas e confirmação que move e efetiva o lançamento na conta importada (e dá baixa na parcela da dívida).

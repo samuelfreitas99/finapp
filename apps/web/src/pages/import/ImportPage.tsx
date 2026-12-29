@@ -61,7 +61,10 @@ function matchText(l: Line, hidden: boolean): string {
   const what = `“${l.match.description}” de ${formatDate(l.match.date)}`;
   if (l.match.kind === 'settled') return `Você já lançou ${what}: não vai duplicar.`;
   const diff = l.match.amount !== l.amount ? ` (previsto ${money(l.match.amount, hidden)})` : '';
-  return `Confirma o previsto ${what}${diff}.`;
+  const fromOther = l.match.accountName
+    ? ` (estava na conta ${l.match.accountName} · será confirmado nesta conta)`
+    : '';
+  return `Confirma o previsto ${what}${fromOther}${diff}.`;
 }
 
 function HowItWorks() {

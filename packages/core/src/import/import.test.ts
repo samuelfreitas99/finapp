@@ -256,6 +256,47 @@ describe('reconcileStatement', () => {
       ),
     ).toEqual([{ id: 'agua', kind: 'planned' }]);
   });
+
+  it('reconciles cross-account planned debt while preferring same-account and blocking unrelated estimated', () => {
+    const crossDebt = {
+      ...c('juros-nu', '2026-11-10', -48363, 'planned', { estimated: true }),
+      isDebt: true,
+      otherAccount: true,
+      description: 'Apartamento Miami: Juros de obra (9/13)',
+    };
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-10', amount: -52555, description: 'DEBITO PRESTACAO HAB' }],
+        [crossDebt],
+      ),
+    ).toEqual([{ id: 'juros-nu', kind: 'planned' }]);
+
+    // Mesma conta sempre vence outra conta.
+    const sameAcc = {
+      ...c('juros-cx', '2026-11-10', -48363, 'planned', { estimated: true }),
+      isDebt: true,
+      description: 'Juros de obra Caixa',
+    };
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-10', amount: -52555, description: 'DEBITO PRESTACAO HAB' }],
+        [crossDebt, sameAcc],
+      ),
+    ).toEqual([{ id: 'juros-cx', kind: 'planned' }]);
+
+    // Despesa estimada comum em outra conta sem descrição semelhante não deve casar.
+    const unrelatedEst = {
+      ...c('luz-nu', '2026-11-10', -20000, 'planned', { estimated: true }),
+      otherAccount: true,
+      description: 'Conta de Luz',
+    };
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-10', amount: -22000, description: 'FARMACIA POPULAR' }],
+        [unrelatedEst],
+      ),
+    ).toEqual([null]);
+  });
 });
 
 describe('card invoice helpers', () => {

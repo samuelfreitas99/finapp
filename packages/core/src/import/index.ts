@@ -361,6 +361,8 @@ export interface ReconcileCandidate extends ReconcileEntry {
   estimated: boolean;
   /** Parcela de financiamento/dívida (aceita variação maior, ex.: Juros de Obra). */
   isDebt?: boolean;
+  /** Previsto cadastrado em outra conta do mesmo espaço (penalizado para preferir a mesma conta). */
+  otherAccount?: boolean;
   /** Já veio de uma importação (tem `import_key`). */
   imported: boolean;
 }
@@ -425,8 +427,20 @@ export function reconcileStatement(
       const days = dayDistance(c.date, entry.date);
       const exact = c.amount === entry.amount;
       let ok: boolean;
-      if (c.status === 'settled') ok = exact && days <= settledDays;
-      else {
+      const overlap = hasTokenOverlap(entry.description, c.description);
+      if (c.status === 'settled') ok = !c.otherAccount && exact && days <= settledDays;
+      else if (c.otherAccount) {
+        const closeDebt =
+          Boolean(c.isDebt) &&
+          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <=
+            Math.abs(c.amount) * DEBT_TOLERANCE;
+        const closeEstWithName =
+          c.estimated &&
+          overlap &&
+          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <=
+            Math.abs(c.amount) * ESTIMATED_TOLERANCE;
+        ok = days <= plannedDays && (exact || closeDebt || closeEstWithName);
+      } else {
         const tolerance = c.isDebt ? DEBT_TOLERANCE : ESTIMATED_TOLERANCE;
         const close =
           c.estimated &&
@@ -434,9 +448,15 @@ export function reconcileStatement(
         ok = days <= plannedDays && (exact || close);
       }
       if (!ok) continue;
-      const descBonus = hasTokenOverlap(entry.description, c.description) ? -25 : 0;
-      // Menor é melhor: já lançado < previsto; valor exato < aproximado; bônus de descrição; dias.
-      const score = (c.status === 'settled' ? 0 : 1000) + (exact ? 0 : 100) + descBonus + days;
+      const descBonus = overlap ? -25 : 0;
+      const crossAccountPenalty = c.otherAccount ? 500 : 0;
+      // Menor é melhor: já lançado < previsto; mesma conta < outra conta; exato < aproximado; descrição; dias.
+      const score =
+        (c.status === 'settled' ? 0 : 1000) +
+        crossAccountPenalty +
+        (exact ? 0 : 100) +
+        descBonus +
+        days;
       if (!best || score < best.score) best = { c, score };
     }
     if (!best) return null;

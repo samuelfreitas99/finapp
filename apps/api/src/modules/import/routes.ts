@@ -37,7 +37,7 @@ import {
   type ImportRow,
 } from '@finapp/shared';
 import { z } from 'zod';
-import { and, asc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { uuidv7 } from 'uuidv7';
 import {
@@ -55,7 +55,11 @@ import {
 import { badRequest, notFound } from '../../http/errors';
 import { maskSensitiveText } from '../../ai';
 import { AI_IMPORT_MAX_LINES, processAiImportBatch } from '../../jobs/ai-import';
-import { extractPdfTextFromBase64, renderPdfPagesToJpegBase64 } from './pdf-extract';
+import {
+  extractPdfTextFromBase64,
+  extractPdfTextViaOcr,
+  renderPdfPagesToJpegBase64,
+} from './pdf-extract';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry, balancesFor, findAccount, type AccountRow } from '../accounts/service';
 import {
@@ -298,8 +302,16 @@ export function importRoutes(
         }
         const year = Number(today().slice(0, 4));
         parsed = parseBrazilianPdfStatement(pdfText, year, { invert: body.invert });
-        if (parsed.entries.length === 0 && ai?.isEnabled() && pdfText.trim().length >= 20) {
-          const aiRows = await ai.extractPdfRows(maskSensitiveText(pdfText));
+        let ocrText = '';
+        if (parsed.entries.length === 0 && pdfText.trim().length < 20) {
+          ocrText = await extractPdfTextViaOcr(body.content, 4);
+          if (ocrText.trim().length > 0) {
+            parsed = parseBrazilianPdfStatement(ocrText, year, { invert: body.invert });
+          }
+        }
+        const effectiveText = pdfText.trim().length >= 20 ? pdfText : ocrText;
+        if (parsed.entries.length === 0 && ai?.isEnabled() && effectiveText.trim().length >= 20) {
+          const aiRows = await ai.extractPdfRows(maskSensitiveText(effectiveText));
           parsed = {
             entries: aiRows.map((r) => ({
               date: r.date,
@@ -360,6 +372,7 @@ export function importRoutes(
         : await db
             .select({
               id: transactions.id,
+              accountId: transactions.accountId,
               key: transactions.importKey,
               date: transactions.date,
               amount: transactions.amount,
@@ -383,6 +396,38 @@ export function importRoutes(
                 ),
               ),
             );
+      // Previstos não-transferência de outras contas (ex.: Juros de obra previsto no Nubank, debitado na Caixa).
+      const otherAccountPlanned =
+        target.kind === 'account' && from && to
+          ? await db
+              .select({
+                id: transactions.id,
+                accountId: transactions.accountId,
+                key: transactions.importKey,
+                date: transactions.date,
+                amount: transactions.amount,
+                type: transactions.type,
+                status: transactions.status,
+                estimated: transactions.estimated,
+                debtInstallmentId: transactions.debtInstallmentId,
+                installmentPlanId: transactions.installmentPlanId,
+                description: transactions.description,
+              })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.spaceId, spaceId),
+                  ne(transactions.accountId, target.account.id),
+                  eq(transactions.status, 'planned'),
+                  isNull(transactions.invoiceId),
+                  isNull(transactions.transferId),
+                  isNull(transactions.deletedAt),
+                  gte(transactions.date, addDays(from, -MATCH_WINDOW_DAYS)),
+                  lte(transactions.date, addDays(to, MATCH_WINDOW_DAYS)),
+                  inArray(transactions.type, ['income', 'expense']),
+                ),
+              )
+          : [];
       // Chaves já importadas, inclusive de lançamentos excluídos: o que foi apagado não volta.
       const knownKeys = new Set(
         (
@@ -399,7 +444,8 @@ export function importRoutes(
             )
         ).flatMap((r) => (r.key ? [r.key] : [])),
       );
-      const byId = new Map(existing.map((e) => [e.id, e]));
+      const allCandidates = [...existing, ...otherAccountPlanned];
+      const byId = new Map(allCandidates.map((e) => [e.id, e]));
       // Conciliação: só itens novos (não importados antes) procuram o lançamento existente.
       const matches = reconcileStatement(
         // Valor 0 nunca casa: já importado, ou pagamento da fatura anterior.
@@ -408,19 +454,33 @@ export function importRoutes(
             ? { date: e.date, amount: 0, description: e.description }
             : { date: e.date, amount: e.amount, description: e.description },
         ),
-        existing
-          .filter((e) => e.status === 'planned' || e.status === 'settled')
-          .map((e) => ({
+        [
+          ...existing
+            .filter((e) => e.status === 'planned' || e.status === 'settled')
+            .map((e) => ({
+              id: e.id,
+              date: e.date,
+              amount: e.type === 'income' || e.type === 'transfer_in' ? e.amount : -e.amount,
+              status: e.status as 'planned' | 'settled',
+              description: e.description,
+              isDebt: Boolean(e.debtInstallmentId),
+              otherAccount: false,
+              // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
+              estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
+              imported: Boolean(e.key),
+            })),
+          ...otherAccountPlanned.map((e) => ({
             id: e.id,
             date: e.date,
-            amount: e.type === 'income' || e.type === 'transfer_in' ? e.amount : -e.amount,
-            status: e.status as 'planned' | 'settled',
+            amount: e.type === 'income' ? e.amount : -e.amount,
+            status: 'planned' as const,
             description: e.description,
             isDebt: Boolean(e.debtInstallmentId),
-            // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
+            otherAccount: true,
             estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
             imported: Boolean(e.key),
           })),
+        ],
         // Na fatura, só os itens dela entram e a data pode ser a da compra original.
         card ? { plannedDays: Infinity, settledDays: Infinity } : {},
       );
@@ -791,6 +851,12 @@ export function importRoutes(
                     description: matched.description,
                     date: matched.date,
                     amount: matched.amount,
+                    accountName:
+                      target.kind === 'account' &&
+                      matched.accountId &&
+                      matched.accountId !== target.account.id
+                        ? (spaceAccounts.find((a) => a.id === matched.accountId)?.name ?? null)
+                        : null,
                   }
                 : null,
           };
@@ -1055,7 +1121,14 @@ export function importRoutes(
               eq(transactions.id, item.matchId as string),
               eq(transactions.spaceId, spaceId),
               target.kind === 'account'
-                ? eq(transactions.accountId, target.account.id)
+                ? or(
+                    eq(transactions.accountId, target.account.id),
+                    and(
+                      eq(transactions.status, 'planned'),
+                      isNull(transactions.invoiceId),
+                      isNull(transactions.transferId),
+                    ),
+                  )
                 : eq(transactions.invoiceId, invoiceId as string),
               inArray(
                 transactions.type,
@@ -1091,6 +1164,7 @@ export function importRoutes(
             await tx
               .update(transactions)
               .set({
+                ...(target.kind === 'account' ? { accountId: target.account.id } : {}),
                 status: 'settled',
                 settledAt: now,
                 estimated: false,

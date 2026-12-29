@@ -58,6 +58,43 @@ export async function extractPdfTextFromBase64(base64: string): Promise<string> 
 }
 
 /**
+ * Renderiza até `maxPages` páginas de um PDF em PNG (300 DPI) e roda OCR local em português
+ * (`tesseract -l por --psm 6`). Muito mais rápido (~0,5s) e preciso para extratos em imagem
+ * da Caixa do que enviar a página inteira para visão do LLM.
+ */
+export async function extractPdfTextViaOcr(base64: string, maxPages = 4): Promise<string> {
+  const buf = decodePdfBase64(base64);
+  if (buf.length === 0) return '';
+  let dir = '';
+  try {
+    dir = await mkdtemp(join(tmpdir(), 'finapp-ocr-'));
+    const pdfPath = join(dir, 'input.pdf');
+    const outPrefix = join(dir, 'page');
+    await writeFile(pdfPath, buf);
+    await execFileAsync(
+      'pdftoppm',
+      ['-png', '-r', '300', '-f', '1', '-l', String(maxPages), pdfPath, outPrefix],
+      { timeout: 15000 },
+    );
+    const files = (await readdir(dir)).filter((f) => /\.png$/i.test(f)).sort();
+    const chunks: string[] = [];
+    for (const f of files.slice(0, maxPages)) {
+      const { stdout } = await execFileAsync(
+        'tesseract',
+        [join(dir, f), 'stdout', '-l', 'por', '--psm', '6'],
+        { timeout: 15000 },
+      );
+      if (stdout.trim()) chunks.push(stdout.trim());
+    }
+    return chunks.join('\n').trim();
+  } catch {
+    return '';
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
  * Renderiza até `maxPages` páginas de um PDF em imagem (JPEG base64) usando `pdftoppm`,
  * permitindo que PDFs sem camada de texto (ex.: comprovantes/extratos da Caixa) sejam lidos
  * pela visão local. Se `pdftoppm` não estiver disponível, retorna `[]`.
@@ -76,7 +113,7 @@ export async function renderPdfPagesToJpegBase64(base64: string, maxPages = 3): 
       '-jpegopt',
       'quality=80',
       '-scale-to',
-      '1280',
+      '1800',
       '-f',
       '1',
       '-l',
