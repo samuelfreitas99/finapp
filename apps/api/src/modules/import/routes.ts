@@ -1,7 +1,12 @@
 import {
   addDays,
+  addYearMonths,
+  cardInstallments,
   classifyStatementLine,
+  compareDates,
+  findShiftedInstallmentPlan,
   importKeys,
+  invoicePeriod,
   isInvoicePaymentLine,
   matchCategoryRule,
   matchInvoiceCandidate,
@@ -9,7 +14,9 @@ import {
   parseCSVStatement,
   parseOFX,
   reconcileStatement,
+  replanCardInstallments,
   suggestRulePattern,
+  type ActiveCardPlanLike,
   type InvoiceCandidate,
 } from '@finapp/core';
 import {
@@ -31,6 +38,7 @@ import {
   categoryRules,
   creditCards,
   debts,
+  installmentPlans,
   invoices,
   transactions,
   userSettings,
@@ -38,7 +46,14 @@ import {
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry, findAccount } from '../accounts/service';
-import { cardForEntry, cardLedger, ensureInvoice, findCard, payInvoice } from '../cards/service';
+import {
+  cardConfig,
+  cardForEntry,
+  cardLedger,
+  ensureInvoice,
+  findCard,
+  payInvoice,
+} from '../cards/service';
 import { findCategory, systemCategoryId } from '../categories/routes';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -274,6 +289,53 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         }
       }
 
+      // Carrega parcelamentos ativos do cartão se houver linhas `card_installment` na fatura (12.4).
+      const activeCardPlans: ActiveCardPlanLike[] = [];
+      if (card && classifications.some((c) => c.kind === 'card_installment')) {
+        const planRows = await db
+          .select()
+          .from(installmentPlans)
+          .where(
+            and(
+              eq(installmentPlans.spaceId, spaceId),
+              eq(installmentPlans.cardId, target.card.id),
+              eq(installmentPlans.status, 'active'),
+              isNull(installmentPlans.deletedAt),
+            ),
+          );
+        if (planRows.length) {
+          const planIds = planRows.map((p) => p.id);
+          const entryRows = await db
+            .select({
+              planId: transactions.installmentPlanId,
+              number: transactions.installmentNumber,
+              amount: transactions.amount,
+              anticipated: transactions.anticipated,
+              referenceMonth: invoices.referenceMonth,
+            })
+            .from(transactions)
+            .innerJoin(invoices, eq(invoices.id, transactions.invoiceId))
+            .where(
+              and(inArray(transactions.installmentPlanId, planIds), isNull(transactions.deletedAt)),
+            );
+          for (const p of planRows) {
+            activeCardPlans.push({
+              id: p.id,
+              description: p.description,
+              installments: p.installments,
+              entries: entryRows
+                .filter((r) => r.planId === p.id && r.number !== null)
+                .map((r) => ({
+                  number: r.number as number,
+                  amount: r.amount,
+                  invoiceMonth: r.referenceMonth,
+                  anticipated: r.anticipated,
+                })),
+            });
+          }
+        }
+      }
+
       const rows: ImportRow[] = parsed.entries.map((e, i) => {
         const type = e.amount > 0 ? 'income' : 'expense';
         const key = keys[i] ?? '';
@@ -298,11 +360,19 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
                 invoiceCandidates,
               )
             : null;
+        const shiftedPlan =
+          card && cls.kind === 'card_installment' && cls.hints.installment && !matched && !duplicate
+            ? findShiftedInstallmentPlan(
+                { ...cls.hints.installment, amount: e.amount },
+                target.month,
+                activeCardPlans,
+              )
+            : null;
         const rule =
           !card && invoicePayment
             ? undefined
             : matchCategoryRule(
-                e.description,
+                cls.hints.installment?.cleanDescription ?? e.description,
                 rules.filter((r) => r.categoryKind === type),
               );
         return {
@@ -333,6 +403,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
                   remaining: invCand.remaining,
                 }
               : null,
+            shiftedPlan,
           },
           match:
             matched && found && found.kind !== 'possible'
@@ -408,6 +479,15 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           );
         }
         await findCard(db, spaceId, item.invoicePaymentTarget.cardId);
+      }
+      if (
+        (item.installmentPlan || item.replanPlan) &&
+        (target.kind !== 'card' || item.type !== 'expense')
+      ) {
+        throw badRequest(
+          'invalid_installment_plan',
+          'Parcelamento na importação só vale para compras em fatura de cartão.',
+        );
       }
       if (item.categoryId && kindOf.get(item.categoryId) !== item.type) {
         throw badRequest(
@@ -534,10 +614,190 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
     const invoicePayItems = toCreate.filter(
       (i) => target.kind === 'account' && !i.transferAccountId && i.invoicePaymentTarget,
     );
+    const replanItems = toCreate.filter((i) => target.kind === 'card' && i.replanPlan);
+    const planItems = toCreate.filter(
+      (i) => target.kind === 'card' && !i.replanPlan && i.installmentPlan,
+    );
     const regularItems = toCreate.filter(
-      (i) => !(target.kind === 'account' && (i.transferAccountId || i.invoicePaymentTarget)),
+      (i) =>
+        !(target.kind === 'account' && (i.transferAccountId || i.invoicePaymentTarget)) &&
+        !(target.kind === 'card' && (i.replanPlan || i.installmentPlan)),
     );
     let created = 0;
+
+    // Fatura de cartão: reposiciona parcelamentos deslocados e liga `import_key` na parcela atual (12.4).
+    if (replanItems.length && target.kind === 'card') {
+      const invRows = await db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.cardId, target.card.id), isNull(invoices.deletedAt)));
+      const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
+      const overrides = (ym: string) => {
+        const r = byMonth.get(ym);
+        return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
+      };
+      for (const item of replanItems) {
+        const rp = item.replanPlan as { planId: string; number: number };
+        const ok = await db.transaction(async (tx) => {
+          const [existsKey] = await tx
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.cardId, target.card.id),
+                eq(transactions.importKey, item.importKey),
+              ),
+            )
+            .limit(1);
+          if (existsKey) return false;
+          const [plan] = await tx
+            .select()
+            .from(installmentPlans)
+            .where(
+              and(
+                eq(installmentPlans.id, rp.planId),
+                eq(installmentPlans.spaceId, spaceId),
+                eq(installmentPlans.cardId, target.card.id),
+                isNull(installmentPlans.deletedAt),
+              ),
+            );
+          if (!plan) return false;
+          const entries = await tx
+            .select({
+              tx: transactions,
+              referenceMonth: invoices.referenceMonth,
+            })
+            .from(transactions)
+            .innerJoin(invoices, eq(invoices.id, transactions.invoiceId))
+            .where(and(eq(transactions.installmentPlanId, plan.id), isNull(transactions.deletedAt)))
+            .orderBy(asc(transactions.installmentNumber));
+          if (!entries.length) return false;
+          const replanned = replanCardInstallments(
+            entries.map((e) => ({
+              number: e.tx.installmentNumber ?? 1,
+              amount: e.tx.amount,
+              invoiceMonth: e.referenceMonth,
+              anticipated: e.tx.anticipated,
+            })),
+            { number: rp.number, invoiceMonth: target.month },
+            cardConfig(target.card),
+            overrides,
+          );
+          let maxM = target.month;
+          for (let idx = 0; idx < entries.length; idx++) {
+            const cur = entries[idx];
+            const rep = replanned[idx];
+            if (!cur || !rep) continue;
+            if (rep.toInvoiceMonth > maxM) maxM = rep.toInvoiceMonth;
+            const targetInv = await ensureInvoice(tx, target.card, rep.toInvoiceMonth, userId);
+            const settled = compareDates(rep.date, t) <= 0;
+            await tx
+              .update(transactions)
+              .set({
+                invoiceId: targetInv.id,
+                date: rep.date,
+                status: settled ? 'settled' : 'planned',
+                settledAt: settled ? (cur.tx.settledAt ?? now) : null,
+                ...(cur.tx.installmentNumber === rp.number ? { importKey: item.importKey } : {}),
+              })
+              .where(eq(transactions.id, cur.tx.id));
+          }
+          await cardLedger(tx, target.card, t, { to: maxM });
+          return true;
+        });
+        if (ok) linked++;
+      }
+    }
+
+    // Fatura de cartão: cria parcelamento k..N ancorado na fatura atual (12.4).
+    if (planItems.length && target.kind === 'card') {
+      const invRows = await db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.cardId, target.card.id), isNull(invoices.deletedAt)));
+      const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
+      const overrides = (ym: string) => {
+        const r = byMonth.get(ym);
+        return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
+      };
+      for (const item of planItems) {
+        const spec = item.installmentPlan as {
+          description: string;
+          current: number;
+          total: number;
+        };
+        const ok = await db.transaction(async (tx) => {
+          const [existsKey] = await tx
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.cardId, target.card.id),
+                eq(transactions.importKey, item.importKey),
+              ),
+            )
+            .limit(1);
+          if (existsKey) return false;
+          const generated = cardInstallments({
+            card: cardConfig(target.card),
+            installmentAmount: item.amount,
+            installments: spec.total,
+            startInstallment: spec.current,
+            anchorInvoiceMonth: target.month,
+            currentDate: t,
+            overrides,
+          });
+          const firstDate = invoicePeriod(
+            cardConfig(target.card),
+            addYearMonths(target.month, -(spec.current - 1)),
+            overrides,
+          ).end;
+          const [plan] = await tx
+            .insert(installmentPlans)
+            .values({
+              spaceId,
+              createdBy: userId,
+              description: spec.description,
+              totalAmount: item.amount * spec.total,
+              installments: spec.total,
+              firstDate,
+              cardId: target.card.id,
+              categoryId: item.categoryId ?? null,
+              startInstallment: spec.current,
+            })
+            .returning();
+          if (!plan) throw new Error('falha ao criar parcelamento na importação');
+          let maxM = target.month;
+          for (const g of generated) {
+            const invMonth = g.invoiceMonth as string;
+            if (invMonth > maxM) maxM = invMonth;
+            const inv = await ensureInvoice(tx, target.card, invMonth, userId);
+            const isCurrent = g.number === spec.current;
+            const settled = isCurrent || compareDates(g.date, t) <= 0;
+            await tx.insert(transactions).values({
+              spaceId,
+              createdBy: userId,
+              type: 'expense',
+              status: settled ? 'settled' : 'planned',
+              amount: g.amount,
+              date: g.date,
+              description: `${spec.description} (${g.number}/${spec.total})`,
+              cardId: target.card.id,
+              invoiceId: inv.id,
+              categoryId: item.categoryId ?? null,
+              paymentMethod: 'credit',
+              installmentPlanId: plan.id,
+              installmentNumber: g.number,
+              importKey: isCurrent ? item.importKey : null,
+              settledAt: settled ? now : null,
+            });
+          }
+          await cardLedger(tx, target.card, t, { to: maxM });
+          return true;
+        });
+        if (ok) created++;
+      }
+    }
 
     if (invoicePayItems.length && target.kind === 'account') {
       for (const item of invoicePayItems) {

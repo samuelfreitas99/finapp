@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isoDateSchema } from './common';
+import { isoDateSchema, nameSchema } from './common';
 
 /** Tamanho máximo do texto de um extrato (2 MB). */
 export const IMPORT_MAX_CHARS = 2_000_000;
@@ -71,6 +71,16 @@ export const importClassificationSchema = z.object({
       cardName: z.string(),
       referenceMonth: z.string(),
       remaining: z.int(),
+    })
+    .nullable()
+    .optional(),
+  /** Parcelamento ativo do cartão cuja parcela k está deslocada em outra fatura (12.4). */
+  shiftedPlan: z
+    .object({
+      planId: z.uuid(),
+      planDescription: z.string(),
+      fromMonth: z.string(),
+      number: z.int(),
     })
     .nullable()
     .optional(),
@@ -148,6 +158,24 @@ export const importCommitBodySchema = z
             .object({
               cardId: z.uuid(),
               referenceMonth: yearMonth,
+            })
+            .nullish(),
+          /** Fatura de cartão: criar parcelamento k..N ancorado nesta fatura (12.4). */
+          installmentPlan: z
+            .object({
+              description: nameSchema,
+              current: z.int().min(1).max(420),
+              total: z.int().min(2).max(420),
+            })
+            .refine((p) => p.current <= p.total, {
+              message: 'parcela atual maior que o total',
+            })
+            .nullish(),
+          /** Fatura de cartão: corrigir posição de um parcelamento existente para esta fatura (12.4). */
+          replanPlan: z
+            .object({
+              planId: z.uuid(),
+              number: z.int().min(1).max(420),
             })
             .nullish(),
         }),

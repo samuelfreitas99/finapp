@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyStatementLine,
   detectBankCode,
+  findShiftedInstallmentPlan,
   matchInvoiceCandidate,
   parseCardInstallment,
   type ClassifyContext,
@@ -229,6 +230,40 @@ describe('classifyStatementLine (12.1)', () => {
     // Fatura que vence mais de 10 dias depois fica fora.
     expect(
       matchInvoiceCandidate({ date: '2026-11-01', amount: -4346 }, candidates.slice(0, 1)),
+    ).toBeNull();
+  });
+
+  it('finds a shifted active card installment plan when installment k is in another invoice (12.4)', () => {
+    const plans = [
+      {
+        id: 'plan-mp',
+        description: 'Parafusadeira',
+        installments: 6,
+        entries: [
+          { number: 2, amount: 1349, invoiceMonth: '2026-11' },
+          { number: 3, amount: 1349, invoiceMonth: '2026-12' },
+        ],
+      },
+    ];
+    expect(
+      findShiftedInstallmentPlan(
+        { current: 3, total: 6, amount: -1349, cleanDescription: 'MP *Parafusadeira' },
+        '2026-11',
+        plans,
+      ),
+    ).toEqual({
+      planId: 'plan-mp',
+      planDescription: 'Parafusadeira',
+      fromMonth: '2026-12',
+      number: 3,
+    });
+    // Se já está no mês certo, não sugere reposicionar.
+    expect(
+      findShiftedInstallmentPlan(
+        { current: 3, total: 6, amount: -1349, cleanDescription: 'MP *Parafusadeira' },
+        '2026-12',
+        plans,
+      ),
     ).toBeNull();
   });
 });

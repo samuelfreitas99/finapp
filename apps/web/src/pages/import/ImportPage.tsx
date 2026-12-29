@@ -28,6 +28,8 @@ interface Line extends ImportRow {
   linkInvoice: boolean;
   invoiceCardId: string;
   invoiceRefMonth: string;
+  /** Fatura de cartão: criar parcelamento k..N ou reposicionar plano deslocado (12.4). */
+  installmentAction: 'none' | 'create' | 'replan';
 }
 
 const DUP_TEXT = {
@@ -178,6 +180,16 @@ export function ImportPage() {
               const isOwnTransfer =
                 !isCard && !r.match && r.classification?.kind === 'own_transfer';
               const invCand = !isCard && !r.match ? r.classification?.invoiceCandidate : null;
+              const shifted = isCard && !r.match ? r.classification?.shiftedPlan : null;
+              const detectedInst =
+                isCard && !r.match && r.classification?.kind === 'card_installment'
+                  ? r.classification.installment
+                  : null;
+              const installmentAction: Line['installmentAction'] = shifted
+                ? 'replan'
+                : detectedInst
+                  ? 'create'
+                  : 'none';
               return {
                 ...r,
                 // Item que casou com um lançamento já vem marcado: confirma ou liga, não duplica.
@@ -190,6 +202,7 @@ export function ImportPage() {
                 linkInvoice: Boolean(invCand),
                 invoiceCardId: invCand?.cardId ?? '',
                 invoiceRefMonth: invCand?.referenceMonth ?? '',
+                installmentAction,
               };
             }),
           );
@@ -257,6 +270,21 @@ export function ImportPage() {
           invoicePaymentTarget:
             !l.match && !l.treatAsTransfer && l.linkInvoice && l.invoiceCardId && l.invoiceRefMonth
               ? { cardId: l.invoiceCardId, referenceMonth: l.invoiceRefMonth }
+              : null,
+          installmentPlan:
+            isCard && !l.match && l.installmentAction === 'create' && l.classification?.installment
+              ? {
+                  description: l.classification.installment.cleanDescription.slice(0, 120),
+                  current: l.classification.installment.current,
+                  total: l.classification.installment.total,
+                }
+              : null,
+          replanPlan:
+            isCard && !l.match && l.installmentAction === 'replan' && l.classification?.shiftedPlan
+              ? {
+                  planId: l.classification.shiftedPlan.planId,
+                  number: l.classification.shiftedPlan.number,
+                }
               : null,
         })),
         ...(isCard ? {} : { extendStart }),
@@ -607,56 +635,117 @@ export function ImportPage() {
                       )}
                     </div>
                   )}
-                {l.selected && !l.match && (!l.treatAsTransfer || isCard) && !l.linkInvoice && (
-                  <div className="import-line__cat">
-                    <select
-                      className="input"
-                      aria-label={`Categoria de ${l.description}`}
-                      value={l.chosenCategory}
-                      onChange={(e) =>
-                        update(i, { chosenCategory: e.target.value, saveRule: false })
-                      }
-                    >
-                      {!isCard && l.invoicePayment && l.categoryId && (
-                        <option value={l.categoryId}>Pagamento de fatura (técnica)</option>
-                      )}
-                      <option value="">Sem categoria</option>
-                      {optionsFor(l.type).map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                    {l.chosenCategory !== '' && l.chosenCategory !== (l.categoryId ?? '') && (
+                {l.selected && !l.match && isCard && l.classification?.shiftedPlan && (
+                  <div className="import-line__cat stack">
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={l.installmentAction === 'replan'}
+                        onChange={(e) =>
+                          update(i, {
+                            installmentAction: e.target.checked ? 'replan' : 'none',
+                          })
+                        }
+                      />
+                      <span>
+                        <strong>
+                          Corrigir posição do parcelamento &ldquo;
+                          {l.classification.shiftedPlan.planDescription}&rdquo;
+                        </strong>
+                        <span className="muted">
+                          {' '}
+                          (mover parcela {l.classification.shiftedPlan.number} de{' '}
+                          {monthLabel(l.classification.shiftedPlan.fromMonth)} para{' '}
+                          {monthLabel(month)})
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
+                {l.selected &&
+                  !l.match &&
+                  isCard &&
+                  !l.classification?.shiftedPlan &&
+                  l.classification?.installment && (
+                    <div className="import-line__cat stack">
                       <label className="toggle">
                         <input
                           type="checkbox"
-                          checked={l.saveRule}
-                          onChange={(e) => update(i, { saveRule: e.target.checked })}
+                          checked={l.installmentAction === 'create'}
+                          onChange={(e) =>
+                            update(i, {
+                              installmentAction: e.target.checked ? 'create' : 'none',
+                            })
+                          }
                         />
-                        <span className="muted">
-                          Lembrar para “{suggestRulePattern(l.description)}”
+                        <span>
+                          <strong>
+                            Criar parcelamento: {l.classification.installment.current} de{' '}
+                            {l.classification.installment.total} em {monthLabel(month)}
+                          </strong>
+                          <span className="muted">
+                            {' '}
+                            ({money(l.amount, hidden)} cada · “
+                            {l.classification.installment.cleanDescription}”)
+                          </span>
                         </span>
                       </label>
-                    )}
-                    {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn btn--ghost"
-                        onClick={() =>
-                          update(i, {
-                            treatAsTransfer: true,
-                            transferAccountId:
-                              l.classification?.targetAccountId ?? otherAccounts[0]?.id ?? '',
-                            saveRule: false,
-                          })
+                    </div>
+                  )}
+                {l.selected &&
+                  !l.match &&
+                  (!l.treatAsTransfer || isCard) &&
+                  !l.linkInvoice &&
+                  l.installmentAction !== 'replan' && (
+                    <div className="import-line__cat">
+                      <select
+                        className="input"
+                        aria-label={`Categoria de ${l.description}`}
+                        value={l.chosenCategory}
+                        onChange={(e) =>
+                          update(i, { chosenCategory: e.target.value, saveRule: false })
                         }
                       >
-                        É transferência entre minhas contas
-                      </button>
-                    )}
-                  </div>
-                )}
+                        {!isCard && l.invoicePayment && l.categoryId && (
+                          <option value={l.categoryId}>Pagamento de fatura (técnica)</option>
+                        )}
+                        <option value="">Sem categoria</option>
+                        {optionsFor(l.type).map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      {l.chosenCategory !== '' && l.chosenCategory !== (l.categoryId ?? '') && (
+                        <label className="toggle">
+                          <input
+                            type="checkbox"
+                            checked={l.saveRule}
+                            onChange={(e) => update(i, { saveRule: e.target.checked })}
+                          />
+                          <span className="muted">
+                            Lembrar para “{suggestRulePattern(l.description)}”
+                          </span>
+                        </label>
+                      )}
+                      {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          onClick={() =>
+                            update(i, {
+                              treatAsTransfer: true,
+                              transferAccountId:
+                                l.classification?.targetAccountId ?? otherAccounts[0]?.id ?? '',
+                              saveRule: false,
+                            })
+                          }
+                        >
+                          É transferência entre minhas contas
+                        </button>
+                      )}
+                    </div>
+                  )}
               </li>
             ))}
           </ul>
