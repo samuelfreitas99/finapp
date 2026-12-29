@@ -4,6 +4,7 @@ import {
   cardInstallments,
   classifyStatementLine,
   compareDates,
+  explainBalanceGap,
   findShiftedInstallmentPlan,
   importKeys,
   invoicePeriod,
@@ -17,13 +18,16 @@ import {
   replanCardInstallments,
   suggestRulePattern,
   type ActiveCardPlanLike,
+  type GapCandidate,
   type InvoiceCandidate,
 } from '@finapp/core';
 import {
+  balanceCheckBodySchema,
   categoryRuleBodySchema,
   importCommitBodySchema,
   importPreviewBodySchema,
   spaceItemParamsSchema,
+  type BalanceCheck,
   type CategoryRule,
   type ImportPreview,
   type ImportResult,
@@ -45,7 +49,7 @@ import {
 } from '../../db/schema';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
-import { accountForEntry, findAccount } from '../accounts/service';
+import { accountForEntry, balancesFor, findAccount, type AccountRow } from '../accounts/service';
 import {
   cardConfig,
   cardForEntry,
@@ -65,6 +69,129 @@ const MATCH_WINDOW_DAYS = 10;
 
 /** Importação de extrato (OFX/CSV) com deduplicação e regras de categoria. */
 export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+  const signedAmount = (type: string, amount: number) => {
+    if (type === 'adjustment') return amount;
+    return type === 'income' || type === 'transfer_in' ? amount : -amount;
+  };
+
+  /** Compara saldo do banco com o do app numa data e explica a diferença (12.5). */
+  const buildBalanceCheck = async (
+    spaceId: string,
+    account: AccountRow,
+    bankBalance: number,
+    refDate: string,
+    source: 'ofx' | 'manual',
+    opts: {
+      projectedDelta?: number;
+      excludePlannedIds?: Set<string>;
+      statementKeys?: Set<string>;
+      beforeInitialCandidates?: GapCandidate[];
+    } = {},
+  ): Promise<BalanceCheck> => {
+    const bal = (await balancesFor(db, spaceId, [account], refDate, refDate)).get(account.id);
+    const appBalance = bal?.current ?? 0;
+    const projectedAppBalance = appBalance + (opts.projectedDelta ?? 0);
+    const gap = bankBalance - projectedAppBalance;
+    if (gap === 0) {
+      return {
+        bankBalance,
+        date: refDate,
+        source,
+        appBalance,
+        projectedAppBalance,
+        gap: 0,
+        explanations: [],
+      };
+    }
+
+    const [plannedRows, settledRows] = await Promise.all([
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          type: transactions.type,
+          amount: transactions.amount,
+          description: transactions.description,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.accountId, account.id),
+            eq(transactions.status, 'planned'),
+            lte(transactions.date, refDate),
+            isNull(transactions.deletedAt),
+          ),
+        ),
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          type: transactions.type,
+          amount: transactions.amount,
+          description: transactions.description,
+          importKey: transactions.importKey,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.accountId, account.id),
+            eq(transactions.status, 'settled'),
+            gte(transactions.date, addDays(refDate, -60)),
+            lte(transactions.date, refDate),
+            isNull(transactions.deletedAt),
+          ),
+        ),
+    ]);
+
+    const candidates: GapCandidate[] = [];
+    for (const p of plannedRows) {
+      if (opts.excludePlannedIds?.has(p.id)) continue;
+      const effect = signedAmount(p.type, p.amount);
+      candidates.push({
+        id: p.id,
+        kind: 'planned',
+        date: p.date,
+        description: p.description,
+        amount: Math.abs(p.amount),
+        effect,
+      });
+    }
+
+    // Identifica prováveis duplicados (mesma data, tipo e valor) e efetivados fora do extrato.
+    const seenSig = new Set<string>();
+    for (const s of settledRows) {
+      const sig = `${s.date}|${s.type}|${s.amount}`;
+      const isDup = seenSig.has(sig);
+      seenSig.add(sig);
+      const inStatement = Boolean(s.importKey && opts.statementKeys?.has(s.importKey));
+      if (!isDup && inStatement) continue;
+      const effect = -signedAmount(s.type, s.amount);
+      candidates.push({
+        id: s.id,
+        kind: isDup ? 'possible_duplicate' : 'extra_settled',
+        date: s.date,
+        description: s.description,
+        amount: Math.abs(s.amount),
+        effect,
+      });
+    }
+
+    if (opts.beforeInitialCandidates?.length) {
+      candidates.push(...opts.beforeInitialCandidates);
+    }
+
+    return {
+      bankBalance,
+      date: refDate,
+      source,
+      appBalance,
+      projectedAppBalance,
+      gap,
+      explanations: explainBalanceGap(gap, candidates),
+    };
+  };
   const rulesOf = async (spaceId: string) =>
     db
       .select({
@@ -419,6 +546,44 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       });
       const exact = rows.filter((r) => r.duplicate === 'exact').length;
       const possible = rows.filter((r) => r.duplicate === 'possible').length;
+      let balanceCheck: BalanceCheck | null = null;
+      if (target.kind === 'account' && parsed.ledgerBalance) {
+        const refDate = parsed.ledgerBalance.date ?? (to || today());
+        const excludePlannedIds = new Set<string>();
+        let projectedDelta = 0;
+        const beforeInitialCandidates: GapCandidate[] = [];
+        for (const r of rows) {
+          const signed = r.type === 'income' ? r.amount : -r.amount;
+          if (r.beforeInitialDate && !r.duplicate) {
+            beforeInitialCandidates.push({
+              id: `before:${r.importKey}`,
+              kind: 'before_initial',
+              date: r.date,
+              description: r.description,
+              amount: r.amount,
+              effect: signed,
+            });
+            continue;
+          }
+          if (r.duplicate || r.date > refDate) continue;
+          if (r.match?.kind === 'settled') continue;
+          if (r.match?.kind === 'planned') excludePlannedIds.add(r.match.id);
+          projectedDelta += signed;
+        }
+        balanceCheck = await buildBalanceCheck(
+          spaceId,
+          target.account,
+          parsed.ledgerBalance.amount,
+          refDate,
+          'ofx',
+          {
+            projectedDelta,
+            excludePlannedIds,
+            statementKeys: new Set(keys),
+            beforeInitialCandidates,
+          },
+        );
+      }
       return {
         rows,
         counts: {
@@ -430,6 +595,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           ).length,
           matched: rows.filter((r) => r.match && !r.beforeInitialDate).length,
         },
+        balanceCheck,
       };
     },
   );
@@ -928,6 +1094,31 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         .returning({ id: categoryRules.id });
       rulesCreated += rule.length;
     }
+    let balanceCheck: BalanceCheck | null = null;
+    if (target.kind === 'account' && body.statementBalance) {
+      const freshAccount = await findAccount(db, spaceId, target.account.id);
+      const check = await buildBalanceCheck(
+        spaceId,
+        freshAccount,
+        body.statementBalance.amount,
+        body.statementBalance.date,
+        'ofx',
+        { statementKeys: new Set(body.items.map((i) => i.importKey)) },
+      );
+      if (check.gap === 0) {
+        await db
+          .update(accounts)
+          .set({
+            lastReconciledAt: body.statementBalance.date,
+            lastReconciledBalance: body.statementBalance.amount,
+          })
+          .where(eq(accounts.id, freshAccount.id));
+        balanceCheck = { ...check, reconciled: true };
+      } else {
+        balanceCheck = { ...check, reconciled: false };
+      }
+    }
+
     return {
       created,
       confirmed,
@@ -935,7 +1126,25 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       skipped: body.items.length - created - confirmed - linked,
       rulesCreated,
       newInitialDate,
+      ...(balanceCheck ? { balanceCheck } : {}),
     };
+  });
+
+  /** Compara saldo informado pelo usuário (CSV ou conferência manual) com o do app (12.5). */
+  app.post('/import/balance-check', async (request): Promise<BalanceCheck> => {
+    const spaceId = spaceIdOf(request);
+    const body = balanceCheckBodySchema.parse(request.body ?? {});
+    const account = await findAccount(db, spaceId, body.accountId);
+    const refDate = body.date ?? today();
+    const check = await buildBalanceCheck(spaceId, account, body.bankBalance, refDate, 'manual');
+    const reconciled = check.gap === 0 && body.markReconciled;
+    if (reconciled) {
+      await db
+        .update(accounts)
+        .set({ lastReconciledAt: refDate, lastReconciledBalance: body.bankBalance })
+        .where(eq(accounts.id, account.id));
+    }
+    return { ...check, reconciled };
   });
 
   app.get('/category-rules', async (request) => {

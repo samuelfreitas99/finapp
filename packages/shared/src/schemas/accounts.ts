@@ -60,6 +60,8 @@ export const accountSchema = z.object({
   ownerUserId: z.uuid().nullable(),
   bankCode: z.string().nullable(),
   accountHint: z.string().nullable(),
+  lastReconciledAt: isoDateSchema.nullable(),
+  lastReconciledBalance: z.int().nullable(),
   archived: z.boolean(),
   /** Saldo atual (efetivados até hoje). */
   balance: z.int(),

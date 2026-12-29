@@ -27,7 +27,7 @@ import {
 } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { uuidv7 } from 'uuidv7';
-import { invoicePayments, transactions, transactionTags } from '../../db/schema';
+import { accounts, invoicePayments, transactions, transactionTags } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
@@ -656,7 +656,13 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
     const balance = (await balancesFor(db, spaceId, [account], date, date)).get(account.id);
     if (!balance) throw new Error('saldo não calculado');
     const diff = adjustmentAmount(balance.current, body.realBalance);
-    if (diff === null) return reply.code(200).send({ adjustment: null, balance: balance.current });
+    if (diff === null) {
+      await db
+        .update(accounts)
+        .set({ lastReconciledAt: date, lastReconciledBalance: body.realBalance })
+        .where(eq(accounts.id, account.id));
+      return reply.code(200).send({ adjustment: null, balance: balance.current });
+    }
     const [row] = await db
       .insert(transactions)
       .values({
@@ -674,6 +680,10 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       })
       .returning();
     if (!row) throw new Error('falha ao criar ajuste');
+    await db
+      .update(accounts)
+      .set({ lastReconciledAt: date, lastReconciledBalance: body.realBalance })
+      .where(eq(accounts.id, account.id));
     return reply.code(201).send({ adjustment: toTransaction(row), balance: body.realBalance });
   });
 }

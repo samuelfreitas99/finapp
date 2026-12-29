@@ -29,6 +29,8 @@ function toAccount(row: AccountRow, balance: AccountBalance, forecastDate: strin
     ownerUserId: row.ownerUserId,
     bankCode: row.bankCode,
     accountHint: row.accountHint,
+    lastReconciledAt: row.lastReconciledAt,
+    lastReconciledBalance: row.lastReconciledBalance,
     archived: row.archivedAt !== null,
     balance: balance.current,
     forecastBalance: balance.forecast,

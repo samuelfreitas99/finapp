@@ -122,6 +122,51 @@ export const importRowSchema = z.object({
 });
 export type ImportRow = z.infer<typeof importRowSchema>;
 
+export const gapCandidateKindSchema = z.enum([
+  'planned',
+  'extra_settled',
+  'possible_duplicate',
+  'before_initial',
+]);
+
+export const gapCandidateSchema = z.object({
+  id: z.string(),
+  kind: gapCandidateKindSchema,
+  date: isoDateSchema,
+  description: z.string(),
+  amount: z.int(),
+  effect: z.int(),
+});
+export type GapCandidateDto = z.infer<typeof gapCandidateSchema>;
+
+export const gapExplanationSchema = z.object({
+  items: z.array(gapCandidateSchema),
+  totalEffect: z.int(),
+});
+export type GapExplanationDto = z.infer<typeof gapExplanationSchema>;
+
+export const balanceCheckSchema = z.object({
+  bankBalance: z.int(),
+  date: isoDateSchema,
+  source: z.enum(['ofx', 'manual']),
+  appBalance: z.int(),
+  projectedAppBalance: z.int(),
+  /** Diferença `bankBalance - projectedAppBalance` (ou `bankBalance - appBalance`). */
+  gap: z.int(),
+  explanations: z.array(gapExplanationSchema),
+  /** True quando o saldo bateu e foi gravado em `accounts.last_reconciled_at`. */
+  reconciled: z.boolean().optional(),
+});
+export type BalanceCheck = z.infer<typeof balanceCheckSchema>;
+
+export const balanceCheckBodySchema = z.object({
+  accountId: z.uuid(),
+  bankBalance: z.int(),
+  date: isoDateSchema.optional(),
+  markReconciled: z.boolean().default(true),
+});
+export type BalanceCheckBody = z.input<typeof balanceCheckBodySchema>;
+
 export const importPreviewSchema = z.object({
   rows: z.array(importRowSchema),
   counts: z.object({
@@ -132,6 +177,8 @@ export const importPreviewSchema = z.object({
     /** Itens que confirmam um previsto ou ligam um lançamento já feito. */
     matched: z.int(),
   }),
+  /** Conferência com `<LEDGERBAL>` do OFX (quando presente em extrato de conta). */
+  balanceCheck: balanceCheckSchema.nullable().optional(),
 });
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
 
@@ -187,6 +234,13 @@ export const importCommitBodySchema = z
      * item mais antigo e o saldo inicial é recalculado para o saldo de hoje não mudar.
      */
     extendStart: z.boolean().default(false),
+    /** Saldo do extrato (ex.: `<LEDGERBAL>` do OFX) para conferência pós-importação (12.5). */
+    statementBalance: z
+      .object({
+        amount: z.int(),
+        date: isoDateSchema,
+      })
+      .nullish(),
   })
   .refine(oneTarget, oneTargetMessage);
 
@@ -202,6 +256,8 @@ export const importResultSchema = z.object({
   rulesCreated: z.int(),
   /** Novo início da conta, quando `extendStart` recuou a data. */
   newInitialDate: isoDateSchema.nullable(),
+  /** Conferência de saldo pós-commit quando `statementBalance` foi enviado. */
+  balanceCheck: balanceCheckSchema.nullable().optional(),
 });
 export type ImportResult = z.infer<typeof importResultSchema>;
 

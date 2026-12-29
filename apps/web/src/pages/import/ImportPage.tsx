@@ -1,8 +1,10 @@
-import { addYearMonths, suggestRulePattern } from '@finapp/core';
-import type { ImportPreview, ImportRow } from '@finapp/shared';
+import { addYearMonths, suggestRulePattern, todayIn } from '@finapp/core';
+import type { BalanceCheck, ImportPreview, ImportRow } from '@finapp/shared';
 import { FileUp, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
+import { BalanceCheckCard } from '../../components/BalanceCheckCard';
+import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
 import { monthLabel } from '../../lib/dates';
@@ -121,22 +123,32 @@ function Rules() {
 
 /** Importação de extrato OFX/CSV: prévia, duplicados e categorias por regra. */
 export function ImportPage() {
+  const [searchParams] = useSearchParams();
+  const initialTarget = searchParams.get('conta')
+    ? `acc:${searchParams.get('conta')}`
+    : searchParams.get('cartao')
+      ? `card:${searchParams.get('cartao')}`
+      : '';
+  const initialMonth = searchParams.get('mes') ?? '';
   const toast = useToast();
   const { hidden } = useHiddenValues();
   const accounts = useAccounts();
   const cards = useCards();
   const categories = useCategories();
-  const { preview, commit } = useImport();
+  const { preview, commit, balanceCheck: checkBalance } = useImport();
   const input = useRef<HTMLInputElement>(null);
   // `acc:<id>` (extrato de conta) ou `card:<id>` (fatura de cartão).
-  const [targetValue, setTargetValue] = useState('');
-  const [invoiceMonth, setInvoiceMonth] = useState('');
+  const [targetValue, setTargetValue] = useState(initialTarget);
+  const [invoiceMonth, setInvoiceMonth] = useState(initialMonth);
   const [invert, setInvert] = useState(false);
   const [file, setFile] = useState<{ name: string; content: string; format: 'ofx' | 'csv' } | null>(
     null,
   );
   const [lines, setLines] = useState<Line[] | null>(null);
   const [counts, setCounts] = useState<ImportPreview['counts'] | null>(null);
+  const [previewBalance, setPreviewBalance] = useState<BalanceCheck | null>(null);
+  const [manualBalance, setManualBalance] = useState<number>(0);
+  const [manualCheck, setManualCheck] = useState<BalanceCheck | null>(null);
   const [done, setDone] = useState<{
     created: number;
     confirmed: number;
@@ -144,6 +156,7 @@ export function ImportPage() {
     skipped: number;
     rules: number;
     newInitialDate: string | null;
+    balanceCheck: BalanceCheck | null;
   } | null>(null);
   // Trazer também os itens de antes do começo da conta no app.
   const [extendStart, setExtendStart] = useState(false);
@@ -151,6 +164,7 @@ export function ImportPage() {
   const target = targetValue || (accounts.data?.[0] ? `acc:${accounts.data[0].id}` : '');
   const isCard = target.startsWith('card:');
   const targetId = target.slice(target.indexOf(':') + 1);
+  const account = !isCard ? accounts.data?.find((a) => a.id === targetId) : undefined;
   const card = isCard ? cards.data?.find((c) => c.id === targetId) : undefined;
   // Meses de fatura oferecidos: a aberta e as três anteriores; padrão a última fechada.
   const months = card
@@ -161,20 +175,38 @@ export function ImportPage() {
   const reset = () => {
     setLines(null);
     setFile(null);
+    setPreviewBalance(null);
+    setManualCheck(null);
   };
   const cats = categories.data ?? [];
   const optionsFor = (type: 'income' | 'expense') =>
     cats.filter((c) => c.kind === type && !c.isSystem && !c.archived);
-  const error = preview.error ?? commit.error;
+  const error = preview.error ?? commit.error ?? checkBalance.error;
+
+  const runManualBalanceCheck = (amount: number, date = todayIn()) => {
+    if (isCard || !targetId) return;
+    checkBalance.mutate(
+      { accountId: targetId, bankBalance: amount, date },
+      {
+        onSuccess: (res) => {
+          setManualCheck(res);
+          if (done) setDone((cur) => (cur ? { ...cur, balanceCheck: res } : cur));
+        },
+      },
+    );
+  };
 
   const load = (f: { name: string; content: string; format: 'ofx' | 'csv' }, inv: boolean) => {
     setDone(null);
     setExtendStart(false);
+    setPreviewBalance(null);
+    setManualCheck(null);
     preview.mutate(
       { ...targetBody, format: f.format, content: f.content, invert: inv },
       {
         onSuccess: (data) => {
           setCounts(data.counts);
+          setPreviewBalance(data.balanceCheck ?? null);
           setLines(
             data.rows.map((r) => {
               const isOwnTransfer =
@@ -288,6 +320,9 @@ export function ImportPage() {
               : null,
         })),
         ...(isCard ? {} : { extendStart }),
+        ...(!isCard && previewBalance
+          ? { statementBalance: { amount: previewBalance.bankBalance, date: previewBalance.date } }
+          : {}),
       },
       {
         onSuccess: (r) => {
@@ -298,10 +333,12 @@ export function ImportPage() {
             skipped: r.skipped,
             rules: r.rulesCreated,
             newInitialDate: r.newInitialDate,
+            balanceCheck: r.balanceCheck ?? null,
           });
           setExtendStart(false);
           setLines(null);
           setFile(null);
+          setPreviewBalance(null);
           toast({ text: 'Extrato importado.' });
         },
       },
@@ -427,6 +464,43 @@ export function ImportPage() {
               </li>
             )}
           </ul>
+          {!isCard && account && done.balanceCheck && (
+            <BalanceCheckCard
+              account={account}
+              check={done.balanceCheck}
+              mode="post"
+              onRecheck={() =>
+                done.balanceCheck &&
+                runManualBalanceCheck(done.balanceCheck.bankBalance, done.balanceCheck.date)
+              }
+            />
+          )}
+          {!isCard && account && !done.balanceCheck && (
+            <div className="form">
+              <div className="field">
+                <label htmlFor="imp-post-balance">
+                  Quanto o app do banco mostra hoje? (opcional)
+                </label>
+                <div className="field-row">
+                  <MoneyInput
+                    id="imp-post-balance"
+                    value={manualBalance}
+                    onChange={setManualBalance}
+                    allowNegative
+                    replaceOnType
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={checkBalance.isPending}
+                    onClick={() => runManualBalanceCheck(manualBalance)}
+                  >
+                    Conferir saldo
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -441,6 +515,46 @@ export function ImportPage() {
             {counts.possible > 0 ? `, ${counts.possible} parecem repetidos (desmarcados)` : ''}.
             Tudo entra como efetivado.
           </p>
+          {!isCard && account && previewBalance && (
+            <BalanceCheckCard account={account} check={previewBalance} mode="preview" />
+          )}
+          {!isCard && account && !previewBalance && (
+            <details className="entry__more">
+              <summary>Conferir com o saldo do banco (opcional)</summary>
+              <div className="stack" style={{ marginTop: 8 }}>
+                <div className="field">
+                  <label htmlFor="imp-csv-balance">Quanto o app do banco mostra hoje?</label>
+                  <div className="field-row">
+                    <MoneyInput
+                      id="imp-csv-balance"
+                      value={manualBalance}
+                      onChange={setManualBalance}
+                      allowNegative
+                      replaceOnType
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={checkBalance.isPending}
+                      onClick={() => runManualBalanceCheck(manualBalance)}
+                    >
+                      Conferir
+                    </button>
+                  </div>
+                </div>
+                {manualCheck && (
+                  <BalanceCheckCard
+                    account={account}
+                    check={manualCheck}
+                    mode="post"
+                    onRecheck={() =>
+                      runManualBalanceCheck(manualCheck.bankBalance, manualCheck.date)
+                    }
+                  />
+                )}
+              </div>
+            </details>
+          )}
           {earlier.length > 0 && !isCard && (
             <div className="alert" role="status">
               <p>

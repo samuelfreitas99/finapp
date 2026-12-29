@@ -811,4 +811,81 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
       [4, '2026-12'],
     ]);
   });
+
+  it('checks OFX LEDGERBAL against app balance, explains gap with unconfirmed planned entry, and marks reconciled (12.5)', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Saldo',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+
+    // Previsto ainda não confirmado que não está no extrato (ex.: débito em outro dia).
+    const planned = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        status: 'planned',
+        amount: 25000,
+        date: '2026-10-08',
+        description: 'Juros de obra',
+        accountId: acc.id,
+      })
+    ).json();
+
+    // Extrato OFX com uma compra de -100,00 e LEDGERBAL de 650,00 (= 1000 - 100 - 250).
+    const ofx = `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>
+<STMTTRN><DTPOSTED>20261005<TRNAMT>-100.00<FITID>bal-1<MEMO>Supermercado</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL><BALAMT>650.00<DTASOF>20261010</LEDGERBAL>
+</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+
+    const pre = (
+      await api('POST', '/import/preview', { accountId: acc.id, format: 'ofx', content: ofx })
+    ).json();
+    expect(pre.balanceCheck).toMatchObject({
+      bankBalance: 65000,
+      date: '2026-10-10',
+      source: 'ofx',
+      appBalance: 100000,
+      projectedAppBalance: 90000,
+      gap: -25000,
+    });
+    expect(pre.balanceCheck.explanations[0].items[0]).toMatchObject({
+      id: planned.id,
+      kind: 'planned',
+      effect: -25000,
+    });
+
+    // Importa o OFX: diferença continua -250,00 (não reconciliado ainda).
+    const committed = (
+      await api('POST', '/import/commit', {
+        accountId: acc.id,
+        items: [pre.rows[0]],
+        statementBalance: { amount: 65000, date: '2026-10-10' },
+      })
+    ).json();
+    expect(committed.balanceCheck).toMatchObject({
+      gap: -25000,
+      reconciled: false,
+    });
+
+    // Confirma o previsto e roda conferência manual: gap = 0 e grava lastReconciledAt!
+    await api('POST', `/transactions/${planned.id}/settle`, { date: '2026-10-08' });
+    const check = (
+      await api('POST', '/import/balance-check', {
+        accountId: acc.id,
+        bankBalance: 65000,
+        date: '2026-10-10',
+      })
+    ).json();
+    expect(check).toMatchObject({ gap: 0, reconciled: true });
+
+    const accAfter = (await api('GET', `/accounts/${acc.id}`)).json();
+    expect(accAfter).toMatchObject({
+      lastReconciledAt: '2026-10-10',
+      lastReconciledBalance: 65000,
+    });
+  });
 });

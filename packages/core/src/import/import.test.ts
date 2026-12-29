@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  explainBalanceGap,
   hasNearbyMatch,
   importKeys,
   matchCategoryRule,
@@ -287,5 +288,77 @@ describe('card invoice helpers', () => {
       { plannedDays: Infinity, settledDays: Infinity },
     );
     expect(out).toEqual([{ id: 'parcela', kind: 'settled' }]);
+  });
+});
+
+describe('parseOFX ledgerBalance', () => {
+  it('reads LEDGERBAL BALAMT and DTASOF (including negative or zero)', () => {
+    const ofx = `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>
+<STMTTRN><DTPOSTED>20261003<TRNAMT>-100.00<FITID>1<MEMO>Compra</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL>
+<BALAMT>1542.37
+<DTASOF>20261031120000[-3:BRT]
+</LEDGERBAL>
+</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+    const r = parseOFX(ofx);
+    expect(r.error).toBeNull();
+    expect(r.ledgerBalance).toEqual({ amount: 154237, date: '2026-10-31' });
+  });
+
+  it('returns null ledgerBalance when absent', () => {
+    expect(parseOFX(OFX_SGML).ledgerBalance).toBeNull();
+  });
+});
+
+describe('explainBalanceGap', () => {
+  it('finds exact 1-item, 2-item and 3-item matches preferring fewer items and planned entries', () => {
+    const candidates = [
+      {
+        id: 'p1',
+        kind: 'planned' as const,
+        date: '2026-11-10',
+        description: 'Juros de obra',
+        amount: 48363,
+        effect: -48363,
+      },
+      {
+        id: 'p2',
+        kind: 'planned' as const,
+        date: '2026-11-15',
+        description: 'Internet',
+        amount: 10000,
+        effect: -10000,
+      },
+      {
+        id: 'd1',
+        kind: 'possible_duplicate' as const,
+        date: '2026-11-05',
+        description: 'Café',
+        amount: 1500,
+        effect: 1500,
+      },
+      {
+        id: 'e1',
+        kind: 'extra_settled' as const,
+        date: '2026-11-01',
+        description: 'Lançamento extra',
+        amount: 38363,
+        effect: -38363,
+      },
+    ];
+    // 1-item exact match (-48363) wins over 2-item match (-10000 + -38363 = -48363).
+    const r1 = explainBalanceGap(-48363, candidates);
+    expect(r1[0]?.items.map((i) => i.id)).toEqual(['p1']);
+    expect(r1[1]?.items.map((i) => i.id).sort()).toEqual(['e1', 'p2']);
+
+    // 3-item match: -48363 + -10000 + 1500 = -56863
+    const r3 = explainBalanceGap(-56863, candidates);
+    expect(r3).toHaveLength(1);
+    expect(r3[0]?.items.map((i) => i.id).sort()).toEqual(['d1', 'p1', 'p2']);
+
+    // Zero gap or unmatched gap returns empty
+    expect(explainBalanceGap(0, candidates)).toEqual([]);
+    expect(explainBalanceGap(-99999, candidates)).toEqual([]);
   });
 });
