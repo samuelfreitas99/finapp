@@ -1,14 +1,113 @@
-import { ChevronRight, Landmark, Plus } from 'lucide-react';
+import { todayIn } from '@finapp/core';
+import type { Account } from '@finapp/shared';
+import { ChevronRight, Landmark, PiggyBank, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
+import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { useToast } from '../../components/Toast';
 import { ACCOUNT_TYPE_META } from '../../lib/accounts';
 import { money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useAccounts } from '../../lib/queries';
+import { useAccounts, useCreateTransfer } from '../../lib/queries';
+import { errorText } from '../transactions/EntryForm';
+
+function PocketMoveForm({
+  parent,
+  pocket,
+  direction,
+  onClose,
+}: {
+  parent: Account;
+  pocket: Account;
+  direction: 'deposit' | 'withdraw';
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const transfer = useCreateTransfer();
+  const [amount, setAmount] = useState(0);
+  const [date, setDate] = useState(todayIn());
+
+  const submit = () => {
+    if (amount <= 0) return;
+    const fromAccountId = direction === 'deposit' ? parent.id : pocket.id;
+    const toAccountId = direction === 'deposit' ? pocket.id : parent.id;
+    transfer.mutate(
+      {
+        fromAccountId,
+        toAccountId,
+        amount,
+        date,
+        status: 'settled',
+        description:
+          direction === 'deposit' ? `Guardar em ${pocket.name}` : `Resgatar de ${pocket.name}`,
+      },
+      {
+        onSuccess: () => {
+          toast({
+            text:
+              direction === 'deposit'
+                ? `${money(amount)} guardados em "${pocket.name}".`
+                : `${money(amount)} resgatados de "${pocket.name}".`,
+          });
+          onClose();
+        },
+      },
+    );
+  };
+
+  return (
+    <div className="card card--pad form" style={{ marginTop: 8 }}>
+      <strong>
+        {direction === 'deposit'
+          ? `Guardar de ${parent.name} → ${pocket.name}`
+          : `Resgatar de ${pocket.name} → ${parent.name}`}
+      </strong>
+      {transfer.isError && (
+        <p className="alert alert--error" role="alert">
+          {errorText(transfer.error)}
+        </p>
+      )}
+      <div className="field-row">
+        <div className="field">
+          <label htmlFor={`pm-amt-${pocket.id}`}>Valor</label>
+          <MoneyInput id={`pm-amt-${pocket.id}`} value={amount} onChange={setAmount} autoFocus />
+        </div>
+        <div className="field">
+          <label htmlFor={`pm-dt-${pocket.id}`}>Data</label>
+          <input
+            id={`pm-dt-${pocket.id}`}
+            type="date"
+            className="input"
+            value={date}
+            onChange={(e) => e.target.value && setDate(e.target.value)}
+          />
+        </div>
+      </div>
+      <div className="form-actions">
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={transfer.isPending || amount <= 0}
+          onClick={submit}
+        >
+          {transfer.isPending ? 'Transferindo…' : direction === 'deposit' ? 'Guardar' : 'Resgatar'}
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onClose}>
+          Cancelar
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function AccountsPage() {
   const [showArchived, setShowArchived] = useState(false);
+  const [moving, setMoving] = useState<{
+    parentId: string;
+    pocketId: string;
+    direction: 'deposit' | 'withdraw';
+  } | null>(null);
   const accounts = useAccounts({ includeArchived: showArchived });
   const { hidden } = useHiddenValues();
   const items = accounts.data ?? [];
@@ -17,6 +116,10 @@ export function AccountsPage() {
   const forecast = active
     .filter((a) => a.includeInTotals)
     .reduce((s, a) => s + a.forecastBalance, 0);
+
+  const byId = new Map(items.map((a) => [a.id, a]));
+  const topLevel = items.filter((a) => !a.parentAccountId || !byId.has(a.parentAccountId));
+  const pocketsOf = (parentId: string) => items.filter((a) => a.parentAccountId === parentId);
 
   return (
     <>
@@ -70,13 +173,15 @@ export function AccountsPage() {
         </section>
       )}
 
-      {items.length > 0 && (
+      {topLevel.length > 0 && (
         <ul className="list card">
-          {items.map((a) => {
+          {topLevel.map((a) => {
             const meta = ACCOUNT_TYPE_META[a.type];
             const Icon = meta.icon;
+            const pockets = pocketsOf(a.id);
+            const hasPockets = pockets.length > 0;
             return (
-              <li key={a.id}>
+              <li key={a.id} style={{ display: 'flex', flexDirection: 'column' }}>
                 <Link to={`/contas/${a.id}`} className="row-link">
                   <span
                     className="avatar"
@@ -88,16 +193,20 @@ export function AccountsPage() {
                   <span className="row-link__main">
                     <span className="row-link__title">{a.name}</span>
                     <span className="row-link__meta">
-                      {meta.label}
+                      {hasPockets
+                        ? `Disponível ${money(a.balance, hidden)} · Guardado ${money(a.reservedBalance, hidden)}`
+                        : meta.label}
                       {a.archived ? ', arquivada' : ''}
                       {!a.includeInTotals && !a.archived ? ', fora dos totais' : ''}
                     </span>
                   </span>
                   <span className="row-link__value">
-                    <strong className={`num ${a.balance < 0 ? 'expense' : ''}`}>
-                      {money(a.balance, hidden)}
+                    <strong
+                      className={`num ${(hasPockets ? a.totalBalance : a.balance) < 0 ? 'expense' : ''}`}
+                    >
+                      {money(hasPockets ? a.totalBalance : a.balance, hidden)}
                     </strong>
-                    {a.forecastBalance !== a.balance && (
+                    {a.forecastBalance !== a.balance && !hasPockets && (
                       <span className="row-link__meta num">
                         prev. {money(a.forecastBalance, hidden)}
                       </span>
@@ -105,6 +214,97 @@ export function AccountsPage() {
                   </span>
                   <ChevronRight size={18} aria-hidden="true" className="muted" />
                 </Link>
+
+                {(hasPockets || !a.archived) && (
+                  <div
+                    style={{
+                      padding: hasPockets ? '0 16px 12px 56px' : '0 16px 10px 56px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    {pockets.map((p) => (
+                      <div key={p.id} className="stack" style={{ gap: 4 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <Link
+                            to={`/contas/${p.id}`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              textDecoration: 'none',
+                              color: 'inherit',
+                            }}
+                          >
+                            <PiggyBank size={16} aria-hidden="true" className="muted" />
+                            <span>
+                              {p.name}
+                              {p.archived ? ' (arquivada)' : ''}
+                            </span>
+                          </Link>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <strong className="num">{money(p.balance, hidden)}</strong>
+                            {!a.archived && !p.archived && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost"
+                                  onClick={() =>
+                                    setMoving({
+                                      parentId: a.id,
+                                      pocketId: p.id,
+                                      direction: 'deposit',
+                                    })
+                                  }
+                                >
+                                  Guardar
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost"
+                                  onClick={() =>
+                                    setMoving({
+                                      parentId: a.id,
+                                      pocketId: p.id,
+                                      direction: 'withdraw',
+                                    })
+                                  }
+                                >
+                                  Resgatar
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        {moving?.pocketId === p.id && moving.parentId === a.id && (
+                          <PocketMoveForm
+                            parent={a}
+                            pocket={p}
+                            direction={moving.direction}
+                            onClose={() => setMoving(null)}
+                          />
+                        )}
+                      </div>
+                    ))}
+                    {!a.archived && (
+                      <div>
+                        <Link to={`/contas/nova?mae=${a.id}`} className="btn btn--ghost">
+                          <Plus size={14} aria-hidden="true" />
+                          Nova caixinha
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}

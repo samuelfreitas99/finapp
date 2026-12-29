@@ -2,7 +2,7 @@ import { BRAZILIAN_BANKS, todayIn } from '@finapp/core';
 import { ACCOUNT_TYPES, type Account, type AccountType } from '@finapp/shared';
 import { Archive, ArchiveRestore, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -29,6 +29,7 @@ interface FormState {
   includeInTotals: boolean;
   bankCode: string;
   accountHint: string;
+  parentAccountId: string;
 }
 
 function errorText(err: unknown) {
@@ -37,12 +38,16 @@ function errorText(err: unknown) {
 
 function AccountForm({
   initial,
+  parentOptions,
+  canBePocket = true,
   submitLabel,
   pending,
   error,
   onSubmit,
 }: {
   initial: FormState;
+  parentOptions: Account[];
+  canBePocket?: boolean;
   submitLabel: string;
   pending: boolean;
   error: unknown;
@@ -51,6 +56,9 @@ function AccountForm({
   const [form, setForm] = useState(initial);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
+  const chosenParent = form.parentAccountId
+    ? parentOptions.find((a) => a.id === form.parentAccountId)
+    : undefined;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -142,19 +150,57 @@ function AccountForm({
         </div>
       </fieldset>
 
-      <label className="toggle">
-        <input
-          type="checkbox"
-          checked={form.includeInTotals}
-          onChange={(e) => set('includeInTotals', e.target.checked)}
-        />
-        <span>
-          <strong>Somar no saldo total</strong>
-          <span className="muted">
-            Desligue para reservas e investimentos que não são do dia a dia.
+      {canBePocket && parentOptions.length > 0 && (
+        <div className="field">
+          <label htmlFor="parentAccountId">Caixinha dentro de (opcional)</label>
+          <select
+            id="parentAccountId"
+            className="input"
+            value={form.parentAccountId}
+            onChange={(e) => {
+              const nextParentId = e.target.value;
+              const p = parentOptions.find((a) => a.id === nextParentId);
+              setForm((f) => ({
+                ...f,
+                parentAccountId: nextParentId,
+                ...(p ? { includeInTotals: p.includeInTotals } : {}),
+              }));
+            }}
+          >
+            <option value="">Conta principal (não é caixinha)</option>
+            {parentOptions.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+          <span className="muted field-hint">
+            Use para cofrinhos/caixinhas (ex.: Caixinha do Nubank). O saldo aparece junto da conta
+            principal, separado entre disponível e guardado.
           </span>
-        </span>
-      </label>
+        </div>
+      )}
+
+      {chosenParent ? (
+        <p className="muted">
+          <strong>Somar no saldo total:</strong> herda de {chosenParent.name} (
+          {chosenParent.includeInTotals ? 'sim' : 'não'}).
+        </p>
+      ) : (
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={form.includeInTotals}
+            onChange={(e) => set('includeInTotals', e.target.checked)}
+          />
+          <span>
+            <strong>Somar no saldo total</strong>
+            <span className="muted">
+              Desligue para reservas e investimentos que não são do dia a dia.
+            </span>
+          </span>
+        </label>
+      )}
 
       <details className="entry__more">
         <summary>Para reconhecer extratos (opcional)</summary>
@@ -204,28 +250,41 @@ function AccountForm({
 }
 
 export function NewAccountPage() {
+  const [searchParams] = useSearchParams();
+  const parentFromUrl = searchParams.get('mae') ?? '';
   const create = useCreateAccount();
   const existing = useAccounts({ includeArchived: true });
+  const parentOptions = (existing.data ?? []).filter(
+    (a) => !a.archived && a.parentAccountId === null,
+  );
+  const initialParent = parentOptions.find((a) => a.id === parentFromUrl);
   const color =
-    ACCOUNT_COLORS[(existing.data?.length ?? 0) % ACCOUNT_COLORS.length] ?? ACCOUNT_COLORS[0];
+    initialParent?.color ??
+    ACCOUNT_COLORS[(existing.data?.length ?? 0) % ACCOUNT_COLORS.length] ??
+    ACCOUNT_COLORS[0];
   const navigate = useNavigate();
   const toast = useToast();
   return (
     <>
-      <PageHeader title="Nova conta" back="/contas" />
+      <PageHeader
+        title={initialParent ? `Nova caixinha em ${initialParent.name}` : 'Nova conta'}
+        back="/contas"
+      />
       <AccountForm
-        key={color}
+        key={`${color}-${initialParent?.id ?? ''}`}
+        parentOptions={parentOptions}
         initial={{
           name: '',
-          type: 'checking',
+          type: initialParent ? 'savings' : 'checking',
           initialBalance: 0,
           initialDate: todayIn(),
           color,
-          includeInTotals: true,
+          includeInTotals: initialParent ? initialParent.includeInTotals : true,
           bankCode: '',
           accountHint: '',
+          parentAccountId: initialParent?.id ?? '',
         }}
-        submitLabel="Criar conta"
+        submitLabel={initialParent ? 'Criar caixinha' : 'Criar conta'}
         pending={create.isPending}
         error={create.error}
         onSubmit={(f) =>
@@ -234,6 +293,7 @@ export function NewAccountPage() {
               ...f,
               bankCode: f.bankCode || null,
               accountHint: f.accountHint.trim() || null,
+              parentAccountId: f.parentAccountId || null,
             },
             {
               onSuccess: (a) => {
@@ -342,6 +402,7 @@ function AdjustBalance({ account }: { account: Account }) {
 export function EditAccountPage() {
   const { id = '' } = useParams();
   const account = useAccount(id);
+  const allAccounts = useAccounts({ includeArchived: true });
   const update = useUpdateAccount(id);
   const remove = useDeleteAccount(id);
   const navigate = useNavigate();
@@ -359,6 +420,10 @@ export function EditAccountPage() {
     );
   }
   const a = account.data;
+  const hasPockets = (allAccounts.data ?? []).some((x) => x.parentAccountId === a.id);
+  const parentOptions = (allAccounts.data ?? []).filter(
+    (x) => !x.archived && x.parentAccountId === null && x.id !== a.id,
+  );
 
   const setArchived = (archived: boolean) =>
     update.mutate(
@@ -377,6 +442,8 @@ export function EditAccountPage() {
       <PageHeader title={a.name} back="/contas" />
       <AccountForm
         key={a.id}
+        parentOptions={parentOptions}
+        canBePocket={!hasPockets}
         initial={{
           name: a.name,
           type: a.type,
@@ -386,6 +453,7 @@ export function EditAccountPage() {
           includeInTotals: a.includeInTotals,
           bankCode: a.bankCode ?? '',
           accountHint: a.accountHint ?? '',
+          parentAccountId: a.parentAccountId ?? '',
         }}
         submitLabel="Salvar"
         pending={update.isPending}
@@ -396,6 +464,7 @@ export function EditAccountPage() {
               ...f,
               bankCode: f.bankCode || null,
               accountHint: f.accountHint.trim() || null,
+              parentAccountId: f.parentAccountId || null,
             },
             { onSuccess: () => toast({ text: 'Conta salva.' }) },
           )

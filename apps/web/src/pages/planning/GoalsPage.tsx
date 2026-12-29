@@ -1,6 +1,7 @@
 import type { Goal } from '@finapp/shared';
 import { Archive, Flag, Trash2, Undo2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -15,6 +16,7 @@ interface Draft {
   targetAmount: number;
   targetDate: string;
   accountId: string;
+  trackAccountBalance: boolean;
   savedAmount: number;
 }
 
@@ -24,6 +26,7 @@ const EMPTY: Draft = {
   targetAmount: 0,
   targetDate: '',
   accountId: '',
+  trackAccountBalance: false,
   savedAmount: 0,
 };
 
@@ -71,17 +74,23 @@ function GoalCard({
       <span className="muted">
         {money(goal.saved, hidden)} guardados de {money(goal.targetAmount, hidden)} ({pct}%)
       </span>
-      {goal.accountName && goal.accountBalance !== null && goal.reservedInAccount !== null && (
-        <span
-          className={goal.reservedInAccount > goal.accountBalance ? 'muted expense' : 'muted'}
-          role={goal.reservedInAccount > goal.accountBalance ? 'alert' : undefined}
-        >
-          Em {goal.accountName}: {money(goal.reservedInAccount, hidden)} reservados nas metas
-          {goal.reservedInAccount > goal.accountBalance
-            ? `, mais que o saldo de ${money(goal.accountBalance, hidden)}.`
-            : ` de ${money(goal.accountBalance, hidden)} de saldo.`}
-        </span>
+      {goal.trackAccountBalance && goal.accountName && (
+        <span className="muted">Acompanha automaticamente o saldo de {goal.accountName}.</span>
       )}
+      {!goal.trackAccountBalance &&
+        goal.accountName &&
+        goal.accountBalance !== null &&
+        goal.reservedInAccount !== null && (
+          <span
+            className={goal.reservedInAccount > goal.accountBalance ? 'muted expense' : 'muted'}
+            role={goal.reservedInAccount > goal.accountBalance ? 'alert' : undefined}
+          >
+            Em {goal.accountName}: {money(goal.reservedInAccount, hidden)} reservados nas metas
+            {goal.reservedInAccount > goal.accountBalance
+              ? `, mais que o saldo de ${money(goal.accountBalance, hidden)}.`
+              : ` de ${money(goal.accountBalance, hidden)} de saldo.`}
+          </span>
+        )}
       {goal.status === 'on_track' && goal.suggestedMonthly !== null && (
         <span>
           Guarde <strong className="num">{money(goal.suggestedMonthly, hidden)}</strong> por mês até{' '}
@@ -98,19 +107,26 @@ function GoalCard({
         </span>
       )}
       <div className="form__actions">
-        {!goal.archived && (
-          <button type="button" className="btn" onClick={onDeposit}>
-            Guardar / retirar
+        {!goal.archived &&
+          (goal.trackAccountBalance ? (
+            <Link to="/contas" className="btn">
+              Guardar em Contas
+            </Link>
+          ) : (
+            <button type="button" className="btn" onClick={onDeposit}>
+              Guardar / retirar
+            </button>
+          ))}
+        {!goal.trackAccountBalance && (
+          <button
+            type="button"
+            className="btn"
+            aria-expanded={showHistory}
+            onClick={() => setShowHistory((v) => !v)}
+          >
+            Histórico
           </button>
         )}
-        <button
-          type="button"
-          className="btn"
-          aria-expanded={showHistory}
-          onClick={() => setShowHistory((v) => !v)}
-        >
-          Histórico
-        </button>
         <button type="button" className="btn" onClick={onEdit}>
           Editar
         </button>
@@ -180,6 +196,7 @@ export function GoalsPage() {
       targetAmount: g.targetAmount,
       targetDate: g.targetDate ?? '',
       accountId: g.accountId ?? '',
+      trackAccountBalance: g.trackAccountBalance,
       savedAmount: 0,
     });
 
@@ -200,6 +217,7 @@ export function GoalsPage() {
           targetAmount: draft.targetAmount,
           targetDate: draft.targetDate || null,
           accountId: draft.accountId || null,
+          trackAccountBalance: Boolean(draft.accountId && draft.trackAccountBalance),
         },
         { onSuccess: () => done('Meta salva.') },
       );
@@ -210,7 +228,8 @@ export function GoalsPage() {
           targetAmount: draft.targetAmount,
           targetDate: draft.targetDate || null,
           accountId: draft.accountId || null,
-          savedAmount: draft.savedAmount,
+          trackAccountBalance: Boolean(draft.accountId && draft.trackAccountBalance),
+          savedAmount: draft.trackAccountBalance ? 0 : draft.savedAmount,
         },
         { onSuccess: () => done('Meta criada.') },
       );
@@ -270,26 +289,55 @@ export function GoalsPage() {
             />
           </div>
           <div className="field">
-            <label htmlFor="g-account">Onde o dinheiro está (opcional)</label>
+            <label htmlFor="g-account">Conta ou caixinha vinculada (opcional)</label>
             <select
               id="g-account"
               className="input"
               value={draft.accountId}
-              onChange={(e) => setDraft({ ...draft, accountId: e.target.value })}
+              onChange={(e) => {
+                const nextAcc = e.target.value;
+                const chosen = (accounts.data ?? []).find((a) => a.id === nextAcc);
+                setDraft({
+                  ...draft,
+                  accountId: nextAcc,
+                  // Se escolheu uma caixinha, oferece acompanhar o saldo dela automaticamente.
+                  trackAccountBalance: nextAcc
+                    ? Boolean(chosen?.parentAccountId || draft.trackAccountBalance)
+                    : false,
+                });
+              }}
             >
               <option value="">Nenhuma</option>
               {(accounts.data ?? []).map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.name}
+                  {a.parentAccountId ? `↳ ${a.name} (caixinha)` : a.name}
                 </option>
               ))}
             </select>
-            <p className="muted">
-              Só informa onde o dinheiro está: cada meta guarda o próprio valor (como um cofrinho) e
-              o app avisa se o que está reservado passar do saldo da conta.
-            </p>
+            {draft.accountId ? (
+              <label className="toggle" style={{ marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={draft.trackAccountBalance}
+                  onChange={(e) => setDraft({ ...draft, trackAccountBalance: e.target.checked })}
+                />
+                <span>
+                  <strong>O guardado é o saldo desta caixinha/conta</strong>
+                  <span className="muted">
+                    {' '}
+                    Atualiza sozinho quando você guarda, resgata ou lança rendimento. Desmarcado,
+                    funciona como cofrinho no papel.
+                  </span>
+                </span>
+              </label>
+            ) : (
+              <p className="muted">
+                Cada meta guarda o próprio valor (cofrinho no papel), ou pode acompanhar o saldo de
+                uma caixinha.
+              </p>
+            )}
           </div>
-          {!draft.id && (
+          {!draft.id && !draft.trackAccountBalance && (
             <div className="field">
               <label htmlFor="g-saved">Já guardado</label>
               <MoneyInput

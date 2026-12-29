@@ -72,6 +72,8 @@ export const goals = pgTable(
     targetAmount: bigint('target_amount', { mode: 'number' }).notNull(),
     targetDate: date('target_date', { mode: 'string' }),
     accountId: uuid('account_id').references(() => accounts.id),
+    /** Quando true, o guardado da meta acompanha automaticamente o saldo de `account_id` (13.1). */
+    trackAccountBalance: boolean('track_account_balance').notNull().default(false),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -81,6 +83,10 @@ export const goals = pgTable(
   (t) => [
     index('goals_space_idx').on(t.spaceId, t.deletedAt),
     check('goals_target_check', sql`${t.targetAmount} > 0`),
+    check(
+      'goals_track_balance_account_check',
+      sql`not ${t.trackAccountBalance} or ${t.accountId} is not null`,
+    ),
   ],
 );
 

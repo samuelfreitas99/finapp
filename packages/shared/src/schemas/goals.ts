@@ -7,9 +7,11 @@ export const createGoalBodySchema = z.object({
   name: nameSchema,
   targetAmount: targetAmountSchema,
   targetDate: isoDateSchema.nullish(),
-  /** Conta onde o dinheiro da meta fica: o guardado passa a ser o saldo dela. */
+  /** Conta/caixinha vinculada à meta. */
   accountId: z.uuid().nullish(),
-  /** Quanto já está guardado para a meta (vira o primeiro aporte). */
+  /** Quando true, o guardado da meta é o saldo atual de `accountId` (13.1). */
+  trackAccountBalance: z.boolean().default(false),
+  /** Quanto já está guardado para a meta (vira o primeiro aporte no modo cofrinho manual). */
   savedAmount: z.int().min(0).max(9_000_000_000_00).default(0),
 });
 export type CreateGoalBody = z.input<typeof createGoalBodySchema>;
@@ -20,6 +22,7 @@ export const updateGoalBodySchema = z
     targetAmount: targetAmountSchema,
     targetDate: isoDateSchema.nullable(),
     accountId: z.uuid().nullable(),
+    trackAccountBalance: z.boolean(),
     archived: z.boolean(),
   })
   .partial();
@@ -44,6 +47,7 @@ export const goalSchema = z.object({
   targetDate: z.string().nullable(),
   accountId: z.uuid().nullable(),
   accountName: z.string().nullable(),
+  trackAccountBalance: z.boolean(),
   /** Saldo atual da conta vinculada e quanto das metas dela já está reservado. */
   accountBalance: z.int().nullable(),
   reservedInAccount: z.int().nullable(),
