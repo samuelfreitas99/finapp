@@ -6,9 +6,9 @@ import {
   type DebtDetail,
   type DebtPreview,
 } from '@finapp/shared';
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { compareDates } from '@finapp/core';
+import { addDays, amortizeExtra, compareDates } from '@finapp/core';
 import { debts, transactions } from '../../db/schema';
 import { badRequest } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
@@ -37,7 +37,7 @@ import {
  * cronograma.
  * @see docs/api.md › Dívidas, RN 6
  */
-export function debtRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
   const toDebt = async (debt: DebtRow): Promise<Debt> => {
     const t = today();
     const rows = await installmentsOf(db, debt.id);
@@ -199,6 +199,177 @@ export function debtRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     if (body.contactId) await assertContact(db, spaceId, body.contactId);
     await db.update(debts).set(body).where(eq(debts.id, id));
     return detail(spaceId, id);
+  });
+
+  /** Análise sob demanda da dívida/financiamento com cálculo determinístico + resumo opcional da IA. */
+  app.get('/debts/:id/ai-advice', async (request) => {
+    const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
+    const debt = await findDebt(db, spaceId, id);
+    const t = today();
+    const [phases, rows, incomeRows] = await Promise.all([
+      phasesOf(db, debt.id),
+      installmentsOf(db, debt.id),
+      db
+        .select({ amount: transactions.amount })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.type, 'income'),
+            eq(transactions.status, 'settled'),
+            isNull(transactions.transferId),
+            isNull(transactions.deletedAt),
+            gte(transactions.date, addDays(t, -90)),
+            lte(transactions.date, t),
+          ),
+        ),
+    ]);
+    const summary = summaryOf(rows, t);
+    const dtos = toInstallmentDtos(rows, t);
+    const nextPending = dtos.find((d) => d.status !== 'paid') ?? null;
+    const avgMonthlyIncome = Math.round(incomeRows.reduce((s, r) => s + r.amount, 0) / 3);
+    const nextPaymentAmount = nextPending
+      ? Math.max(0, nextPending.amount - nextPending.paidAmount - nextPending.discount)
+      : null;
+    const incomeCommitmentPct =
+      avgMonthlyIncome > 0 && nextPaymentAmount !== null
+        ? Math.round((nextPaymentAmount / avgMonthlyIncome) * 100)
+        : null;
+
+    let extraAmortizationSample: {
+      extraAmount: number;
+      reduceTermSavings: number;
+      reduceTermMonthsSaved: number;
+      reduceInstallmentSavings: number;
+    } | null = null;
+
+    if (
+      debt.status === 'active' &&
+      debt.direction === 'i_owe' &&
+      summary.outstandingPrincipal > 0
+    ) {
+      const pendingRows = rows
+        .filter((r) => r.status !== 'paid')
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      const firstPending = pendingRows[0];
+      const activePhase = firstPending
+        ? phases.find((p) => p.id === firstPending.phaseId)
+        : undefined;
+      if (
+        firstPending &&
+        activePhase &&
+        (activePhase.system === 'price' || activePhase.system === 'sac') &&
+        activePhase.rateMonthly !== null &&
+        Number(activePhase.rateMonthly) > 0
+      ) {
+        const phasePending = pendingRows.filter((r) => r.phaseId === activePhase.id);
+        const phaseBalance = phasePending.reduce(
+          (s, r) => s + Math.max(0, r.principalPart - Math.min(r.paidAmount, r.principalPart)),
+          0,
+        );
+        const baseInterest = phasePending.reduce((s, r) => s + r.interestPart, 0);
+        const rate = Number(activePhase.rateMonthly);
+        if (phaseBalance > 1000 && phasePending.length >= 2) {
+          const extraAmount = Math.min(
+            phaseBalance - 100,
+            Math.max(100000, Math.round(phaseBalance * 0.1)),
+          );
+          if (extraAmount > 0 && extraAmount < phaseBalance) {
+            const byTerm = amortizeExtra({
+              system: activePhase.system,
+              balance: phaseBalance,
+              monthlyRate: rate,
+              remainingInstallments: phasePending.length,
+              extra: extraAmount,
+              mode: 'reduce_term',
+              nextDueDate: firstPending.dueDate,
+            });
+            const byInst = amortizeExtra({
+              system: activePhase.system,
+              balance: phaseBalance,
+              monthlyRate: rate,
+              remainingInstallments: phasePending.length,
+              extra: extraAmount,
+              mode: 'reduce_installment',
+              nextDueDate: firstPending.dueDate,
+            });
+            const termInterest = byTerm.reduce((s, r) => s + r.interestPart, 0);
+            const instInterest = byInst.reduce((s, r) => s + r.interestPart, 0);
+            extraAmortizationSample = {
+              extraAmount,
+              reduceTermSavings: Math.max(0, baseInterest - termInterest),
+              reduceTermMonthsSaved: Math.max(0, phasePending.length - byTerm.length),
+              reduceInstallmentSavings: Math.max(0, baseInterest - instInterest),
+            };
+          }
+        }
+      }
+    }
+
+    const fmt = (cents: number) =>
+      (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+    const parts: string[] = [];
+    parts.push(
+      `Saldo devedor principal: ${fmt(summary.outstandingPrincipal)} (${summary.remainingCount} parcela(s) restante(s)).`,
+    );
+    if (summary.interestToPay > 0) {
+      parts.push(`Juros previstos até o fim: ${fmt(summary.interestToPay)}.`);
+    }
+    if (summary.lateCount > 0) {
+      parts.push(`Atenção: há ${summary.lateCount} parcela(s) em atraso.`);
+    }
+    if (incomeCommitmentPct !== null) {
+      parts.push(
+        `A próxima parcela compromete cerca de ${incomeCommitmentPct}% da renda média recente.`,
+      );
+    }
+    if (extraAmortizationSample) {
+      parts.push(
+        `Um aporte extra de ${fmt(extraAmortizationSample.extraAmount)} reduzindo prazo economiza cerca de ${fmt(extraAmortizationSample.reduceTermSavings)} em juros (${extraAmortizationSample.reduceTermMonthsSaved} mês(es) a menos), contra ${fmt(extraAmortizationSample.reduceInstallmentSavings)} reduzindo parcela.`,
+      );
+    }
+    const fallback = parts.join(' ');
+
+    const metrics = {
+      outstandingPrincipal: summary.outstandingPrincipal,
+      remainingInterest: summary.interestToPay,
+      remainingCount: summary.remainingCount,
+      lateCount: summary.lateCount,
+      nextPaymentAmount,
+      incomeCommitmentPct,
+      extraAmortizationSample,
+    };
+
+    if (!ai?.isEnabled()) {
+      return { source: 'deterministic' as const, summary: fallback, metrics };
+    }
+
+    const aiText = await ai.summarizeInsights({
+      context: 'Análise prática de financiamento ou dívida pessoal',
+      debtName: debt.name,
+      direction: debt.direction === 'owed_to_me' ? 'a_receber' : 'a_pagar',
+      saldoDevedor: fmt(summary.outstandingPrincipal),
+      jurosRestantes: fmt(summary.interestToPay),
+      parcelasRestantes: summary.remainingCount,
+      parcelasAtrasadas: summary.lateCount,
+      proximaParcela: nextPaymentAmount !== null ? fmt(nextPaymentAmount) : null,
+      comprometimentoRendaPct: incomeCommitmentPct,
+      simulacaoAporteExtra: extraAmortizationSample
+        ? {
+            aporteExtra: fmt(extraAmortizationSample.extraAmount),
+            economiaReduzirPrazo: fmt(extraAmortizationSample.reduceTermSavings),
+            mesesEconomizados: extraAmortizationSample.reduceTermMonthsSaved,
+            economiaReduzirParcela: fmt(extraAmortizationSample.reduceInstallmentSavings),
+          }
+        : null,
+    });
+
+    return {
+      source: aiText ? ('ai' as const) : ('deterministic' as const),
+      summary: aiText ?? fallback,
+      metrics,
+    };
   });
 
   /**

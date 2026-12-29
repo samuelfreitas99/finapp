@@ -124,6 +124,29 @@ describe('classifyStatementLine (12.1)', () => {
         accountCtx,
       ),
     ).toMatchObject({ kind: 'debt_payment', hints: { debtId: 'debt-apto' } });
+
+    expect(
+      classifyStatementLine({ description: 'Dinheiro reservado', amount: -10000 }, accountCtx),
+    ).toMatchObject({ kind: 'reserve_move', hints: { reserveDirection: 'deposit' } });
+
+    expect(
+      classifyStatementLine(
+        { description: 'Transferencia para cofrinho', amount: -25000 },
+        accountCtx,
+      ),
+    ).toMatchObject({ kind: 'reserve_move', hints: { reserveDirection: 'deposit' } });
+
+    expect(
+      classifyStatementLine({ description: 'DEB AUT HABITACAO', amount: -120000 }, accountCtx),
+    ).toMatchObject({ kind: 'debt_payment' });
+
+    expect(
+      classifyStatementLine({ description: 'PREST HABIT 012', amount: -115000 }, accountCtx),
+    ).toMatchObject({ kind: 'debt_payment' });
+
+    expect(
+      classifyStatementLine({ description: 'JUROS OBRA CAIXA', amount: -52000 }, accountCtx),
+    ).toMatchObject({ kind: 'debt_payment', hints: { debtId: 'debt-apto' } });
   });
 
   it('recognizes installments, invoice payments, refunds and fees on card statements', () => {

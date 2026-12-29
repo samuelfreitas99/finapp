@@ -170,7 +170,7 @@ export function ImportPage() {
   const [file, setFile] = useState<{
     name: string;
     content: string;
-    format: 'ofx' | 'csv' | 'pdf';
+    format: 'ofx' | 'csv' | 'pdf' | 'image';
   } | null>(null);
   const [lines, setLines] = useState<Line[] | null>(null);
   const [counts, setCounts] = useState<ImportPreview['counts'] | null>(null);
@@ -236,7 +236,7 @@ export function ImportPage() {
   };
 
   const load = (
-    f: { name: string; content: string; format: 'ofx' | 'csv' | 'pdf' },
+    f: { name: string; content: string; format: 'ofx' | 'csv' | 'pdf' | 'image' },
     inv: boolean,
   ) => {
     setDone(null);
@@ -378,15 +378,52 @@ export function ImportPage() {
       reader.readAsDataURL(f);
     });
 
+  const resizeStatementImageToBase64 = (f: File) =>
+    new Promise<string>((resolve, reject) => {
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('canvas indisponível'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        resolve(dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('falha ao carregar imagem'));
+      };
+      img.src = url;
+    });
+
   const pick = async (files: FileList | null) => {
     const f = files?.[0];
     if (!f || !target) return;
-    const format: 'ofx' | 'csv' | 'pdf' = /\.pdf$/i.test(f.name)
-      ? 'pdf'
-      : /\.(ofx|qfx)$/i.test(f.name)
-        ? 'ofx'
-        : 'csv';
-    const content = format === 'pdf' ? await readBase64File(f) : await readTextFile(f);
+    const isImage = /^image\//i.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name);
+    const format: 'ofx' | 'csv' | 'pdf' | 'image' = isImage
+      ? 'image'
+      : /\.pdf$/i.test(f.name)
+        ? 'pdf'
+        : /\.(ofx|qfx)$/i.test(f.name)
+          ? 'ofx'
+          : 'csv';
+    const content =
+      format === 'pdf'
+        ? await readBase64File(f)
+        : format === 'image'
+          ? await resizeStatementImageToBase64(f)
+          : await readTextFile(f);
     const next = { name: f.name, content, format } as const;
     // Fatura em CSV ou PDF costuma trazer a compra como valor positivo.
     const inv = (format === 'csv' || format === 'pdf') && isCard ? true : false;
@@ -583,7 +620,7 @@ export function ImportPage() {
         <input
           ref={input}
           type="file"
-          accept=".ofx,.qfx,.csv,.pdf,text/csv,application/x-ofx,application/pdf"
+          accept=".ofx,.qfx,.csv,.pdf,.png,.jpg,.jpeg,.webp,text/csv,application/x-ofx,application/pdf,image/*"
           hidden
           onChange={(e) => void pick(e.target.files)}
         />
@@ -594,17 +631,18 @@ export function ImportPage() {
           onClick={() => input.current?.click()}
         >
           <FileUp size={18} aria-hidden="true" />
-          {preview.isPending ? 'Lendo arquivo…' : 'Escolher arquivo PDF, OFX ou CSV'}
+          {preview.isPending ? 'Lendo arquivo…' : 'Escolher PDF, print/imagem, OFX ou CSV'}
         </button>
         {preview.isPending && (
           <AiLoadingBanner
             label="Lendo arquivo e extraindo lançamentos…"
-            hint="PDFs mais longos podem levar alguns segundos."
+            hint="Extratos em imagem ou PDF da Caixa podem levar alguns segundos."
           />
         )}
         <p className="muted">
-          Aceita PDF (Mercado Pago, Caixa, Nubank…), OFX ou CSV. Se o banco gera apenas 1 mês por
-          arquivo, envie um período depois do outro — o app nunca duplica lançamentos já importados.
+          Aceita PDF (inclusive comprovantes em imagem da Caixa), print/foto do extrato, OFX ou CSV.
+          Se o banco gera apenas 1 mês por arquivo, envie um período depois do outro — o app nunca
+          duplica lançamentos já importados.
         </p>
         {(file?.format === 'csv' || file?.format === 'pdf') && (
           <label className="toggle">

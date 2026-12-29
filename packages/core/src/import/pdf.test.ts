@@ -58,6 +58,32 @@ describe('parseBrazilianPdfStatement (15.8)', () => {
     expect(inverted.entries.map((e) => e.amount)).toEqual([-4590, -2450]);
   });
 
+  it('parses Caixa multi-line text layout, glued D/C signs, negative trailing signs and Saldo atual', () => {
+    const multiline = [
+      'CAIXA ECONOMICA FEDERAL',
+      '07/11/2026',
+      'PIX RECEBIDO',
+      '1.000,00C',
+      '1.500,00C',
+      '10/11/2026',
+      'DEB AUT HABITACAO',
+      '483,63D',
+      '1.016,37C',
+      '12/11/2026',
+      'TARIFA MENSAL',
+      '15,00-',
+      'Saldo atual R$ 1.001,37',
+    ].join('\n');
+
+    const res = parseBrazilianPdfStatement(multiline, 2026);
+    expect(res.entries).toEqual([
+      { date: '2026-11-07', description: 'PIX RECEBIDO', amount: 100000, fitId: null },
+      { date: '2026-11-10', description: 'DEB AUT HABITACAO', amount: -48363, fitId: null },
+      { date: '2026-11-12', description: 'TARIFA MENSAL', amount: -1500, fitId: null },
+    ]);
+    expect(res.ledgerBalance).toEqual({ amount: 100137, date: '2026-11-10' });
+  });
+
   it('ignores unknown layouts cleanly returning empty array so AI fallback can trigger', () => {
     const res = parseBrazilianPdfStatement('Documento sem formato tabular conhecido.', 2026);
     expect(res.entries).toEqual([]);

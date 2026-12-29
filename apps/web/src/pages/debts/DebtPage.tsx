@@ -5,17 +5,20 @@ import {
   CircleCheckBig,
   FastForward,
   Pencil,
+  Sparkles,
   TrendingDown,
   type LucideIcon,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
+import { api, spacePath } from '../../lib/api';
 import { DEBT_KIND_META, DEBT_SYSTEM_LABEL, INSTALLMENT_STATUS_LABEL } from '../../lib/debts';
 import { formatDate, money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useDebt, useDebtMutations } from '../../lib/queries';
+import { useDebt, useDebtMutations, useSpaceId } from '../../lib/queries';
 import { errorText } from '../transactions/EntryForm';
 import {
   AdvanceForm,
@@ -140,9 +143,29 @@ function Progress({
   );
 }
 
+interface DebtAiAdvice {
+  source: 'ai' | 'deterministic';
+  summary: string;
+  metrics: {
+    outstandingPrincipal: number;
+    remainingInterest: number;
+    remainingCount: number;
+    lateCount: number;
+    nextPaymentAmount: number | null;
+    incomeCommitmentPct: number | null;
+    extraAmortizationSample: {
+      extraAmount: number;
+      reduceTermSavings: number;
+      reduceTermMonthsSaved: number;
+      reduceInstallmentSavings: number;
+    } | null;
+  };
+}
+
 /** Painel e cronograma da dívida. @see RN 6.4, 6.7 */
 export function DebtPage() {
   const { id = '' } = useParams();
+  const spaceId = useSpaceId();
   const debt = useDebt(id);
   const { cancel } = useDebtMutations();
   const navigate = useNavigate();
@@ -151,6 +174,20 @@ export function DebtPage() {
   const [showAll, setShowAll] = useState(false);
   const [paying, setPaying] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [advice, setAdvice] = useState<DebtAiAdvice | null>(null);
+  const [adviceLoading, setAdviceLoading] = useState(false);
+
+  const runAdvice = async () => {
+    setAdviceLoading(true);
+    try {
+      const res = await api<DebtAiAdvice>(spacePath(spaceId, `/debts/${id}/ai-advice`));
+      setAdvice(res);
+    } catch {
+      toast({ text: 'Não foi possível analisar esta dívida agora.' });
+    } finally {
+      setAdviceLoading(false);
+    }
+  };
 
   if (debt.isPending) return <div className="skeleton" style={{ height: 480 }} />;
   if (debt.isError || !debt.data) {
@@ -230,6 +267,77 @@ export function DebtPage() {
             <EditDebtForm d={d} onDone={() => setPanel(null)} />
           </section>
         )
+      )}
+
+      {d.status === 'active' && (
+        <section className="card card--pad stack" aria-label="Análise inteligente">
+          <div className="section-head">
+            <h2>
+              {d.kind === 'property' || d.kind === 'financing'
+                ? 'Análise do financiamento'
+                : 'Análise da dívida'}
+            </h2>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={adviceLoading}
+              onClick={() => void runAdvice()}
+            >
+              <Sparkles size={16} aria-hidden="true" />
+              {adviceLoading
+                ? 'Analisando…'
+                : d.kind === 'property' || d.kind === 'financing'
+                  ? 'Analisar financiamento'
+                  : 'Analisar dívida'}
+            </button>
+          </div>
+          {adviceLoading && (
+            <AiLoadingBanner
+              compact
+              label="Analisando saldo devedor e cenários de amortização…"
+              hint="Calculando a economia real de juros e prazos."
+            />
+          )}
+          {advice && !adviceLoading && (
+            <div className="stack">
+              <p>{advice.summary}</p>
+              {advice.metrics.extraAmortizationSample && (
+                <dl className="invoice-head__rows">
+                  <div>
+                    <dt>Simulação de aporte extra</dt>
+                    <dd className="num">
+                      {money(advice.metrics.extraAmortizationSample.extraAmount, hidden)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Economia reduzindo prazo</dt>
+                    <dd className="num income">
+                      {money(advice.metrics.extraAmortizationSample.reduceTermSavings, hidden)} (
+                      {advice.metrics.extraAmortizationSample.reduceTermMonthsSaved} mês(es))
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Economia reduzindo parcela</dt>
+                    <dd className="num">
+                      {money(
+                        advice.metrics.extraAmortizationSample.reduceInstallmentSavings,
+                        hidden,
+                      )}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+              {!owedToMe && (
+                <div className="form-actions">
+                  <Link to={`/simuladores?divida=${d.id}`} className="btn btn--ghost">
+                    <Calculator size={16} aria-hidden="true" />
+                    Abrir simulador completo
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       )}
 
       <section className="card card--pad" aria-label="Números">

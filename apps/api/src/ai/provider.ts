@@ -99,5 +99,10 @@ export interface AiProvider {
     onDelta?: (chunk: string) => void,
   ): Promise<string>;
   extractPdfRows(text: string): Promise<RawPdfRow[]>;
+  /** Extrai lançamentos diretamente de imagens (prints ou páginas renderizadas de PDF sem texto). */
+  extractPdfImageRows?(
+    imagesBase64: readonly string[],
+    opts: { referenceYear: number; isCard: boolean },
+  ): Promise<RawPdfRow[]>;
   summarizeInsights(summaryData: Record<string, unknown>): Promise<string | null>;
 }

@@ -408,4 +408,35 @@ describe.skipIf(!testDatabaseUrl)('debts API (integration)', () => {
     expect((await bad({ kind: 'card_loan' })).statusCode).toBe(400);
     expect((await bad({ kind: 'bank_loan', moneyAccountId: accountId })).statusCode).toBe(400);
   });
+
+  it('returns deterministic financing advice and extra amortization comparison on /debts/:id/ai-advice', async () => {
+    const fin = (
+      await api('POST', '/debts', {
+        name: 'Financiamento Teste',
+        direction: 'i_owe',
+        kind: 'property',
+        principal: 10000000,
+        paymentAccountId: accountId,
+        phases: [
+          {
+            name: 'SAC',
+            system: 'sac',
+            principal: 10000000,
+            rateMonthly: 0.008,
+            installments: 24,
+            firstDueDate: '2026-11-10',
+          },
+        ],
+      })
+    ).json();
+    const res = await api('GET', `/debts/${fin.id}/ai-advice`);
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.source).toBe('deterministic');
+    expect(data.metrics.outstandingPrincipal).toBe(10000000);
+    expect(data.metrics.remainingCount).toBe(24);
+    expect(data.metrics.extraAmortizationSample).toBeTruthy();
+    expect(data.metrics.extraAmortizationSample.reduceTermSavings).toBeGreaterThan(0);
+    expect(data.summary).toContain('Saldo devedor principal');
+  });
 });

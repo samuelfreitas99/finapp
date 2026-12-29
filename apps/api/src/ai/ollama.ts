@@ -550,6 +550,72 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       return parsed.data.rows;
     },
 
+    async extractPdfImageRows(
+      imagesBase64: readonly string[],
+      imgOpts: { referenceYear: number; isCard: boolean },
+    ): Promise<RawPdfRow[]> {
+      if (!imagesBase64.length || !opts.model.trim()) return [];
+      const format = {
+        type: 'object',
+        properties: {
+          rows: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                date: { type: 'string' },
+                description: { type: 'string' },
+                signedAmountCents: { type: 'integer' },
+              },
+              required: ['date', 'description', 'signedAmountCents'],
+            },
+          },
+        },
+        required: ['rows'],
+      };
+      const allRows: RawPdfRow[] = [];
+      for (const rawImg of imagesBase64.slice(0, 3)) {
+        const clean = rawImg
+          .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '')
+          .replace(/\s+/g, '');
+        if (!clean) continue;
+        const kindLabel = imgOpts.isCard ? 'fatura de cartão de crédito' : 'extrato bancário';
+        const res = await requestChat(
+          {
+            format,
+            options: { num_predict: 1200, num_ctx: DEFAULT_NUM_CTX },
+            messages: [
+              {
+                role: 'system',
+                content:
+                  `Você lê imagens de ${kindLabel} brasileiro (ano de referência: ${imgOpts.referenceYear}). ` +
+                  'Extraia cada linha real de movimentação visível. ' +
+                  'Ignore cabeçalhos, rodapés, totais e linhas de saldo (SALDO ANTERIOR, SALDO DO DIA, SALDO ATUAL, TOTAL). ' +
+                  'date em YYYY-MM-DD (se o ano não aparecer, use o ano de referência). ' +
+                  'description curta e fiel ao texto da linha. ' +
+                  'signedAmountCents em centavos inteiros: NEGATIVO para saída/débito/compra/D e POSITIVO para entrada/crédito/estorno/C. ' +
+                  'Se não houver lançamentos legíveis, retorne {"rows": []}.',
+              },
+              {
+                role: 'user',
+                content: 'Extraia os lançamentos financeiros visíveis nesta imagem.',
+                images: [clean],
+              },
+            ],
+          },
+          'extractPdfImageRows',
+        );
+        if (!res?.message?.content) continue;
+        const parsed = rawPdfRowsSchema.safeParse(parseJsonSafe(res.message.content));
+        if (!parsed.success) {
+          log.warn?.({ task: 'extractPdfImageRows' }, 'resposta JSON da IA inválida');
+          continue;
+        }
+        allRows.push(...parsed.data.rows);
+      }
+      return allRows;
+    },
+
     async summarizeInsights(summaryData: Record<string, unknown>): Promise<string | null> {
       if (!opts.model.trim()) return null;
       const res = await requestChat(

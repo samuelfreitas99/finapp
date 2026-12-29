@@ -1,4 +1,10 @@
-import { addDays, addMonths, splitRecurrenceFrom, yearMonthOf } from '@finapp/core';
+import {
+  addDays,
+  addMonths,
+  detectRecurringPatterns,
+  splitRecurrenceFrom,
+  yearMonthOf,
+} from '@finapp/core';
 import {
   recurrenceBodySchema,
   recurrenceFromQuerySchema,
@@ -7,7 +13,7 @@ import {
   updateRecurrenceBodySchema,
   type Recurrence,
 } from '@finapp/shared';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { recurrences, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
@@ -37,7 +43,7 @@ const SCHEDULE_FIELDS = ['amount', 'frequency', 'interval', 'dayRule', 'adjust',
  * "a partir de" e encerramento. Os lançamentos previstos são gerados para 12 meses.
  * @see docs/api.md › Recorrências, RN 3
  */
-export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function recurrenceRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
   const toRecurrence = (row: RecurrenceRow): Recurrence => {
     const t = today();
     const rule = toRule(row);
@@ -180,6 +186,177 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today }: SpaceConte
       .orderBy(desc(recurrences.createdAt));
     return {
       items: rows.filter((r) => !r.endDate || r.endDate >= monthStart).map(toRecurrence),
+    };
+  });
+
+  /** Revisão inteligente das receitas e despesas fixas: padrões não cadastrados e desvios de valor. */
+  app.get('/recurrences/ai-review', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const t = today();
+    const monthStart = `${yearMonthOf(t)}-01`;
+    const fromDate = addDays(t, -180);
+
+    const [recRows, settledRows] = await Promise.all([
+      db
+        .select()
+        .from(recurrences)
+        .where(and(eq(recurrences.spaceId, spaceId), isNull(recurrences.deletedAt))),
+      db
+        .select({
+          id: transactions.id,
+          type: transactions.type,
+          amount: transactions.amount,
+          date: transactions.date,
+          description: transactions.description,
+          categoryId: transactions.categoryId,
+          recurrenceId: transactions.recurrenceId,
+          transferId: transactions.transferId,
+        })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            eq(transactions.status, 'settled'),
+            isNull(transactions.deletedAt),
+            isNull(transactions.transferId),
+            inArray(transactions.type, ['income', 'expense']),
+            gte(transactions.date, fromDate),
+            lte(transactions.date, t),
+          ),
+        )
+        .orderBy(desc(transactions.date)),
+    ]);
+
+    const active = recRows.filter((r) => !r.endDate || r.endDate >= monthStart);
+    const toMonthly = (r: RecurrenceRow) => {
+      if (r.frequency === 'weekly') return Math.round((r.amount * 52) / 12);
+      if (r.frequency === 'yearly') return Math.round(r.amount / 12);
+      if (r.frequency === 'every_n_months') return Math.round(r.amount / Math.max(1, r.interval));
+      return r.amount;
+    };
+
+    const monthlyFixedIncome = active
+      .filter((r) => r.type === 'income')
+      .reduce((s, r) => s + toMonthly(r), 0);
+    const monthlyFixedExpense = active
+      .filter((r) => r.type === 'expense')
+      .reduce((s, r) => s + toMonthly(r), 0);
+    const commitmentPct =
+      monthlyFixedIncome > 0 ? Math.round((monthlyFixedExpense / monthlyFixedIncome) * 100) : null;
+
+    const detected = detectRecurringPatterns(
+      settledRows.map((tx) => ({
+        id: tx.id,
+        type: tx.type as 'income' | 'expense',
+        amount: tx.amount,
+        date: tx.date,
+        description: tx.description,
+        categoryId: tx.categoryId,
+      })),
+      active
+        .filter((r) => r.type === 'income' || r.type === 'expense')
+        .map((r) => ({
+          id: r.id,
+          type: r.type as 'income' | 'expense',
+          description: r.description,
+        })),
+    );
+
+    const unregisteredPatterns = detected
+      .filter((p) => !p.alreadyRegistered)
+      .slice(0, 5)
+      .map((p) => ({
+        description: p.description,
+        avgAmount: p.averageAmount,
+        kind: p.type,
+        typicalDay: p.approxDay,
+        occurrences: p.occurrences,
+      }));
+
+    const driftItems: {
+      id: string;
+      description: string;
+      configuredAmount: number;
+      recentAvgAmount: number;
+      diffPct: number;
+    }[] = [];
+
+    for (const r of active) {
+      if (r.type === 'transfer' || r.amount <= 0) continue;
+      const linked = settledRows.filter((tx) => tx.recurrenceId === r.id).slice(0, 3);
+      if (linked.length < 2) continue;
+      const recentAvg = Math.round(linked.reduce((s, tx) => s + tx.amount, 0) / linked.length);
+      const diffPct = Math.round(((recentAvg - r.amount) / r.amount) * 100);
+      if (Math.abs(diffPct) > 15) {
+        driftItems.push({
+          id: r.id,
+          description: r.description,
+          configuredAmount: r.amount,
+          recentAvgAmount: recentAvg,
+          diffPct,
+        });
+      }
+    }
+
+    const fmt = (cents: number) =>
+      (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    const parts: string[] = [];
+    parts.push(
+      `Suas fixas somam ${fmt(monthlyFixedExpense)}/mês em despesas${monthlyFixedIncome > 0 ? ` e ${fmt(monthlyFixedIncome)}/mês em receitas (${commitmentPct}% comprometido)` : ''}.`,
+    );
+    if (unregisteredPatterns.length > 0) {
+      parts.push(
+        `Encontrei ${unregisteredPatterns.length} padrão(ões) recorrente(s) ainda não cadastrado(s) em Fixas.`,
+      );
+    }
+    if (driftItems.length > 0) {
+      parts.push(
+        `${driftItems.length} fixa(s) tiveram valor recente mais de 15% diferente do valor base.`,
+      );
+    }
+    if (unregisteredPatterns.length === 0 && driftItems.length === 0) {
+      parts.push('Nenhum desvio relevante ou recorrência esquecida foi detectado.');
+    }
+    const fallback = parts.join(' ');
+
+    if (!ai?.isEnabled()) {
+      return {
+        source: 'deterministic' as const,
+        summary: fallback,
+        monthlyFixedIncome,
+        monthlyFixedExpense,
+        commitmentPct,
+        unregisteredPatterns,
+        driftItems,
+      };
+    }
+
+    const aiText = await ai.summarizeInsights({
+      context: 'Revisão prática de receitas e despesas fixas',
+      despesasFixasMensais: fmt(monthlyFixedExpense),
+      receitasFixasMensais: fmt(monthlyFixedIncome),
+      comprometimentoPct: commitmentPct,
+      padroesNaoCadastrados: unregisteredPatterns.map((p) => ({
+        descricao: p.description,
+        valorMedio: fmt(p.avgAmount),
+        dia: p.typicalDay,
+      })),
+      desviosDeValor: driftItems.map((d) => ({
+        descricao: d.description,
+        valorCadastrado: fmt(d.configuredAmount),
+        mediaRecente: fmt(d.recentAvgAmount),
+        diferencaPct: d.diffPct,
+      })),
+    });
+
+    return {
+      source: aiText ? ('ai' as const) : ('deterministic' as const),
+      summary: aiText ?? fallback,
+      monthlyFixedIncome,
+      monthlyFixedExpense,
+      commitmentPct,
+      unregisteredPatterns,
+      driftItems,
     };
   });
 

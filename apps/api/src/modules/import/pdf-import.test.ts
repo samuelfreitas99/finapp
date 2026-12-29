@@ -51,6 +51,7 @@ describe.skipIf(!testDatabaseUrl)('PDF statement import API (15.8)', () => {
   let accountId: string;
   let aiEnabled = false;
   const extractSpy = vi.fn<AiProvider['extractPdfRows']>();
+  const extractImageSpy = vi.fn<NonNullable<AiProvider['extractPdfImageRows']>>();
 
   beforeAll(async () => {
     const temp = await createTempDb();
@@ -71,6 +72,7 @@ describe.skipIf(!testDatabaseUrl)('PDF statement import API (15.8)', () => {
       parseReceiptImage: async () => null,
       chatWithTools: async () => ({ content: '', toolCalls: [] }),
       extractPdfRows: extractSpy,
+      extractPdfImageRows: extractImageSpy,
       summarizeInsights: async () => null,
     };
     app = buildApp({
@@ -205,5 +207,35 @@ describe.skipIf(!testDatabaseUrl)('PDF statement import API (15.8)', () => {
     expect(data.rows[0].type).toBe('expense');
     expect(data.rows[1].type).toBe('expense');
     expect(data.rows[0].classification?.kind).toBe('card_installment');
+  });
+
+  it('supports screenshot/image statement preview via local vision and rejects when AI is off', async () => {
+    const fakeImg = Buffer.from('fake-jpeg-data').toString('base64');
+
+    aiEnabled = false;
+    const offRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceId}/import/preview`,
+      headers: { cookie, origin: appUrl },
+      payload: { accountId, format: 'image', content: fakeImg },
+    });
+    expect(offRes.statusCode).toBe(400);
+    expect(offRes.json().error.code).toBe('ai_disabled');
+
+    aiEnabled = true;
+    extractImageSpy.mockResolvedValueOnce([
+      { date: '2026-12-10', description: 'DEB AUT HABITACAO', signedAmountCents: -48363 },
+    ]);
+    const okRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceId}/import/preview`,
+      headers: { cookie, origin: appUrl },
+      payload: { accountId, format: 'image', content: fakeImg },
+    });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json().rows).toHaveLength(1);
+    expect(okRes.json().rows[0].description).toBe('DEB AUT HABITACAO');
+    expect(okRes.json().rows[0].amount).toBe(48363);
+    expect(okRes.json().rows[0].classification?.kind).toBe('debt_payment');
   });
 });

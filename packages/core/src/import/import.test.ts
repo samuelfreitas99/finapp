@@ -232,6 +232,30 @@ describe('reconcileStatement', () => {
       ),
     ).toEqual([null]);
   });
+
+  it('uses wider 60% tolerance for debt installments and breaks ties by description overlap', () => {
+    const jurosObra = {
+      ...c('juros', '2026-11-10', -48363, 'planned', { estimated: true }),
+      isDebt: true,
+      description: 'Juros de obra Caixa',
+    };
+    // +50% variação aceita para parcela de financiamento/dívida (mas recusada para despesa comum).
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-10', amount: -72500, description: 'DEB AUT JUROS OBRA' }],
+        [jurosObra],
+      ),
+    ).toEqual([{ id: 'juros', kind: 'planned' }]);
+
+    const a = { ...c('internet', '2026-11-10', -10000, 'planned'), description: 'Internet Claro' };
+    const b = { ...c('agua', '2026-11-10', -10000, 'planned'), description: 'Agua Copasa' };
+    expect(
+      reconcileStatement(
+        [{ date: '2026-11-10', amount: -10000, description: 'PGTO COPASA SANEAMENTO' }],
+        [a, b],
+      ),
+    ).toEqual([{ id: 'agua', kind: 'planned' }]);
+  });
 });
 
 describe('card invoice helpers', () => {

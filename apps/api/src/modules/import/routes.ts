@@ -55,7 +55,7 @@ import {
 import { badRequest, notFound } from '../../http/errors';
 import { maskSensitiveText } from '../../ai';
 import { AI_IMPORT_MAX_LINES, processAiImportBatch } from '../../jobs/ai-import';
-import { extractPdfTextFromBase64 } from './pdf-extract';
+import { extractPdfTextFromBase64, renderPdfPagesToJpegBase64 } from './pdf-extract';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry, balancesFor, findAccount, type AccountRow } from '../accounts/service';
 import {
@@ -72,7 +72,7 @@ import { insertDebt, recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { transferLegs } from '../transactions/service';
 
-const BODY_LIMIT = 3 * 1024 * 1024;
+const BODY_LIMIT = 5 * 1024 * 1024;
 /** Janela de busca de lançamentos existentes (o previsto pode estar até 10 dias longe). */
 const MATCH_WINDOW_DAYS = 10;
 
@@ -261,6 +261,34 @@ export function importRoutes(
         parsed = parseOFX(body.content);
       } else if (body.format === 'csv') {
         parsed = parseCSVStatement(body.content, { invert: body.invert });
+      } else if (body.format === 'image') {
+        if (!ai?.isEnabled() || !ai.extractPdfImageRows) {
+          throw badRequest(
+            'ai_disabled',
+            'A leitura de extratos por imagem precisa do assistente ativado.',
+          );
+        }
+        const year = Number(today().slice(0, 4));
+        const imgRows = await ai.extractPdfImageRows([body.content], {
+          referenceYear: year,
+          isCard: card,
+        });
+        if (imgRows.length === 0) {
+          throw badRequest(
+            'invalid_statement',
+            'Nenhum lançamento legível encontrado na imagem. Envie um print mais nítido da lista de movimentações.',
+          );
+        }
+        parsed = {
+          entries: imgRows.map((r) => ({
+            date: r.date,
+            description: r.description,
+            amount: r.signedAmountCents,
+            fitId: null,
+          })),
+          ledgerBalance: null,
+          error: null,
+        };
       } else {
         let pdfText: string;
         try {
@@ -270,7 +298,7 @@ export function importRoutes(
         }
         const year = Number(today().slice(0, 4));
         parsed = parseBrazilianPdfStatement(pdfText, year, { invert: body.invert });
-        if (parsed.entries.length === 0 && ai?.isEnabled() && pdfText.trim().length > 0) {
+        if (parsed.entries.length === 0 && ai?.isEnabled() && pdfText.trim().length >= 20) {
           const aiRows = await ai.extractPdfRows(maskSensitiveText(pdfText));
           parsed = {
             entries: aiRows.map((r) => ({
@@ -283,10 +311,31 @@ export function importRoutes(
             error: null,
           };
         }
+        if (parsed.entries.length === 0 && ai?.isEnabled() && ai.extractPdfImageRows) {
+          const pages = await renderPdfPagesToJpegBase64(body.content, 3);
+          if (pages.length > 0) {
+            const imgRows = await ai.extractPdfImageRows(pages, {
+              referenceYear: year,
+              isCard: card,
+            });
+            parsed = {
+              entries: imgRows.map((r) => ({
+                date: r.date,
+                description: r.description,
+                amount: r.signedAmountCents,
+                fitId: null,
+              })),
+              ledgerBalance: null,
+              error: null,
+            };
+          }
+        }
         if (parsed.entries.length === 0) {
           throw badRequest(
             'invalid_statement',
-            'Nenhum lançamento reconhecido no PDF. Tente exportar em OFX ou CSV.',
+            pdfText.trim().length < 20 && !ai?.isEnabled()
+              ? 'Este PDF parece ser uma imagem sem texto selecionável e o assistente está desativado. Exporte em OFX/CSV ou ative o assistente.'
+              : 'Nenhum lançamento reconhecido no PDF. Se for um extrato em imagem da Caixa, tente enviar também um print nítido ou exportar em OFX/CSV.',
           );
         }
       }
@@ -356,8 +405,8 @@ export function importRoutes(
         // Valor 0 nunca casa: já importado, ou pagamento da fatura anterior.
         parsed.entries.map((e, i) =>
           knownKeys.has(keys[i] ?? '') || (card && isInvoicePaymentLine(e.description, e.amount))
-            ? { date: e.date, amount: 0 }
-            : e,
+            ? { date: e.date, amount: 0, description: e.description }
+            : { date: e.date, amount: e.amount, description: e.description },
         ),
         existing
           .filter((e) => e.status === 'planned' || e.status === 'settled')
@@ -366,6 +415,8 @@ export function importRoutes(
             date: e.date,
             amount: e.type === 'income' || e.type === 'transfer_in' ? e.amount : -e.amount,
             status: e.status as 'planned' | 'settled',
+            description: e.description,
+            isDebt: Boolean(e.debtInstallmentId),
             // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
             estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
             imported: Boolean(e.key),
