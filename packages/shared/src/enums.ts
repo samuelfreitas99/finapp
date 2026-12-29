@@ -27,7 +27,14 @@ export const CATEGORY_KINDS = ['income', 'expense'] as const;
 export type CategoryKind = (typeof CATEGORY_KINDS)[number];
 
 /** Categorias técnicas criadas pelo sistema (fora dos relatórios de gasto/renda). */
-export const SYSTEM_CATEGORY_KEYS = ['invoice_payment', 'adjustment', 'transfer', 'loan'] as const;
+export const SYSTEM_CATEGORY_KEYS = [
+  'invoice_payment',
+  'adjustment',
+  'transfer',
+  'loan',
+  'reimbursement',
+  'third_party',
+] as const;
 export type SystemCategoryKey = (typeof SYSTEM_CATEGORY_KEYS)[number];
 
 export const TRANSACTION_TYPES = [

@@ -108,6 +108,13 @@ describe('classifyStatementLine (12.1)', () => {
         { description: 'Reembolso recebido pelo Pix - MAGALUPAY', amount: 2249 },
         accountCtx,
       ),
+    ).toMatchObject({ kind: 'reimbursement' });
+
+    expect(
+      classifyStatementLine(
+        { description: 'Estorno compra cancelada', amount: 2249 },
+        accountCtx,
+      ),
     ).toMatchObject({ kind: 'refund' });
 
     expect(
@@ -265,5 +272,35 @@ describe('classifyStatementLine (12.1)', () => {
         plans,
       ),
     ).toBeNull();
+  });
+
+  it('classifies reimbursement, loans and third-party transit conservatively (15.3)', () => {
+    expect(
+      classifyStatementLine(
+        { description: 'PIX RECEBIDO REEMBOLSO COMPRA LOJA Y', amount: 8000 },
+        { source: 'account' },
+      ).kind,
+    ).toBe('reimbursement');
+
+    expect(
+      classifyStatementLine(
+        { description: 'PIX ENVIADO JOAO EMPRESTIMO', amount: -50000 },
+        { source: 'account' },
+      ).kind,
+    ).toBe('loan_given');
+
+    expect(
+      classifyStatementLine(
+        { description: 'PIX RECEBIDO MARIA EMPRESTIMO', amount: 100000 },
+        { source: 'account' },
+      ).kind,
+    ).toBe('loan_received');
+
+    expect(
+      classifyStatementLine(
+        { description: 'PIX RECEBIDO CARLOS PAGAR CONTA DE LUZ', amount: 30000 },
+        { source: 'account' },
+      ).kind,
+    ).toBe('third_party_transit');
   });
 });

@@ -44,6 +44,10 @@ export const statementLineKindSchema = z.enum([
   'reserve_move',
   'card_installment',
   'refund',
+  'reimbursement',
+  'loan_given',
+  'loan_received',
+  'third_party_transit',
   'fee',
   'debt_payment',
 ]);
@@ -236,6 +240,15 @@ export const importCommitBodySchema = z
             .object({
               planId: z.uuid(),
               number: z.int().min(1).max(420),
+            })
+            .nullish(),
+          /** Classificação especial confirmada pelo usuário na importação (Fase 15.3). */
+          specialAction: z
+            .object({
+              kind: z.enum(['reimbursement', 'third_party', 'loan_given', 'loan_received']),
+              reimbursesTransactionId: z.uuid().nullish(),
+              linkedTransactionId: z.uuid().nullish(),
+              contactId: z.uuid().nullish(),
             })
             .nullish(),
         }),

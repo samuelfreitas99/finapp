@@ -42,6 +42,8 @@ export interface EntryState {
   anchorInvoiceMonth?: string;
   /** Em andamento: o valor digitado é o de cada parcela (padrão) ou o total. */
   amountIs?: 'total' | 'installment';
+  /** Natureza especial (reembolso ou dinheiro de terceiro em trânsito, Fase 15.3). */
+  specialKind?: 'reimbursement' | 'third_party' | null;
 }
 
 /**
@@ -653,7 +655,27 @@ export function EntryForm({
       )}
 
       <details className="entry__more">
-        <summary>Observações</summary>
+        <summary>Observações e opções especiais</summary>
+        {!isTransfer && !onCard && !splitting && (
+          <div className="entry__row" style={{ marginBottom: 12 }}>
+            <label htmlFor="specialKind">Natureza</label>
+            <select
+              id="specialKind"
+              className="entry__input"
+              value={form.specialKind ?? ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                set('specialKind', v === 'reimbursement' || v === 'third_party' ? v : null);
+              }}
+            >
+              <option value="">{form.kind === 'income' ? 'Receita comum' : 'Despesa comum'}</option>
+              {form.kind === 'income' && (
+                <option value="reimbursement">Reembolso (não conta como renda)</option>
+              )}
+              <option value="third_party">Valor de terceiro (em trânsito)</option>
+            </select>
+          </div>
+        )}
         <textarea
           className="input"
           maxLength={2000}

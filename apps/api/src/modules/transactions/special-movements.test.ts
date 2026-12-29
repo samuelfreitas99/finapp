@@ -1,0 +1,250 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from '../../app';
+import { createAuth } from '../../auth/auth';
+import { createAdminInvite } from '../../cli/create-invite';
+import { createTempDb, testDatabaseUrl } from '../../test/temp-db';
+
+const appUrl = 'http://localhost:5174';
+
+describe.skipIf(!testDatabaseUrl)('special financial movements (15.3)', () => {
+  let drop: () => Promise<void>;
+  let app: ReturnType<typeof buildApp>;
+  let cookie: string;
+  let spaceId: string;
+
+  const api = (method: 'GET' | 'POST' | 'PATCH', path: string, payload?: unknown) =>
+    app.inject({
+      method,
+      url: `/api/spaces/${spaceId}${path}`,
+      headers: { cookie, origin: appUrl },
+      ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }),
+    });
+
+  beforeAll(async () => {
+    const temp = await createTempDb();
+    drop = temp.drop;
+    const auth = createAuth({
+      db: temp.db,
+      secret: 'test-secret-test-secret-test-secret-00',
+      appUrl,
+      production: false,
+    });
+    app = buildApp({ db: temp.db, auth, appUrl, today: () => '2026-12-20' });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/sign-up/email',
+      headers: { origin: appUrl },
+      payload: {
+        name: 'Samuel',
+        email: 'special-mov@ex.com',
+        password: 'senha-forte-1',
+        inviteCode: await createAdminInvite(temp.url),
+      },
+    });
+    const raw = res.headers['set-cookie'];
+    cookie = (Array.isArray(raw) ? raw : [String(raw)]).map((c) => c.split(';')[0]).join('; ');
+    spaceId = (await app.inject({ method: 'GET', url: '/api/me', headers: { cookie } })).json()
+      .activeSpaceId;
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await drop?.();
+  });
+
+  it('handles own transfer, third-party transit, loans and net reimbursement accurately', async () => {
+    const nubank = (
+      await api('POST', '/accounts', {
+        name: 'Nubank',
+        type: 'checking',
+        initialBalance: 100000, // R$ 1.000
+        initialDate: '2026-12-01',
+      })
+    ).json();
+    const itau = (
+      await api('POST', '/accounts', {
+        name: 'Itaú',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-12-01',
+      })
+    ).json();
+
+    const cats = (await api('GET', '/categories')).json().items as {
+      id: string;
+      name: string;
+      kind: string;
+      isSystem: boolean;
+    }[];
+    const comprasCat = cats.find((c) => c.name === 'Compras' && !c.isSystem);
+    expect(comprasCat).toBeDefined();
+    if (!comprasCat) return;
+
+    // Exemplo 1: Transferência própria de R$ 500 (Nubank -> Itaú)
+    const tr = await api('POST', '/transfers', {
+      fromAccountId: nubank.id,
+      toAccountId: itau.id,
+      amount: 50000,
+      date: '2026-12-05',
+      description: 'Transferência Nubank -> Itaú',
+    });
+    expect(tr.statusCode).toBe(201);
+
+    let monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.income).toBe(0);
+    expect(monthly.totals.expense).toBe(0);
+
+    // Exemplo 2: Dinheiro de terceiro (recebe R$ 300 para pagar conta dele)
+    const thirdIn = await api('POST', '/transactions', {
+      type: 'income',
+      status: 'settled',
+      amount: 30000,
+      date: '2026-12-06',
+      description: 'Dinheiro do Carlos para conta de luz',
+      accountId: nubank.id,
+      specialKind: 'third_party',
+    });
+    expect(thirdIn.statusCode).toBe(201);
+
+    // Antes do pagamento: não é renda, e o patrimônio é neutralizado pelo passivo de terceiros.
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.income).toBe(0);
+    let nw = (await api('GET', '/reports/net-worth')).json();
+    expect(nw.net).toBe(100000);
+    expect(nw.liabilityLines).toEqual(
+      expect.arrayContaining([{ label: 'Valores de terceiros em trânsito', amount: 30000 }]),
+    );
+
+    // Paga a conta de R$ 300 vinculada ao recebimento.
+    const thirdOut = await api('POST', '/transactions', {
+      type: 'expense',
+      status: 'settled',
+      amount: 30000,
+      date: '2026-12-07',
+      description: 'Conta de luz do Carlos',
+      accountId: nubank.id,
+      specialKind: 'third_party',
+      linkedTransactionId: thirdIn.json().id,
+    });
+    expect(thirdOut.statusCode).toBe(201);
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.income).toBe(0);
+    expect(monthly.totals.expense).toBe(0);
+    nw = (await api('GET', '/reports/net-worth')).json();
+    expect(nw.net).toBe(100000);
+    expect(
+      nw.liabilityLines.find((l: { label: string }) => l.label.includes('terceiros')),
+    ).toBeUndefined();
+
+    // Exemplo 3: Empréstimo concedido R$ 500 + devolução R$ 500
+    const loanGiven = (
+      await api('POST', '/debts', {
+        name: 'Empréstimo João',
+        direction: 'owed_to_me',
+        kind: 'personal_loan',
+        principal: 50000,
+        moneyAccountId: nubank.id,
+        moneyDate: '2026-12-08',
+        phases: [
+          {
+            name: 'Única',
+            system: 'fixed',
+            total: 50000,
+            index: 'none',
+            installments: 1,
+            firstDueDate: '2026-12-25',
+          },
+        ],
+      })
+    ).json();
+    expect(loanGiven.summary.outstandingPrincipal).toBe(50000);
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.expense).toBe(0);
+    nw = (await api('GET', '/reports/net-worth')).json();
+    expect(nw.net).toBe(100000);
+
+    // Devolução do empréstimo concedido
+    const payGiven = await api('POST', `/debts/${loanGiven.id}/installments/1/pay`, {
+      accountId: nubank.id,
+      amount: 50000,
+      date: '2026-12-10',
+    });
+    expect(payGiven.statusCode).toBe(200);
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.income).toBe(0);
+    nw = (await api('GET', '/reports/net-worth')).json();
+    expect(nw.net).toBe(100000);
+
+    // Exemplo 4: Empréstimo recebido R$ 1.000 + quitação R$ 1.000
+    const loanRecv = (
+      await api('POST', '/debts', {
+        name: 'Empréstimo Maria',
+        direction: 'i_owe',
+        kind: 'personal_loan',
+        principal: 100000,
+        moneyAccountId: nubank.id,
+        moneyDate: '2026-12-11',
+        phases: [
+          {
+            name: 'Única',
+            system: 'fixed',
+            total: 100000,
+            index: 'none',
+            installments: 1,
+            firstDueDate: '2026-12-28',
+          },
+        ],
+      })
+    ).json();
+    expect(loanRecv.summary.outstandingPrincipal).toBe(100000);
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.income).toBe(0);
+    nw = (await api('GET', '/reports/net-worth')).json();
+    expect(nw.net).toBe(100000);
+
+    const payRecv = await api('POST', `/debts/${loanRecv.id}/installments/1/pay`, {
+      accountId: nubank.id,
+      amount: 100000,
+      date: '2026-12-12',
+    });
+    expect(payRecv.statusCode).toBe(200);
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.expense).toBe(0);
+    nw = (await api('GET', '/reports/net-worth')).json();
+    expect(nw.net).toBe(100000);
+
+    // Exemplo 5: Compra R$ 200 + reembolso parcial R$ 80 => R$ 120 líquido em Compras, R$ 0 receita
+    const purchase = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        status: 'settled',
+        amount: 20000,
+        date: '2026-12-14',
+        description: 'Compra Loja Y',
+        accountId: nubank.id,
+        categoryId: comprasCat.id,
+      })
+    ).json();
+    const reimb = await api('POST', '/transactions', {
+      type: 'income',
+      status: 'settled',
+      amount: 8000,
+      date: '2026-12-15',
+      description: 'Reembolso parcial Loja Y',
+      accountId: nubank.id,
+      reimbursesTransactionId: purchase.id,
+    });
+    expect(reimb.statusCode).toBe(201);
+
+    monthly = (await api('GET', '/reports/monthly?months=1')).json();
+    expect(monthly.totals.income).toBe(0);
+    expect(monthly.totals.expense).toBe(12000);
+
+    const byCat = (
+      await api('GET', '/reports/by-category?kind=expense&from=2026-12&to=2026-12')
+    ).json();
+    expect(byCat.total).toBe(12000);
+    expect(byCat.items[0].name).toBe('Compras');
+    expect(byCat.items[0].amount).toBe(12000);
+  });
+});

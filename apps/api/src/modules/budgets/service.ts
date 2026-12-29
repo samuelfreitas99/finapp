@@ -66,6 +66,45 @@ export async function totalsByMonth(
     m.set(r.categoryId ?? NO_CATEGORY, Number(r.amount));
     byMonth.set(r.month, m);
   }
+
+  // Reembolsos ligados a uma despesa original (Fase 15.3) abatem o gasto líquido
+  // da categoria e do mês de competência da despesa original, nunca virando receita.
+  if (kind === 'expense') {
+    const reimbRows = await db.execute<{
+      month: string;
+      category_id: string | null;
+      amount: string;
+    }>(sql`
+      select
+        coalesce(orig_inv.reference_month, substr(orig.date::text, 1, 7)) as month,
+        coalesce(orig_cat.parent_id, orig_cat.id)::text as category_id,
+        sum(reimb.amount)::text as amount
+      from transactions reimb
+      inner join transactions orig on orig.id = reimb.reimburses_transaction_id
+      left join categories orig_cat on orig_cat.id = orig.category_id
+      left join invoices orig_inv on orig_inv.id = orig.invoice_id
+      where reimb.space_id = ${spaceId}
+        and reimb.deleted_at is null
+        and reimb.status = 'settled'
+        and reimb.type = 'income'
+        and orig.space_id = ${spaceId}
+        and orig.deleted_at is null
+        and orig.type = 'expense'
+        and (orig_cat.id is null or orig_cat.is_system = false)
+        and coalesce(orig_inv.reference_month, substr(orig.date::text, 1, 7)) between ${from} and ${to}
+      group by 1, 2
+    `);
+    for (const r of reimbRows.rows) {
+      const m = byMonth.get(r.month);
+      if (!m) continue;
+      const key = r.category_id ?? NO_CATEGORY;
+      const current = m.get(key) ?? 0;
+      const next = Math.max(0, current - Number(r.amount));
+      if (next === 0) m.delete(key);
+      else m.set(key, next);
+    }
+  }
+
   return byMonth;
 }
 

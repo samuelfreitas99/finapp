@@ -59,7 +59,7 @@ import {
   payInvoice,
 } from '../cards/service';
 import { findCategory, systemCategoryId } from '../categories/routes';
-import { recordInstallmentPayment } from '../debts/service';
+import { insertDebt, recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { transferLegs } from '../transactions/service';
 
@@ -805,6 +805,43 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         }
         await findCard(db, spaceId, item.invoicePaymentTarget.cardId);
       }
+      if (item.specialAction) {
+        if (item.specialAction.reimbursesTransactionId) {
+          const [orig] = await db
+            .select({ id: transactions.id, type: transactions.type })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.id, item.specialAction.reimbursesTransactionId),
+                eq(transactions.spaceId, spaceId),
+                isNull(transactions.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (!orig || orig.type !== 'expense') {
+            throw badRequest(
+              'invalid_reimbursement',
+              'Despesa original do reembolso não encontrada neste espaço.',
+            );
+          }
+        }
+        if (item.specialAction.linkedTransactionId) {
+          const [linked] = await db
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.id, item.specialAction.linkedTransactionId),
+                eq(transactions.spaceId, spaceId),
+                isNull(transactions.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (!linked) {
+            throw badRequest('invalid_link', 'Lançamento vinculado não encontrado neste espaço.');
+          }
+        }
+      }
       if (
         (item.installmentPlan || item.replanPlan) &&
         (target.kind !== 'card' || item.type !== 'expense')
@@ -939,14 +976,26 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
     const invoicePayItems = toCreate.filter(
       (i) => target.kind === 'account' && !i.transferAccountId && i.invoicePaymentTarget,
     );
+    const loanItems = toCreate.filter(
+      (i) =>
+        target.kind === 'account' &&
+        !i.transferAccountId &&
+        !i.invoicePaymentTarget &&
+        (i.specialAction?.kind === 'loan_given' || i.specialAction?.kind === 'loan_received'),
+    );
     const replanItems = toCreate.filter((i) => target.kind === 'card' && i.replanPlan);
     const planItems = toCreate.filter(
       (i) => target.kind === 'card' && !i.replanPlan && i.installmentPlan,
     );
     const regularItems = toCreate.filter(
       (i) =>
-        !(target.kind === 'account' && (i.transferAccountId || i.invoicePaymentTarget)) &&
-        !(target.kind === 'card' && (i.replanPlan || i.installmentPlan)),
+        !(
+          target.kind === 'account' &&
+          (i.transferAccountId ||
+            i.invoicePaymentTarget ||
+            i.specialAction?.kind === 'loan_given' ||
+            i.specialAction?.kind === 'loan_received')
+        ) && !(target.kind === 'card' && (i.replanPlan || i.installmentPlan)),
     );
     let created = 0;
 
@@ -1208,27 +1257,127 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       }
     }
 
+    if (loanItems.length && target.kind === 'account') {
+      const loanCatId = await systemCategoryId(db, spaceId, 'loan');
+      for (const item of loanItems) {
+        const isGiven = item.specialAction?.kind === 'loan_given';
+        const inserted = await db.transaction(async (tx) => {
+          const [existsKey] = await tx
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.accountId, target.account.id),
+                eq(transactions.importKey, item.importKey),
+              ),
+            )
+            .limit(1);
+          if (existsKey) return false;
+          const dueDate = addDays(item.date, 30);
+          await insertDebt(
+            tx,
+            spaceId,
+            userId,
+            {
+              name: item.description.slice(0, 80),
+              direction: isGiven ? 'owed_to_me' : 'i_owe',
+              kind: 'personal_loan',
+              principal: item.amount,
+              contactId: item.specialAction?.contactId ?? null,
+              paymentAccountId: target.account.id,
+              paidInstallments: 0,
+              phases: [
+                {
+                  name: 'Empréstimo',
+                  system: 'fixed',
+                  total: item.amount,
+                  index: 'none',
+                  installments: 1,
+                  firstDueDate: dueDate,
+                  endsAtCompletion: false,
+                  startsAfterCompletion: false,
+                },
+              ],
+            },
+            [
+              {
+                number: 1,
+                phase: 0,
+                phaseNumber: 1,
+                dueDate,
+                amount: item.amount,
+                principalPart: item.amount,
+                interestPart: 0,
+                balanceAfter: 0,
+                estimated: false,
+              },
+            ],
+          );
+          await tx.insert(transactions).values({
+            spaceId,
+            type: isGiven ? 'expense' : 'income',
+            status: 'settled',
+            amount: item.amount,
+            date: item.date,
+            description: item.description,
+            categoryId: loanCatId,
+            accountId: target.account.id,
+            contactId: item.specialAction?.contactId ?? null,
+            importKey: item.importKey,
+            settledAt: now,
+            createdBy: userId,
+          });
+          return true;
+        });
+        if (inserted) created++;
+      }
+    }
+
+    const reimbursementCatId = regularItems.some((i) => i.specialAction?.kind === 'reimbursement')
+      ? await systemCategoryId(db, spaceId, 'reimbursement')
+      : null;
+    const thirdPartyCatId = regularItems.some((i) => i.specialAction?.kind === 'third_party')
+      ? await systemCategoryId(db, spaceId, 'third_party')
+      : null;
+
     for (let start = 0; start < regularItems.length; start += 200) {
       const chunk = regularItems.slice(start, start + 200);
       const inserted = await db
         .insert(transactions)
         .values(
-          chunk.map((i) => ({
-            spaceId,
-            type: i.type,
-            status: 'settled' as const,
-            amount: i.amount,
-            date: i.date,
-            description: i.description,
-            categoryId: i.categoryId ?? null,
-            // Cartão: despesa é compra e receita é estorno, todos na fatura escolhida.
-            ...(target.kind === 'account'
-              ? { accountId: target.account.id }
-              : { cardId: target.card.id, invoiceId, paymentMethod: 'credit' as const }),
-            importKey: i.importKey,
-            settledAt: now,
-            createdBy: userId,
-          })),
+          chunk.map((i) => {
+            const specialKind = i.specialAction?.kind;
+            const resolvedCategoryId =
+              specialKind === 'reimbursement'
+                ? reimbursementCatId
+                : specialKind === 'third_party'
+                  ? thirdPartyCatId
+                  : (i.categoryId ?? null);
+            return {
+              spaceId,
+              type: i.type,
+              status: 'settled' as const,
+              amount: i.amount,
+              date: i.date,
+              description: i.description,
+              categoryId: resolvedCategoryId,
+              reimbursesTransactionId:
+                specialKind === 'reimbursement'
+                  ? (i.specialAction?.reimbursesTransactionId ?? null)
+                  : null,
+              linkedTransactionId:
+                specialKind === 'third_party'
+                  ? (i.specialAction?.linkedTransactionId ?? null)
+                  : null,
+              // Cartão: despesa é compra e receita é estorno, todos na fatura escolhida.
+              ...(target.kind === 'account'
+                ? { accountId: target.account.id }
+                : { cardId: target.card.id, invoiceId, paymentMethod: 'credit' as const }),
+              importKey: i.importKey,
+              settledAt: now,
+              createdBy: userId,
+            };
+          }),
         )
         .onConflictDoNothing()
         .returning({ id: transactions.id });
@@ -1241,7 +1390,8 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         !item.saveRule ||
         !item.categoryId ||
         item.categoryId === invoicePayCatId ||
-        item.transferAccountId
+        item.transferAccountId ||
+        item.specialAction
       )
         continue;
       const pattern = suggestRulePattern(item.description);

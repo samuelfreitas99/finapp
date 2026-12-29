@@ -278,8 +278,28 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       } else if (body.accountId) {
         await accountForEntry(tx, spaceId, body.accountId, body.date);
       }
-      if (body.categoryId) await categoryForEntry(tx, spaceId, body.categoryId, body.type);
+      if (body.categoryId && !body.specialKind && !body.reimbursesTransactionId) {
+        await categoryForEntry(tx, spaceId, body.categoryId, body.type);
+      }
       if (body.contactId) await assertContact(tx, spaceId, body.contactId);
+      let resolvedCategoryId = body.categoryId ?? null;
+      if (body.reimbursesTransactionId) {
+        if (body.type !== 'income') {
+          throw badRequest('invalid_reimbursement', 'Reembolso precisa ser uma entrada (receita).');
+        }
+        const orig = await findTransaction(tx, spaceId, body.reimbursesTransactionId);
+        if (orig.type !== 'expense') {
+          throw badRequest('invalid_reimbursement', 'O reembolso deve ser ligado a uma despesa.');
+        }
+        resolvedCategoryId = await systemCategoryId(tx, spaceId, 'reimbursement');
+      } else if (body.specialKind === 'reimbursement') {
+        resolvedCategoryId = await systemCategoryId(tx, spaceId, 'reimbursement');
+      } else if (body.specialKind === 'third_party') {
+        resolvedCategoryId = await systemCategoryId(tx, spaceId, 'third_party');
+      }
+      if (body.linkedTransactionId) {
+        await findTransaction(tx, spaceId, body.linkedTransactionId);
+      }
       const [inserted] = await tx
         .insert(transactions)
         .values({
@@ -294,7 +314,9 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
           accountId: body.accountId ?? null,
           cardId: body.cardId ?? null,
           invoiceId,
-          categoryId: body.categoryId ?? null,
+          categoryId: resolvedCategoryId,
+          reimbursesTransactionId: body.reimbursesTransactionId ?? null,
+          linkedTransactionId: body.linkedTransactionId ?? null,
           paymentMethod: body.cardId ? 'credit' : (body.paymentMethod ?? null),
           pixCounterparty: body.pixCounterparty ?? null,
           contactId: body.contactId ?? null,
@@ -363,7 +385,12 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         const moved = body.accountId !== undefined && body.accountId !== current.accountId;
         await (moved ? accountForEntry : accountForEdit)(tx, spaceId, next.accountId, next.date);
       }
-      if (body.categoryId && current.type !== 'adjustment') {
+      if (
+        body.categoryId &&
+        current.type !== 'adjustment' &&
+        !body.specialKind &&
+        !body.reimbursesTransactionId
+      ) {
         await categoryForEntry(
           tx,
           spaceId,
@@ -372,11 +399,38 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         );
       }
       if (body.contactId) await assertContact(tx, spaceId, body.contactId);
-      const { tagIds, ...fields } = body;
+      const { tagIds, specialKind, ...fields } = body;
+      let categoryOverride: string | null | undefined;
+      if (fields.reimbursesTransactionId) {
+        if (current.type !== 'income') {
+          throw badRequest('invalid_reimbursement', 'Reembolso precisa ser uma entrada (receita).');
+        }
+        const orig = await findTransaction(tx, spaceId, fields.reimbursesTransactionId);
+        if (orig.type !== 'expense' || orig.id === current.id) {
+          throw badRequest(
+            'invalid_reimbursement',
+            'O reembolso deve ser ligado a uma despesa diferente.',
+          );
+        }
+        categoryOverride = await systemCategoryId(tx, spaceId, 'reimbursement');
+      } else if (specialKind === 'reimbursement') {
+        categoryOverride = await systemCategoryId(tx, spaceId, 'reimbursement');
+      } else if (specialKind === 'third_party') {
+        categoryOverride = await systemCategoryId(tx, spaceId, 'third_party');
+      } else if (specialKind === null) {
+        categoryOverride = fields.categoryId ?? null;
+      }
+      if (fields.linkedTransactionId) {
+        const linked = await findTransaction(tx, spaceId, fields.linkedTransactionId);
+        if (linked.id === current.id) {
+          throw badRequest('invalid_link', 'Não é possível vincular um lançamento a ele mesmo.');
+        }
+      }
       const [row] = await tx
         .update(transactions)
         .set({
           ...fields,
+          ...(categoryOverride !== undefined ? { categoryId: categoryOverride } : {}),
           // Ocorrência de recorrência editada à mão: a geração não mexe mais nela (RN 3).
           ...(current.recurrenceId ? { detached: true } : {}),
           ...(body.amount !== undefined ? { estimated: false } : {}),

@@ -13,9 +13,9 @@ import {
   type MonthlyReport,
   type NetWorthReport,
 } from '@finapp/shared';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { accounts, categories, creditCards, debts } from '../../db/schema';
+import { accounts, categories, creditCards, debts, transactions } from '../../db/schema';
 import { badRequest } from '../../http/errors';
 import { balancesFor } from '../accounts/service';
 import { NO_CATEGORY, totalsByMonth } from '../budgets/service';
@@ -154,14 +154,37 @@ export function reportRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       }
     }
 
+    // Valores de terceiros em trânsito (Fase 15.3): saldo líquido positivo é dinheiro
+    // de terceiro parado na conta (passivo); negativo é valor pago aguardando devolução (ativo).
+    const [thirdPartyRow] = await db
+      .select({
+        net: sql<string>`coalesce(sum(case when ${transactions.type} = 'income' then ${transactions.amount} when ${transactions.type} = 'expense' then -${transactions.amount} else 0 end), 0)`,
+      })
+      .from(transactions)
+      .innerJoin(categories, eq(categories.id, transactions.categoryId))
+      .where(
+        and(
+          eq(transactions.spaceId, spaceId),
+          isNull(transactions.deletedAt),
+          eq(transactions.status, 'settled'),
+          eq(categories.systemKey, 'third_party'),
+        ),
+      );
+    const netThirdParty = Number(thirdPartyRow?.net ?? 0);
+
     const assetLines: NetWorthLine[] = [
       { label: 'Contas', amount: positive },
       { label: 'A receber de pessoas', amount: owed },
+      {
+        label: 'A receber de terceiros (em trânsito)',
+        amount: netThirdParty < 0 ? -netThirdParty : 0,
+      },
       { label: 'Imóveis entregues', amount: property },
     ].filter((l) => l.amount > 0);
     const liabilityLines: NetWorthLine[] = [
       { label: 'Faturas de cartão em aberto', amount: invoicesOpen },
       { label: 'Contas no negativo', amount: negative },
+      { label: 'Valores de terceiros em trânsito', amount: netThirdParty > 0 ? netThirdParty : 0 },
       { label: 'Dívidas e financiamentos', amount: owe },
     ].filter((l) => l.amount > 0);
     return { ...netWorth(assetLines, liabilityLines), assetLines, liabilityLines };
