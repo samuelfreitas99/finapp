@@ -252,6 +252,19 @@ export function useUpdateTransaction(id: string) {
   });
 }
 
+export function useConvertToTransfer(id: string) {
+  const spaceId = useSpaceId();
+  const invalidate = useInvalidateMoney();
+  return useMutation({
+    mutationFn: (counterpartAccountId: string) =>
+      api<{ transferId: string; items: Transaction[] }>(
+        spacePath(spaceId, `/transactions/${id}/convert-transfer`),
+        { method: 'POST', body: { counterpartAccountId } },
+      ),
+    onSuccess: invalidate,
+  });
+}
+
 export function useDeleteTransaction() {
   const spaceId = useSpaceId();
   const invalidate = useInvalidateMoney();

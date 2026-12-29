@@ -1,5 +1,6 @@
 import { adjustmentAmount, compareDates, type ISODate } from '@finapp/core';
 import {
+  convertToTransferBodySchema,
   createAdjustmentBodySchema,
   createTransactionBodySchema,
   createTransferBodySchema,
@@ -518,6 +519,74 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
     });
     const items = await withTags(legs);
     return reply.code(201).send({ transferId: legs[0]?.transferId ?? null, items });
+  });
+
+  /**
+   * Converte uma receita ou despesa de conta em transferência entre contas do espaço,
+   * preservando `id`, `import_key`, anexos e tags na perna original (12.2).
+   */
+  app.post('/transactions/:id/convert-transfer', async (request) => {
+    const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
+    const body = convertToTransferBodySchema.parse(request.body ?? {});
+    const current = await findTransaction(db, spaceId, id);
+    if (!current.accountId || (current.type !== 'income' && current.type !== 'expense')) {
+      throw badRequest(
+        'cannot_convert',
+        'Só receitas e despesas de conta podem virar transferência.',
+      );
+    }
+    if (
+      current.transferId ||
+      current.installmentPlanId ||
+      current.debtInstallmentId ||
+      current.invoicePaymentId
+    ) {
+      throw badRequest(
+        'cannot_convert',
+        'Este lançamento já está ligado a outra operação e não pode virar transferência.',
+      );
+    }
+    if (body.counterpartAccountId === current.accountId) {
+      throw badRequest('same_account', 'Escolha uma conta diferente da conta do lançamento.');
+    }
+    const legs = await db.transaction(async (tx) => {
+      await accountForEntry(tx, spaceId, body.counterpartAccountId, current.date);
+      const transferId = uuidv7();
+      const transferCatId = await systemCategoryId(tx, spaceId, 'transfer');
+      const currentType =
+        current.type === 'expense' ? ('transfer_out' as const) : ('transfer_in' as const);
+      const otherType =
+        current.type === 'expense' ? ('transfer_in' as const) : ('transfer_out' as const);
+      const [updated] = await tx
+        .update(transactions)
+        .set({
+          type: currentType,
+          categoryId: transferCatId,
+          transferId,
+        })
+        .where(eq(transactions.id, current.id))
+        .returning();
+      const [counterpart] = await tx
+        .insert(transactions)
+        .values({
+          spaceId,
+          createdBy: currentUser(request).id,
+          type: otherType,
+          status: current.status,
+          amount: current.amount,
+          date: current.date,
+          description: current.description,
+          notes: current.notes,
+          accountId: body.counterpartAccountId,
+          categoryId: transferCatId,
+          transferId,
+          settledAt: current.settledAt,
+        })
+        .returning();
+      if (!updated || !counterpart) throw new Error('falha ao converter em transferência');
+      return [updated, counterpart];
+    });
+    return { transferId: legs[0]?.transferId ?? null, items: await withTags(legs) };
   });
 
   /**
