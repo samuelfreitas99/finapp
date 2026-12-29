@@ -24,3 +24,4 @@ export * from './schemas/commitments';
 export * from './schemas/spaces';
 export * from './schemas/couple';
 export * from './schemas/racha';
+export * from './schemas/insights';
