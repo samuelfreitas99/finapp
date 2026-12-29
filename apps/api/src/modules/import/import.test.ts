@@ -888,4 +888,54 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
       lastReconciledBalance: 65000,
     });
   });
+
+  it('suggests category from history via pg_trgm and flags suggestRule after 3 occurrences (12.7)', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Histórico',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-09-01',
+      })
+    ).json();
+    const transportCat = (
+      await api('POST', '/categories', { name: 'Transporte Hist', kind: 'expense' })
+    ).json();
+
+    // 3 lançamentos parecidos já categorizados em Transporte Hist.
+    for (const [d, desc] of [
+      ['2026-09-10', 'Dl*Uberrides *Trip 101'],
+      ['2026-09-15', 'Dl*Uberrides *Trip 202'],
+      ['2026-09-20', 'Dl*Uberrides *Trip 303'],
+    ] as const) {
+      await api('POST', '/transactions', {
+        type: 'expense',
+        amount: 2500,
+        date: d,
+        description: desc,
+        accountId: acc.id,
+        categoryId: transportCat.id,
+      });
+    }
+
+    const csv = [
+      'Data;Descrição;Valor',
+      '05/10/2026;Dl*Uberrides *Trip 404;-34,90',
+      '06/10/2026;Estabelecimento Totalmente Novo;-50,00',
+    ].join('\n');
+    const pre = (
+      await api('POST', '/import/preview', { accountId: acc.id, format: 'csv', content: csv })
+    ).json();
+
+    expect(pre.rows[0].categoryId).toBe(transportCat.id);
+    expect(pre.rows[0].historySuggestion).toMatchObject({
+      categoryId: transportCat.id,
+      categoryName: 'Transporte Hist',
+      matchCount: 3,
+      suggestRule: true,
+    });
+    expect(pre.rows[0].historySuggestion.similarity).toBeGreaterThanOrEqual(0.5);
+    expect(pre.rows[1].categoryId).toBeNull();
+    expect(pre.rows[1].historySuggestion).toBeNull();
+  });
 });
