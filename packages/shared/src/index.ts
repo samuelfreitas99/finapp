@@ -1,4 +1,5 @@
 export * from './schemas/health';
+export * from './schemas/ai';
 export * from './enums';
 export * from './schemas/auth';
 export * from './schemas/common';

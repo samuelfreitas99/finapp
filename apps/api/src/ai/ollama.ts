@@ -1,0 +1,423 @@
+import type { AiImportSuggestion } from '@finapp/shared';
+import { AI_SPECIAL_MOVEMENT_KINDS_LIST } from './constants';
+import type {
+  AiCategoryOption,
+  AiChatMessage,
+  AiChatResponse,
+  AiImportExample,
+  AiImportLineInput,
+  AiLogger,
+  AiProvider,
+  AiToolDefinition,
+} from './provider';
+import {
+  rawImportSuggestionsSchema,
+  rawPdfRowsSchema,
+  rawQuickEntrySchema,
+  type RawPdfRow,
+  type RawQuickEntry,
+} from './schemas';
+
+export interface OllamaProviderOptions {
+  url: string;
+  model: string;
+  timeoutMs: number;
+  logger?: AiLogger;
+  fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_NUM_CTX = 4096;
+
+interface OllamaChatJsonResponse {
+  message?: {
+    content?: string;
+    tool_calls?: {
+      function?: {
+        name?: string;
+        arguments?: Record<string, unknown> | string;
+      };
+    }[];
+  };
+}
+
+function parseJsonSafe(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const match = /\{[\s\S]*\}|\[[\s\S]*\]/.exec(trimmed);
+    if (!match) return null;
+    try {
+      return JSON.parse(match[0]);
+    } catch {
+      return null;
+    }
+  }
+}
+
+function normalizeName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Cliente HTTP local para o Ollama (`/api/chat` e `/api/tags`).
+ * - Sempre usa `think: false` e `num_ctx: 4096` para manter latência previsível e RAM estável em CPU.
+ * - Valida toda saída estruturada com Zod e nunca lança exceção que quebre o app quando a IA falha.
+ * - Logs nunca incluem descrições bancárias, valores ou respostas financeiras brutas.
+ */
+export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider {
+  const baseUrl = opts.url.replace(/\/+$/, '');
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const log = opts.logger ?? {};
+
+  const requestChat = async (
+    payload: Record<string, unknown>,
+    task: string,
+  ): Promise<OllamaChatJsonResponse | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+    const startedAt = Date.now();
+    try {
+      const res = await fetchFn(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          model: opts.model,
+          stream: false,
+          think: false,
+          options: {
+            temperature: 0,
+            num_ctx: DEFAULT_NUM_CTX,
+            ...(payload.options as Record<string, unknown> | undefined),
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        log.warn?.(
+          { task, status: res.status, ms: Date.now() - startedAt },
+          'ollama respondeu com erro',
+        );
+        return null;
+      }
+      const data = (await res.json()) as OllamaChatJsonResponse;
+      log.info?.({ task, ms: Date.now() - startedAt }, 'ollama concluído');
+      return data;
+    } catch (err) {
+      const aborted = (err as { name?: string } | null)?.name === 'AbortError';
+      log.warn?.(
+        { task, aborted, ms: Date.now() - startedAt },
+        aborted ? 'ollama excedeu tempo limite' : 'ollama indisponível',
+      );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  return {
+    provider: 'ollama',
+    model: opts.model || null,
+    isEnabled: () => Boolean(opts.model.trim()),
+
+    async health(): Promise<boolean> {
+      if (!opts.model.trim()) return false;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.min(5000, opts.timeoutMs));
+      try {
+        const res = await fetchFn(`${baseUrl}/api/tags`, { signal: controller.signal });
+        if (!res.ok) return false;
+        const body = (await res.json()) as { models?: { name?: string }[] };
+        const names = body.models?.map((m) => m.name ?? '') ?? [];
+        return names.some((n) => n === opts.model || n.startsWith(`${opts.model}:`));
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+
+    async suggestImportLines(
+      lines: readonly AiImportLineInput[],
+      categories: readonly AiCategoryOption[],
+      examples: readonly AiImportExample[],
+    ): Promise<AiImportSuggestion[]> {
+      if (!lines.length || !opts.model.trim()) return [];
+      const catNames = [...new Set(categories.map((c) => c.name))];
+      const catByNorm = new Map(categories.map((c) => [normalizeName(c.name), c]));
+      const lineIds = new Set(lines.map((l) => l.id));
+
+      const format = {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                category: { type: ['string', 'null'] },
+                specialKind: {
+                  type: ['string', 'null'],
+                  enum: [...AI_SPECIAL_MOVEMENT_KINDS_LIST, null],
+                },
+                confidence: { type: 'number' },
+                reason: { type: 'string' },
+              },
+              required: ['id', 'confidence', 'reason'],
+            },
+          },
+        },
+        required: ['items'],
+      };
+
+      const examplesBlock = examples.length
+        ? `\nExemplos recentes já categorizados:\n${examples
+            .slice(0, 30)
+            .map(
+              (e) =>
+                `- "${e.description}" (${e.type === 'income' ? 'entrada' : 'saída'}) → ${e.categoryName}`,
+            )
+            .join('\n')}`
+        : '';
+
+      const res = await requestChat(
+        {
+          format,
+          options: { num_predict: 1024 },
+          messages: [
+            {
+              role: 'system',
+              content:
+                `Você é um classificador financeiro brasileiro. Para cada lançamento, escolha ` +
+                `uma categoria EXATA da lista [${catNames.join(', ')}] (ou null se não tiver certeza) ` +
+                `e identifique specialKind quando não for receita/despesa comum: ` +
+                `own_transfer (transferência entre contas próprias), loan_given (empréstimo concedido), ` +
+                `loan_received (empréstimo recebido), loan_repayment_received (devolução recebida de empréstimo), ` +
+                `loan_repayment_paid (pagamento de empréstimo), reimbursement (reembolso de gasto), ` +
+                `refund (estorno de compra), third_party_transit (dinheiro de terceiro em trânsito para pagar conta dele), ` +
+                `income (receita real) ou expense (despesa real). ` +
+                `Preencha reason com 1 frase curta em português do Brasil. Retorne apenas JSON.${examplesBlock}`,
+            },
+            {
+              role: 'user',
+              content: JSON.stringify(
+                lines.map((l) => ({
+                  id: l.id,
+                  date: l.date,
+                  signal: l.type === 'income' ? 'entrada' : 'saida',
+                  amountReais: (l.amount / 100).toFixed(2),
+                  description: l.description,
+                })),
+              ),
+            },
+          ],
+        },
+        'suggestImportLines',
+      );
+      if (!res?.message?.content) return [];
+      const parsed = rawImportSuggestionsSchema.safeParse(parseJsonSafe(res.message.content));
+      if (!parsed.success) {
+        log.warn?.({ task: 'suggestImportLines' }, 'resposta JSON da IA inválida');
+        return [];
+      }
+
+      const suggestions: AiImportSuggestion[] = [];
+      for (const item of parsed.data.items) {
+        if (!lineIds.has(item.id)) continue;
+        const matchedCat = item.category ? catByNorm.get(normalizeName(item.category)) : undefined;
+        suggestions.push({
+          importKey: item.id,
+          categoryId: matchedCat?.id ?? null,
+          categoryName: matchedCat?.name ?? null,
+          specialKind: item.specialKind ?? null,
+          confidence: Math.max(0, Math.min(1, item.confidence)),
+          reason: item.reason.slice(0, 240),
+        });
+      }
+      return suggestions;
+    },
+
+    async parseQuickEntry(text, context): Promise<RawQuickEntry | null> {
+      if (!text.trim() || !opts.model.trim()) return null;
+      const format = {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: [
+              'expense',
+              'income',
+              'transfer',
+              'loan_given',
+              'loan_received',
+              'reimbursement',
+              'third_party',
+            ],
+          },
+          amountCents: { type: ['integer', 'null'] },
+          description: { type: ['string', 'null'] },
+          date: { type: ['string', 'null'] },
+          accountHint: { type: ['string', 'null'] },
+          toAccountHint: { type: ['string', 'null'] },
+          cardHint: { type: ['string', 'null'] },
+          categoryHint: { type: ['string', 'null'] },
+          contactHint: { type: ['string', 'null'] },
+          installments: { type: ['integer', 'null'] },
+          confidence: { type: 'number' },
+        },
+        required: ['kind', 'confidence'],
+      };
+
+      const res = await requestChat(
+        {
+          format,
+          options: { num_predict: 320 },
+          messages: [
+            {
+              role: 'system',
+              content:
+                `Extraia os campos de um lançamento financeiro em português do Brasil. Hoje é ${context.today}. ` +
+                `kind: expense (gastei/paguei compra ou conta), income (recebi salário/venda), ` +
+                `transfer (transferi entre minhas próprias contas), loan_given (emprestei dinheiro a alguém), ` +
+                `loan_received (peguei emprestado de alguém), reimbursement (reembolso recebido de compra), ` +
+                `third_party (dinheiro de terceiro para pagar conta dele). ` +
+                `amountCents em centavos inteiros (R$ 52,90 = 5290). date em YYYY-MM-DD. ` +
+                `Contas: [${context.accounts.join(', ')}]. Cartões: [${context.cards.join(', ')}]. ` +
+                `Categorias: [${context.categories.join(', ')}]. Contatos: [${context.contacts.join(', ')}].`,
+            },
+            { role: 'user', content: text.slice(0, 400) },
+          ],
+        },
+        'parseQuickEntry',
+      );
+      if (!res?.message?.content) return null;
+      const parsed = rawQuickEntrySchema.safeParse(parseJsonSafe(res.message.content));
+      if (!parsed.success) {
+        log.warn?.({ task: 'parseQuickEntry' }, 'resposta JSON da IA inválida');
+        return null;
+      }
+      return parsed.data;
+    },
+
+    async chatWithTools(
+      messages: readonly AiChatMessage[],
+      tools: readonly AiToolDefinition[],
+      chatOpts?: { maxTokens?: number },
+    ): Promise<AiChatResponse> {
+      if (!opts.model.trim()) return { content: '', toolCalls: [] };
+      const ollamaTools = tools.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+      const res = await requestChat(
+        {
+          messages,
+          ...(ollamaTools.length ? { tools: ollamaTools } : {}),
+          options: { num_predict: chatOpts?.maxTokens ?? 768 },
+        },
+        'chatWithTools',
+      );
+      if (!res?.message) return { content: '', toolCalls: [] };
+      const toolCalls = (res.message.tool_calls ?? [])
+        .map((tc) => {
+          const name = tc.function?.name;
+          if (!name) return null;
+          let args: Record<string, unknown> = {};
+          const rawArgs = tc.function?.arguments;
+          if (typeof rawArgs === 'string') {
+            const parsedArgs = parseJsonSafe(rawArgs);
+            if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
+              args = parsedArgs as Record<string, unknown>;
+            }
+          } else if (rawArgs && typeof rawArgs === 'object') {
+            args = rawArgs;
+          }
+          return { name, arguments: args };
+        })
+        .filter((x): x is { name: string; arguments: Record<string, unknown> } => x !== null);
+      return {
+        content: res.message.content ?? '',
+        toolCalls,
+      };
+    },
+
+    async extractPdfRows(text: string): Promise<RawPdfRow[]> {
+      if (!text.trim() || !opts.model.trim()) return [];
+      const format = {
+        type: 'object',
+        properties: {
+          rows: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                date: { type: 'string' },
+                description: { type: 'string' },
+                signedAmountCents: { type: 'integer' },
+              },
+              required: ['date', 'description', 'signedAmountCents'],
+            },
+          },
+        },
+        required: ['rows'],
+      };
+      const res = await requestChat(
+        {
+          format,
+          options: { num_predict: 1536 },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Extraia as linhas de movimentação de um texto de extrato bancário brasileiro. ' +
+                'Ignore cabeçalhos, rodapés e saldo final. date em YYYY-MM-DD. ' +
+                'signedAmountCents em centavos inteiros (negativo para saída/compra, positivo para entrada/crédito). ' +
+                'Se não houver lançamentos confiáveis, retorne {"rows": []}.',
+            },
+            { role: 'user', content: text.slice(0, 6000) },
+          ],
+        },
+        'extractPdfRows',
+      );
+      if (!res?.message?.content) return [];
+      const parsed = rawPdfRowsSchema.safeParse(parseJsonSafe(res.message.content));
+      if (!parsed.success) {
+        log.warn?.({ task: 'extractPdfRows' }, 'resposta JSON da IA inválida');
+        return [];
+      }
+      return parsed.data.rows;
+    },
+
+    async summarizeInsights(summaryData: Record<string, unknown>): Promise<string | null> {
+      if (!opts.model.trim()) return null;
+      const res = await requestChat(
+        {
+          options: { num_predict: 260 },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Você é um assistente financeiro pessoal brasileiro. Escreva um resumo objetivo em até 4 frases ' +
+                'com base APENAS nos números fornecidos. Não invente valores e deixe claro o que é estimativa.',
+            },
+            { role: 'user', content: JSON.stringify(summaryData).slice(0, 4000) },
+          ],
+        },
+        'summarizeInsights',
+      );
+      const text = res?.message?.content?.trim();
+      return text || null;
+    },
+  };
+}
