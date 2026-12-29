@@ -25,6 +25,9 @@ interface Line extends ImportRow {
   saveRule: boolean;
   treatAsTransfer: boolean;
   transferAccountId: string;
+  linkInvoice: boolean;
+  invoiceCardId: string;
+  invoiceRefMonth: string;
 }
 
 const DUP_TEXT = {
@@ -174,6 +177,7 @@ export function ImportPage() {
             data.rows.map((r) => {
               const isOwnTransfer =
                 !isCard && !r.match && r.classification?.kind === 'own_transfer';
+              const invCand = !isCard && !r.match ? r.classification?.invoiceCandidate : null;
               return {
                 ...r,
                 // Item que casou com um lançamento já vem marcado: confirma ou liga, não duplica.
@@ -183,6 +187,9 @@ export function ImportPage() {
                 saveRule: false,
                 treatAsTransfer: isOwnTransfer,
                 transferAccountId: isOwnTransfer ? (r.classification?.targetAccountId ?? '') : '',
+                linkInvoice: Boolean(invCand),
+                invoiceCardId: invCand?.cardId ?? '',
+                invoiceRefMonth: invCand?.referenceMonth ?? '',
               };
             }),
           );
@@ -247,6 +254,10 @@ export function ImportPage() {
           matchId: l.match?.id ?? null,
           transferAccountId:
             !l.match && l.treatAsTransfer && l.transferAccountId ? l.transferAccountId : null,
+          invoicePaymentTarget:
+            !l.match && !l.treatAsTransfer && l.linkInvoice && l.invoiceCardId && l.invoiceRefMonth
+              ? { cardId: l.invoiceCardId, referenceMonth: l.invoiceRefMonth }
+              : null,
         })),
         ...(isCard ? {} : { extendStart }),
       },
@@ -528,7 +539,75 @@ export function ImportPage() {
                     </div>
                   </div>
                 )}
-                {l.selected && !l.match && (!l.treatAsTransfer || isCard) && (
+                {l.selected &&
+                  !l.match &&
+                  !l.treatAsTransfer &&
+                  !isCard &&
+                  l.invoicePayment &&
+                  (cards.data?.length ?? 0) > 0 && (
+                    <div className="import-line__cat stack">
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          checked={l.linkInvoice}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            const fallbackCard = cards.data?.[0];
+                            update(i, {
+                              linkInvoice: checked,
+                              invoiceCardId:
+                                l.invoiceCardId || (checked ? (fallbackCard?.id ?? '') : ''),
+                              invoiceRefMonth:
+                                l.invoiceRefMonth ||
+                                (checked ? (fallbackCard?.invoiceToPay.referenceMonth ?? '') : ''),
+                            });
+                          }}
+                        />
+                        <span>
+                          <strong>Dar baixa na fatura do cartão</strong>
+                          {l.linkInvoice && l.classification?.invoiceCandidate && (
+                            <span className="muted">
+                              {' '}
+                              (sugerido: {l.classification.invoiceCandidate.cardName} ·{' '}
+                              {monthLabel(l.classification.invoiceCandidate.referenceMonth)})
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                      {l.linkInvoice && (
+                        <div className="field-row">
+                          <select
+                            className="input"
+                            aria-label={`Cartão da fatura de ${l.description}`}
+                            value={l.invoiceCardId}
+                            onChange={(e) => {
+                              const nextCard = cards.data?.find((c) => c.id === e.target.value);
+                              update(i, {
+                                invoiceCardId: e.target.value,
+                                invoiceRefMonth:
+                                  nextCard?.invoiceToPay.referenceMonth ?? l.invoiceRefMonth,
+                              });
+                            }}
+                          >
+                            <option value="">Escolha o cartão</option>
+                            {(cards.data ?? []).map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="month"
+                            className="input"
+                            aria-label={`Mês da fatura de ${l.description}`}
+                            value={l.invoiceRefMonth}
+                            onChange={(e) => update(i, { invoiceRefMonth: e.target.value })}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                {l.selected && !l.match && (!l.treatAsTransfer || isCard) && !l.linkInvoice && (
                   <div className="import-line__cat">
                     <select
                       className="input"

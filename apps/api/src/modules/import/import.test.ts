@@ -581,4 +581,100 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     );
     expect((await api('GET', `/accounts/${caixa.id}`)).json().balance).toBe(48363 - 10000);
   });
+
+  it('links imported account invoice payment to the open card invoice and converts old expenses (12.3)', async () => {
+    const mpAcc = (
+      await api('POST', '/accounts', {
+        name: 'Conta MP',
+        type: 'checking',
+        initialBalance: 50000,
+        initialDate: '2026-10-01',
+        bankCode: '0323',
+      })
+    ).json();
+    const mpCard = (
+      await api('POST', '/cards', {
+        name: 'Mercado Pago',
+        limitAmount: 280000,
+        closingDay: 5,
+        dueDay: 13,
+        paymentAccountId: mpAcc.id,
+      })
+    ).json();
+    // Compra que cai na fatura 2026-10 (fecha 05/10, vence 13/10) de R$ 43,46.
+    await api('POST', '/transactions', {
+      type: 'expense',
+      amount: 4346,
+      date: '2026-10-02',
+      description: 'Compra MP',
+      cardId: mpCard.id,
+    });
+
+    const csv = ['Data;Descrição;Valor', '10/10/2026;Pagamento de fatura do cartão;-43,46'].join(
+      '\n',
+    );
+    const pre = (
+      await api('POST', '/import/preview', { accountId: mpAcc.id, format: 'csv', content: csv })
+    ).json();
+    expect(pre.rows[0].classification.invoiceCandidate).toMatchObject({
+      cardId: mpCard.id,
+      referenceMonth: '2026-10',
+      remaining: 4346,
+    });
+
+    const beforeReport = (await api('GET', '/reports/by-category?from=2026-10&to=2026-10')).json()
+      .total as number;
+    const commit = (
+      await api('POST', '/import/commit', {
+        accountId: mpAcc.id,
+        items: [
+          {
+            ...pre.rows[0],
+            invoicePaymentTarget: { cardId: mpCard.id, referenceMonth: '2026-10' },
+          },
+        ],
+      })
+    ).json();
+    expect(commit.created).toBe(1);
+
+    const inv = (await api('GET', `/cards/${mpCard.id}/invoices/2026-10`)).json();
+    expect(inv).toMatchObject({ status: 'paid', paid: 4346, remaining: 0 });
+    expect((await api('GET', `/accounts/${mpAcc.id}`)).json().balance).toBe(50000 - 4346);
+    // Nada adicionado ao relatório de gastos.
+    const afterReport = (await api('GET', '/reports/by-category?from=2026-10&to=2026-10')).json()
+      .total as number;
+    expect(afterReport).toBe(beforeReport);
+
+    // Reimportar o mesmo arquivo não cria pagamento em dobro.
+    const preAgain = (
+      await api('POST', '/import/preview', { accountId: mpAcc.id, format: 'csv', content: csv })
+    ).json();
+    expect(preAgain.rows[0].duplicate).toBe('exact');
+
+    // Converter despesa antiga em pagamento de fatura (fatura 2026-11).
+    await api('POST', '/transactions', {
+      type: 'expense',
+      amount: 8000,
+      date: '2026-10-10',
+      description: 'Compra Nov',
+      cardId: mpCard.id,
+    });
+    const oldExp = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        amount: 8000,
+        date: '2026-10-15',
+        description: 'Pagamento antigo',
+        accountId: mpAcc.id,
+      })
+    ).json();
+    const conv = await api('POST', `/transactions/${oldExp.id}/convert-invoice-payment`, {
+      cardId: mpCard.id,
+      referenceMonth: '2026-11',
+    });
+    expect(conv.statusCode).toBe(200);
+    expect(conv.json()).toMatchObject({ invoiceMonth: '2026-11', invoiceCardId: mpCard.id });
+    const novInv = (await api('GET', `/cards/${mpCard.id}/invoices/2026-11`)).json();
+    expect(novInv.paid).toBe(8000);
+  });
 });

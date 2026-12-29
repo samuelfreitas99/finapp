@@ -64,6 +64,16 @@ export const importClassificationSchema = z.object({
     .nullable(),
   reserveDirection: z.enum(['deposit', 'withdraw']).nullable(),
   debtId: z.uuid().nullable(),
+  /** Fatura em aberto candidata para dar baixa (12.3). */
+  invoiceCandidate: z
+    .object({
+      cardId: z.uuid(),
+      cardName: z.string(),
+      referenceMonth: z.string(),
+      remaining: z.int(),
+    })
+    .nullable()
+    .optional(),
 });
 export type ImportClassification = z.infer<typeof importClassificationSchema>;
 
@@ -133,6 +143,13 @@ export const importCommitBodySchema = z
           matchId: z.uuid().nullish(),
           /** Conta destino/origem quando a linha entra como transferência entre contas próprias (12.2). */
           transferAccountId: z.uuid().nullish(),
+          /** Fatura a dar baixa quando a linha é pagamento de fatura na conta (12.3). */
+          invoicePaymentTarget: z
+            .object({
+              cardId: z.uuid(),
+              referenceMonth: yearMonth,
+            })
+            .nullish(),
         }),
       )
       .min(1)

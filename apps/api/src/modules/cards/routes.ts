@@ -25,8 +25,7 @@ import { creditCards, invoicePayments, invoices, transactions } from '../../db/s
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, conflict, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
-import { accountForEntry, findAccount } from '../accounts/service';
-import { systemCategoryId } from '../categories/routes';
+import { findAccount } from '../accounts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { enrichTransactions } from '../transactions/service';
 import {
@@ -35,12 +34,10 @@ import {
   ensureInvoice,
   findCard,
   invoiceMonthFor,
+  payInvoice,
   toInvoiceSummary,
   type CardRow,
 } from './service';
-
-const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
-const monthName = (ym: string) => `${MONTHS[Number(ym.slice(5)) - 1]}/${ym.slice(0, 4)}`;
 
 /**
  * Cartões, faturas (por mês de vencimento) e pagamentos de fatura.
@@ -386,34 +383,7 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     if (amount <= 0) throw badRequest('nothing_to_pay', 'Esta fatura não tem valor a pagar.');
     const userId = currentUser(request).id;
     await db.transaction(async (tx) => {
-      await accountForEntry(tx, spaceId, accountId, date);
-      const inv = await ensureInvoice(tx, card, month, userId);
-      const [payment] = await tx
-        .insert(invoicePayments)
-        .values({ spaceId, createdBy: userId, invoiceId: inv.id, accountId, amount, date })
-        .returning();
-      if (!payment) throw new Error('falha ao registrar pagamento');
-      const [txRow] = await tx
-        .insert(transactions)
-        .values({
-          spaceId,
-          createdBy: userId,
-          type: 'expense',
-          status: 'settled',
-          amount,
-          date,
-          description: `Fatura ${card.name} ${monthName(month)}`,
-          accountId,
-          categoryId: await systemCategoryId(tx, spaceId, 'invoice_payment'),
-          invoicePaymentId: payment.id,
-          settledAt: new Date(),
-        })
-        .returning();
-      if (!txRow) throw new Error('falha ao lançar pagamento');
-      await tx
-        .update(invoicePayments)
-        .set({ transactionId: txRow.id })
-        .where(eq(invoicePayments.id, payment.id));
+      await payInvoice(tx, { spaceId, card, month, accountId, amount, date, userId });
     });
     return reply.code(201).send(await invoiceDetail(card, month));
   });
