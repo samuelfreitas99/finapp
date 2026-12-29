@@ -28,6 +28,7 @@ import { exportRoutes } from './modules/export/routes';
 import { importRoutes } from './modules/import/routes';
 import { insightRoutes } from './modules/insights/routes';
 import { quickEntryRoutes } from './modules/quick-entry/routes';
+import { assistantRoutes } from './modules/assistant/routes';
 import { attachmentRoutes } from './modules/attachments/routes';
 import { reportRoutes } from './modules/reports/routes';
 import { goalRoutes } from './modules/goals/routes';
@@ -155,6 +156,7 @@ export function buildApp({
       importRoutes(scoped, ctx);
       insightRoutes(scoped, ctx);
       quickEntryRoutes(scoped, ctx);
+      assistantRoutes(scoped, ctx);
       catchUpRoutes(scoped, ctx);
       commitmentRoutes(scoped, ctx);
       exportRoutes(scoped, ctx);

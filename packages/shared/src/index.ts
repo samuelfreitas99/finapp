@@ -26,3 +26,4 @@ export * from './schemas/couple';
 export * from './schemas/racha';
 export * from './schemas/insights';
 export * from './schemas/quick-entry';
+export * from './schemas/assistant';

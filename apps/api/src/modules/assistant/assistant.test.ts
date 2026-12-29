@@ -1,0 +1,188 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { AiProvider } from '../../ai';
+import { buildApp } from '../../app';
+import { createAuth } from '../../auth/auth';
+import { createAdminInvite } from '../../cli/create-invite';
+import { createTempDb, testDatabaseUrl } from '../../test/temp-db';
+import { executeAssistantTool } from './tools';
+
+const appUrl = 'http://localhost:5174';
+
+describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)', () => {
+  let drop: () => Promise<void>;
+  let db: Awaited<ReturnType<typeof createTempDb>>['db'];
+  let app: ReturnType<typeof buildApp>;
+  let cookieA: string;
+  let spaceA: string;
+  let cookieB: string;
+  let spaceB: string;
+  let aiEnabled = true;
+  const chatSpy = vi.fn<AiProvider['chatWithTools']>();
+
+  beforeAll(async () => {
+    const temp = await createTempDb();
+    drop = temp.drop;
+    db = temp.db;
+    const auth = createAuth({
+      db: temp.db,
+      secret: 'test-secret-test-secret-test-secret-00',
+      appUrl,
+      production: false,
+    });
+    const fakeAi: AiProvider = {
+      provider: 'ollama',
+      model: 'qwen3.5:4b',
+      isEnabled: () => aiEnabled,
+      health: async () => aiEnabled,
+      suggestImportLines: async () => [],
+      parseQuickEntry: async () => null,
+      chatWithTools: chatSpy,
+      extractPdfRows: async () => [],
+      summarizeInsights: async () => null,
+    };
+    app = buildApp({ db: temp.db, auth, appUrl, today: () => '2026-12-20', ai: fakeAi });
+
+    const signup = async (email: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/auth/sign-up/email',
+        headers: { origin: appUrl },
+        payload: {
+          name: 'Pessoa',
+          email,
+          password: 'senha-forte-1',
+          inviteCode: await createAdminInvite(temp.url),
+        },
+      });
+      const raw = res.headers['set-cookie'];
+      const cookie = (Array.isArray(raw) ? raw : [String(raw)])
+        .map((c) => c.split(';')[0])
+        .join('; ');
+      const spaceId = (
+        await app.inject({ method: 'GET', url: '/api/me', headers: { cookie } })
+      ).json().activeSpaceId as string;
+      return { cookie, spaceId };
+    };
+    const a = await signup('assist-a@ex.com');
+    const b = await signup('assist-b@ex.com');
+    cookieA = a.cookie;
+    spaceA = a.spaceId;
+    cookieB = b.cookie;
+    spaceB = b.spaceId;
+
+    const accA = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/accounts`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: {
+          name: 'Nubank A',
+          type: 'checking',
+          initialBalance: 500000,
+          initialDate: '2026-12-01',
+        },
+      })
+    ).json();
+    const catsA = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/categories`,
+        headers: { cookie: cookieA },
+      })
+    ).json().items as { id: string; name: string }[];
+    const foodA = catsA.find((c) => c.name === 'Alimentação')?.id;
+    await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/transactions`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: {
+        type: 'expense',
+        status: 'settled',
+        amount: 24500,
+        date: '2026-12-10',
+        description: 'Restaurante Bom',
+        accountId: accA.id,
+        categoryId: foodA,
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await drop?.();
+  });
+
+  it('enforces space isolation across assistant endpoint and tools', async () => {
+    const cross = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieB, origin: appUrl },
+      payload: { message: 'Quanto gastei?' },
+    });
+    expect(cross.statusCode).toBe(404);
+
+    const bSummary = (await executeAssistantTool(
+      'get_category_spending',
+      { from: '2026-12', to: '2026-12', kind: 'expense' },
+      { db, spaceId: spaceB, today: '2026-12-20' },
+    )) as { items: unknown[] };
+    expect(bSummary.items).toHaveLength(0);
+  });
+
+  it('runs controlled tool-calling loop using real DB data', async () => {
+    aiEnabled = true;
+    chatSpy
+      .mockResolvedValueOnce({
+        content: '',
+        toolCalls: [
+          {
+            name: 'get_category_spending',
+            arguments: { from: '2026-12', to: '2026-12', kind: 'expense' },
+          },
+        ],
+      })
+      .mockImplementationOnce(async (messages) => {
+        const toolMsg = messages.find((m) => m.role === 'tool');
+        expect(toolMsg?.content).toContain('245,00');
+        return {
+          content: 'Em dezembro de 2026 você gastou R$ 245,00 em Alimentação (valor confirmado).',
+          toolCalls: [],
+        };
+      });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Quanto gastei com alimentação este mês?' },
+    });
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.mode).toBe('ai');
+    expect(data.toolsUsed).toEqual(['Gastos por categoria']);
+    expect(data.reply).toContain('245,00');
+  });
+
+  it('returns disabled or unavailable cleanly without 500 error', async () => {
+    aiEnabled = false;
+    const offRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Olá' },
+    });
+    expect(offRes.statusCode).toBe(200);
+    expect(offRes.json().mode).toBe('disabled');
+
+    aiEnabled = true;
+    chatSpy.mockResolvedValueOnce({ content: '', toolCalls: [] });
+    const downRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Olá' },
+    });
+    expect(downRes.statusCode).toBe(200);
+    expect(downRes.json().mode).toBe('unavailable');
+  });
+});

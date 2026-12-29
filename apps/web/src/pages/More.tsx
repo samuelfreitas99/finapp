@@ -13,6 +13,7 @@ import {
   Landmark,
   Layers,
   ListChecks,
+  MessageSquare,
   Repeat,
   LogOut,
   Settings,
@@ -104,6 +105,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
         label: 'Análises e previsões',
         hint: 'Padrões recorrentes, alertas e simulador',
         icon: Sparkles,
+      },
+      {
+        to: '/assistente',
+        label: 'Assistente financeiro',
+        hint: 'Converse sobre gastos, faturas e projeções (IA local)',
+        icon: MessageSquare,
       },
       {
         to: '/simuladores',
