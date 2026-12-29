@@ -132,7 +132,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 
 ## Fase 14: Organização e telas
 - [x] 14.1 Início revisado ("Precisa da sua atenção", gastos por categoria, menor saldo previsto)
-- [ ] 14.2 Tela "Compromissos" por mês e Parcelamentos com filtros
+- [x] 14.2 Tela "Compromissos" por mês e Parcelamentos com filtros
 - [ ] 14.3 Planejamento: itens do mês, gasto médio do cartão, pior caso do imóvel
 - [ ] 14.4 Lançamentos: filtro de atrasados e seleção múltipla
 
@@ -278,3 +278,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 13.2: transferência recorrente (`recurrences.type = 'transfer'`, `to_account_id`, migração `0029_recurring_transfers.sql`); `materialize` gera pares previstos `transfer_out`/`transfer_in` com `recurrence_key` `#out`/`#in` (confirmar efetiva as duas pernas, excluir uma ocorrência não recria); suporte completo em `RecurrenceFormPage` e `RecurrencesPage`.
 - 28/12/2026: 13.3: cobertura de débitos (`coverageGaps` no core, `accounts.pass_through` e tipo de alerta `coverage` na migração `0030_pass_through_and_coverage.sql`); `collectCoverageGaps` cobre previstos de conta e faturas na conta de pagamento; Início exibe `CoverageGapsCard` com transferência em um toque (hoje ou agendada) e job diário envia alerta push `coverage`. **Fase 13 concluída.**
 - 28/12/2026: 14.1: Início revisado (`lowestProjectedBalance` no core; `buildDashboard` usa `totalsByMonth` por competência para Entradas/Saídas e `topCategories` top 5 igual aos Relatórios, além de `overBudget` e `lowestBalance60d`); `Home.tsx` reorganizado nas 6 seções (Hero, "Precisa da sua atenção", Próximos 7 dias, Cartões e dívidas, Gastos por categoria + resumo mensal, Menor saldo previsto em 60 dias).
+- 28/12/2026: 14.2: `GET /commitments?from=&to=` agregando faturas (com parcelas dentro), carnês, dívidas e fixas; tela `/compromissos` (`CommitmentsPage.tsx`) com seção Atrasados no topo, agrupamento por mês e filtros em chips; `PlansPage.tsx` com resumo mensal, filtros por situação/cartão/conta e ordenação ("Termina primeiro", "Maior parcela").

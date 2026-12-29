@@ -217,7 +217,7 @@ export function HomePage() {
       <section className="stack" aria-labelledby="upcoming-title">
         <div className="section-head">
           <h2 id="upcoming-title">Próximos vencimentos</h2>
-          <Link to="/lancamentos">Ver todos</Link>
+          <Link to="/compromissos">Compromissos</Link>
         </div>
         {upcomingItems.length === 0 ? (
           <div className="card empty empty--compact">
