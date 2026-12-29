@@ -11,7 +11,7 @@ Acompanhamento completo da implementação da inteligência artificial local, gr
 - [x] **15.5 Reconhecimento de recorrências variáveis, análise comportamental e simulações** (`feat/ai-insights`)
 - [x] **15.6 Lançamento por linguagem natural** (`feat/quick-entry`)
 - [x] **15.7 Assistente financeiro conversacional com ferramentas controladas** (`feat/ai-assistant`)
-- [ ] **15.8 Importação inteligente de extratos em PDF** (`feat/pdf-import`)
+- [x] **15.8 Importação inteligente de extratos em PDF** (`feat/pdf-import`)
 - [ ] **15.9 Testes completos, documentação final, deploy e ativação da IA**
 
 ## Ambiente do servidor (baseline medido em 28–29/12/2026)
