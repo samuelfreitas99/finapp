@@ -677,4 +677,138 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     const novInv = (await api('GET', `/cards/${mpCard.id}/invoices/2026-11`)).json();
     expect(novInv.paid).toBe(8000);
   });
+
+  it('creates installment plans from card invoice CSV, links next month without duplicates, and replans shifted plans (12.4)', async () => {
+    const nu = (
+      await api('POST', '/cards', {
+        name: 'Nubank Parc',
+        limitAmount: 500000,
+        closingDay: 21,
+        dueDay: 28,
+        paymentAccountId: accountId,
+      })
+    ).json();
+
+    // 1) Fatura de outubro com "Pg *Newyorkperfum Byne - Parcela 5/6": cria plano 5..6 ancorado em 2026-10.
+    const octCsv = [
+      'date,title,amount',
+      '2026-09-21,Pg *Newyorkperfum Byne - Parcela 5/6,37.24',
+    ].join('\n');
+    const octPre = (
+      await api('POST', '/import/preview', {
+        cardId: nu.id,
+        invoiceMonth: '2026-10',
+        format: 'csv',
+        content: octCsv,
+        invert: true,
+      })
+    ).json();
+    expect(octPre.rows[0].classification).toMatchObject({
+      kind: 'card_installment',
+      installment: { current: 5, total: 6, cleanDescription: 'Pg *Newyorkperfum Byne' },
+      shiftedPlan: null,
+    });
+
+    const octCommit = (
+      await api('POST', '/import/commit', {
+        cardId: nu.id,
+        invoiceMonth: '2026-10',
+        items: [
+          {
+            ...octPre.rows[0],
+            installmentPlan: {
+              description: octPre.rows[0].classification.installment.cleanDescription,
+              current: 5,
+              total: 6,
+            },
+          },
+        ],
+      })
+    ).json();
+    expect(octCommit).toMatchObject({ created: 1, linked: 0 });
+
+    // A parcela 6/6 já aparece automaticamente na fatura de novembro!
+    const novInv = (await api('GET', `/cards/${nu.id}/invoices/2026-11`)).json();
+    expect(novInv.total).toBe(3724);
+    expect(novInv.entries[0].description).toBe('Pg *Newyorkperfum Byne (6/6)');
+
+    // Reimportar o mesmo CSV de outubro não duplica.
+    const octAgain = (
+      await api('POST', '/import/preview', {
+        cardId: nu.id,
+        invoiceMonth: '2026-10',
+        format: 'csv',
+        content: octCsv,
+        invert: true,
+      })
+    ).json();
+    expect(octAgain.rows[0].duplicate).toBe('exact');
+
+    // Importar o CSV de novembro com "Parcela 6/6" casa com a 6/6 criada pelo plano (sem duplicar).
+    const novCsv = [
+      'date,title,amount',
+      '2026-10-21,Pg *Newyorkperfum Byne - Parcela 6/6,37.24',
+    ].join('\n');
+    const novPre = (
+      await api('POST', '/import/preview', {
+        cardId: nu.id,
+        invoiceMonth: '2026-11',
+        format: 'csv',
+        content: novCsv,
+        invert: true,
+      })
+    ).json();
+    expect(novPre.rows[0].match).toMatchObject({ kind: 'planned', amount: 3724 });
+
+    // 2) Plano deslocado (parcela 2 cadastrada em nov/2026, mas a fatura real de out/2026 traz Parcela 2/4).
+    const shifted = (
+      await api('POST', '/installment-plans', {
+        description: 'Parafusadeira',
+        cardId: nu.id,
+        installmentAmount: 1349,
+        installments: 4,
+        startInstallment: 2,
+        anchorInvoiceMonth: '2026-11',
+      })
+    ).json();
+    const fixCsv = ['date,title,amount', '2026-09-25,Parafusadeira - Parcela 2/4,13.49'].join('\n');
+    const fixPre = (
+      await api('POST', '/import/preview', {
+        cardId: nu.id,
+        invoiceMonth: '2026-10',
+        format: 'csv',
+        content: fixCsv,
+        invert: true,
+      })
+    ).json();
+    expect(fixPre.rows[0].classification.shiftedPlan).toMatchObject({
+      planId: shifted.id,
+      fromMonth: '2026-11',
+      number: 2,
+    });
+    const fixCommit = (
+      await api('POST', '/import/commit', {
+        cardId: nu.id,
+        invoiceMonth: '2026-10',
+        items: [
+          {
+            ...fixPre.rows[0],
+            replanPlan: { planId: shifted.id, number: 2 },
+          },
+        ],
+      })
+    ).json();
+    expect(fixCommit).toMatchObject({ created: 0, linked: 1 });
+    const fixedPlan = (await api('GET', `/installment-plans/${shifted.id}`)).json();
+    expect(
+      fixedPlan.entries.map((e: { installmentNumber: number; invoiceMonth: string }) => [
+        e.installmentNumber,
+        e.invoiceMonth,
+      ]),
+    ).toEqual([
+      [2, '2026-10'],
+      [3, '2026-11'],
+      [4, '2026-12'],
+    ]);
+  });
 });

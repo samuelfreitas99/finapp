@@ -398,3 +398,62 @@ export function matchInvoiceCandidate(
     )[0] ?? null
   );
 }
+
+export interface ActiveCardPlanLike {
+  id: string;
+  description: string;
+  installments: number;
+  entries: readonly {
+    number: number;
+    amount: Cents;
+    invoiceMonth: YearMonth;
+    anticipated?: boolean;
+  }[];
+}
+
+export interface ShiftedPlanMatch {
+  planId: string;
+  planDescription: string;
+  fromMonth: YearMonth;
+  number: number;
+}
+
+/**
+ * Procura um parcelamento ativo do cartão cuja parcela `current` está em **outra** fatura
+ * (ex.: plano deslocado 1 mês no cadastro) para sugerir reposicionamento na importação (12.4).
+ */
+export function findShiftedInstallmentPlan(
+  detected: { current: number; total: number; amount: Cents; cleanDescription: string },
+  targetMonth: YearMonth,
+  plans: readonly ActiveCardPlanLike[],
+): ShiftedPlanMatch | null {
+  const absAmount = Math.abs(detected.amount);
+  const cleanTokens = normalizeText(detected.cleanDescription)
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+
+  const candidates = plans
+    .filter((p) => p.installments === detected.total)
+    .flatMap((p) => {
+      const entry = p.entries.find((e) => e.number === detected.current && !e.anticipated);
+      if (!entry || entry.invoiceMonth === targetMonth) return [];
+      if (Math.abs(entry.amount - absAmount) > 2) return [];
+      const planNorm = normalizeText(p.description);
+      const tokenOverlap = cleanTokens.some((tok) => planNorm.includes(tok));
+      return [{ plan: p, entry, tokenOverlap }];
+    });
+
+  if (candidates.length === 0) return null;
+  const byName = candidates.filter((c) => c.tokenOverlap);
+  // Se só existe um plano com o mesmo total de parcelas e mesmo valor no cartão, aceita mesmo
+  // quando o nome da loja na fatura difere do apelido dado pelo usuário ("Compras" vs "MP *Loja").
+  const winner =
+    byName.length > 0 ? byName[0] : candidates.length === 1 ? candidates[0] : undefined;
+  if (!winner) return null;
+  return {
+    planId: winner.plan.id,
+    planDescription: winner.plan.description,
+    fromMonth: winner.entry.invoiceMonth,
+    number: detected.current,
+  };
+}
