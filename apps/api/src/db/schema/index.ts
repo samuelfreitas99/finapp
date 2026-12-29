@@ -11,3 +11,4 @@ export * from './attachments';
 export * from './audit';
 export * from './couple';
 export * from './racha';
+export * from './ai';

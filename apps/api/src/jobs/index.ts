@@ -1,8 +1,10 @@
 import { REFERENCE_TIME_ZONE, todayIn } from '@finapp/core';
 import { PgBoss } from 'pg-boss';
+import { createNoneAiProvider, type AiProvider } from '../ai';
 import type { Db } from '../db/client';
 import type { PushSender } from '../modules/notifications/push';
 import { notifyDueReminders } from '../modules/notifications/reminders';
+import { processAiImportBatch, type AiImportJobPayload } from './ai-import';
 import { generateAlerts, sendPending } from './alerts';
 import { generateSummaries } from './summaries';
 import { syncIndexValues } from './indexes';
@@ -13,6 +15,7 @@ export const RECURRENCES_JOB = 'recurrences-generate';
 export const ALERTS_JOB = 'alerts-daily';
 export const SEND_JOB = 'notifications-send';
 export const INDEXES_JOB = 'indexes-sync';
+export const AI_IMPORT_JOB = 'ai-import-suggest';
 
 /** Erros de conexão derrubada/fechada (57P01 admin_shutdown, pool encerrando). */
 export function isConnectionShutdown(err: unknown): boolean {
@@ -37,11 +40,13 @@ export async function startJobs({
   connectionString,
   log,
   push = null,
+  ai = createNoneAiProvider(),
 }: {
   db: Db;
   connectionString: string;
   log: JobLogger;
   push?: PushSender | null;
+  ai?: AiProvider;
 }): Promise<PgBoss> {
   const boss = new PgBoss({ connectionString, schema: 'pgboss' });
   boss.on('error', (err) => {
@@ -97,5 +102,13 @@ export async function startJobs({
     const sent = await sendPending(db, push);
     if (sent) log.info({ sent }, 'notificações enviadas');
   });
+  await boss.createQueue(AI_IMPORT_JOB);
+  await boss.work<AiImportJobPayload>(AI_IMPORT_JOB, async (jobs) => {
+    for (const job of jobs) {
+      const res = await processAiImportBatch(db, ai, job.data);
+      log.info({ batchId: job.data.batchId, count: res.length }, 'ai-import concluído');
+    }
+  });
+
   return boss;
 }
