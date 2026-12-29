@@ -40,6 +40,7 @@ import type {
   BalanceCheckBody,
   CatchUpStatus,
   CategoryRule,
+  CommitmentsResponse,
   ImportCommitBody,
   ImportPreview,
   ImportPreviewBody,
@@ -938,6 +939,20 @@ export function useCatchUp(enabled = true) {
     queryKey: ['catch-up', spaceId],
     queryFn: () => api<CatchUpStatus>(spacePath(spaceId, '/catch-up')),
     enabled,
+  });
+}
+
+export function useCommitments(from?: string, to?: string) {
+  const spaceId = useSpaceId();
+  return useQuery({
+    queryKey: ['commitments', spaceId, { from, to }],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (from) params.set('from', from);
+      if (to) params.set('to', to);
+      const q = params.toString();
+      return api<CommitmentsResponse>(spacePath(spaceId, `/commitments${q ? `?${q}` : ''}`));
+    },
   });
 }
 

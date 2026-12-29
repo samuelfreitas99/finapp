@@ -45,6 +45,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
     items: [
       { to: '/contas', label: 'Contas', hint: 'Saldos, ajustes e transferências', icon: Landmark },
       {
+        to: '/compromissos',
+        label: 'Compromissos',
+        hint: 'Faturas, carnês, dívidas e fixas por mês',
+        icon: CalendarRange,
+      },
+      {
         to: '/fixas',
         label: 'Receitas e despesas fixas',
         hint: 'Salário, aluguel, assinaturas',
