@@ -31,3 +31,55 @@ export const aiImportSuggestionSchema = z.object({
   reason: z.string().max(240),
 });
 export type AiImportSuggestion = z.infer<typeof aiImportSuggestionSchema>;
+
+export const AI_MEMORY_KINDS = ['preference', 'habit', 'rule_note', 'profile'] as const;
+export type AiMemoryKind = (typeof AI_MEMORY_KINDS)[number];
+
+export const aiMemorySchema = z.object({
+  id: z.uuid(),
+  kind: z.enum(AI_MEMORY_KINDS),
+  content: z.string(),
+  source: z.enum(['user', 'learned']),
+  active: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AiMemory = z.infer<typeof aiMemorySchema>;
+
+export const createAiMemoryBodySchema = z.object({
+  kind: z.enum(AI_MEMORY_KINDS).default('preference'),
+  content: z.string().trim().min(3).max(300),
+});
+export type CreateAiMemoryBody = z.input<typeof createAiMemoryBodySchema>;
+
+export const updateAiMemoryBodySchema = z
+  .object({
+    kind: z.enum(AI_MEMORY_KINDS),
+    content: z.string().trim().min(3).max(300),
+    active: z.boolean(),
+  })
+  .partial();
+export type UpdateAiMemoryBody = z.input<typeof updateAiMemoryBodySchema>;
+
+export const aiMessageSchema = z.object({
+  id: z.uuid(),
+  role: z.enum(['user', 'assistant']),
+  content: z.string(),
+  toolsUsed: z.array(z.string()),
+  mode: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type AiMessage = z.infer<typeof aiMessageSchema>;
+
+export const aiConversationSchema = z.object({
+  id: z.uuid(),
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AiConversation = z.infer<typeof aiConversationSchema>;
+
+export const aiConversationDetailSchema = aiConversationSchema.extend({
+  messages: z.array(aiMessageSchema),
+});
+export type AiConversationDetail = z.infer<typeof aiConversationDetailSchema>;

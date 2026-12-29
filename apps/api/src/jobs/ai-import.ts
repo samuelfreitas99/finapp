@@ -3,6 +3,7 @@ import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { maskSensitiveText, type AiImportLineInput, type AiProvider } from '../ai';
 import type { Db } from '../db/client';
 import { aiImportBatches, categories, transactions, userSettings } from '../db/schema';
+import { loadUserMemories } from '../modules/ai-memory/service';
 
 /** Máximo de linhas desconhecidas enviadas à IA por importação. */
 export const AI_IMPORT_MAX_LINES = 100;
@@ -40,7 +41,7 @@ export async function processAiImportBatch(
       return [];
     }
 
-    const [catRows, exampleRows, settingsRows] = await Promise.all([
+    const [catRows, exampleRows, settingsRows, userMemories] = await Promise.all([
       db
         .select({ id: categories.id, name: categories.name, kind: categories.kind })
         .from(categories)
@@ -76,19 +77,27 @@ export async function processAiImportBatch(
         .from(userSettings)
         .where(eq(userSettings.userId, payload.userId))
         .limit(1),
+      loadUserMemories(db, payload.spaceId, payload.userId, 10),
     ]);
 
     const redactOpts = {
       selfNames: settingsRows[0]?.selfIdentifiers?.names ?? [],
       cpfFragments: settingsRows[0]?.selfIdentifiers?.cpfFragments ?? [],
     };
-    const examples = exampleRows
-      .filter((e) => e.type === 'income' || e.type === 'expense')
-      .map((e) => ({
-        description: maskSensitiveText(e.description, redactOpts),
-        type: e.type as 'income' | 'expense',
-        categoryName: e.categoryName,
-      }));
+    const examples = [
+      ...exampleRows
+        .filter((e) => e.type === 'income' || e.type === 'expense')
+        .map((e) => ({
+          description: maskSensitiveText(e.description, redactOpts),
+          type: e.type as 'income' | 'expense',
+          categoryName: e.categoryName,
+        })),
+      ...userMemories.map((m) => ({
+        description: `[Nota do perfil] ${maskSensitiveText(m, redactOpts)}`,
+        type: 'expense' as const,
+        categoryName: 'Preferência pessoal',
+      })),
+    ];
 
     const maskedLines = payload.lines.slice(0, AI_IMPORT_MAX_LINES).map((l) => ({
       ...l,
@@ -116,7 +125,10 @@ export async function processAiImportBatch(
         .update(aiImportBatches)
         .set({ status: 'failed', error: message, completedAt: new Date() })
         .where(
-          and(eq(aiImportBatches.id, payload.batchId), eq(aiImportBatches.spaceId, payload.spaceId)),
+          and(
+            eq(aiImportBatches.id, payload.batchId),
+            eq(aiImportBatches.spaceId, payload.spaceId),
+          ),
         );
     } catch {
       // Ignora erro de gravação se o pool já estiver encerrando.
