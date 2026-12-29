@@ -440,4 +440,51 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
       .total as number;
     expect(afterReport - beforeReport).toBe(5000);
   });
+
+  it('classifies own transfers, reserves and card installments using bankCode and selfIdentifiers (12.1)', async () => {
+    const pagbank = (
+      await api('POST', '/accounts', {
+        name: 'PagBank',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-10-01',
+        bankCode: '0290',
+        accountHint: '59258209-2',
+      })
+    ).json();
+    expect(pagbank).toMatchObject({ bankCode: '0290', accountHint: '59258209-2' });
+
+    const savedIds = await app.inject({
+      method: 'PUT',
+      url: '/api/me/self-identifiers',
+      headers: { cookie, origin: appUrl },
+      payload: { names: ['Fulano Freitas Silva'], cpfFragments: ['111.222'] },
+    });
+    expect(savedIds.statusCode).toBe(200);
+    const me = (await app.inject({ method: 'GET', url: '/api/me', headers: { cookie } })).json();
+    expect(me.selfIdentifiers).toEqual({
+      names: ['Fulano Freitas Silva'],
+      cpfFragments: ['111.222'],
+    });
+
+    const csv = [
+      'Data;Descrição;Valor',
+      '03/10/2026;Transferência recebida pelo Pix - FULANO FREITAS SILVA - •••.111.222-•• - PAGSEGURO (0290) Conta: 59258209-2;100,00',
+      '04/10/2026;Aplicação RDB;-250,00',
+      '05/10/2026;Compra no débito - SUPERMERCADOS BH;-43,61',
+    ].join('\n');
+    const pre = (
+      await api('POST', '/import/preview', { accountId, format: 'csv', content: csv })
+    ).json();
+    expect(pre.rows[0].classification).toMatchObject({
+      kind: 'own_transfer',
+      targetAccountId: pagbank.id,
+      bankCode: '0290',
+    });
+    expect(pre.rows[1].classification).toMatchObject({
+      kind: 'reserve_move',
+      reserveDirection: 'deposit',
+    });
+    expect(pre.rows[2].classification).toMatchObject({ kind: 'regular' });
+  });
 });

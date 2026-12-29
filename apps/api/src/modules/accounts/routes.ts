@@ -27,6 +27,8 @@ function toAccount(row: AccountRow, balance: AccountBalance, forecastDate: strin
     icon: row.icon,
     includeInTotals: row.includeInTotals,
     ownerUserId: row.ownerUserId,
+    bankCode: row.bankCode,
+    accountHint: row.accountHint,
     archived: row.archivedAt !== null,
     balance: balance.current,
     forecastBalance: balance.forecast,
@@ -117,6 +119,8 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
         icon: body.icon ?? null,
         includeInTotals: body.includeInTotals,
         ownerUserId: body.ownerUserId ?? null,
+        bankCode: body.bankCode || null,
+        accountHint: body.accountHint || null,
       })
       .returning();
     if (!row) throw new Error('falha ao criar conta');

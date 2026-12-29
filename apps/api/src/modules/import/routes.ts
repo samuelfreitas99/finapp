@@ -1,5 +1,6 @@
 import {
   addDays,
+  classifyStatementLine,
   importKeys,
   isInvoicePaymentLine,
   matchCategoryRule,
@@ -21,7 +22,16 @@ import {
 } from '@finapp/shared';
 import { and, asc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { accounts, categories, categoryRules, invoices, transactions } from '../../db/schema';
+import {
+  accounts,
+  categories,
+  categoryRules,
+  creditCards,
+  debts,
+  invoices,
+  transactions,
+  userSettings,
+} from '../../db/schema';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { findAccount } from '../accounts/service';
@@ -170,8 +180,53 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
         // Na fatura, só os itens dela entram e a data pode ser a da compra original.
         card ? { plannedDays: Infinity, settledDays: Infinity } : {},
       );
-      const rules = await rulesOf(spaceId);
-      const invoicePayCatId = !card ? await systemCategoryId(db, spaceId, 'invoice_payment') : null;
+      const user = currentUser(request);
+      const [rules, invoicePayCatId, [settings], spaceAccounts, spaceCards, activeDebts] =
+        await Promise.all([
+          rulesOf(spaceId),
+          !card ? systemCategoryId(db, spaceId, 'invoice_payment') : Promise.resolve(null),
+          db
+            .select({ selfIdentifiers: userSettings.selfIdentifiers })
+            .from(userSettings)
+            .where(eq(userSettings.userId, user.id)),
+          !card
+            ? db
+                .select({
+                  id: accounts.id,
+                  name: accounts.name,
+                  bankCode: accounts.bankCode,
+                  accountHint: accounts.accountHint,
+                })
+                .from(accounts)
+                .where(
+                  and(
+                    eq(accounts.spaceId, spaceId),
+                    isNull(accounts.deletedAt),
+                    isNull(accounts.archivedAt),
+                  ),
+                )
+            : Promise.resolve([]),
+          !card
+            ? db
+                .select({ id: creditCards.id, name: creditCards.name })
+                .from(creditCards)
+                .where(and(eq(creditCards.spaceId, spaceId), isNull(creditCards.deletedAt)))
+            : Promise.resolve([]),
+          !card
+            ? db
+                .select({ id: debts.id, name: debts.name, institution: debts.institution })
+                .from(debts)
+                .where(
+                  and(
+                    eq(debts.spaceId, spaceId),
+                    eq(debts.status, 'active'),
+                    isNull(debts.deletedAt),
+                  ),
+                )
+            : Promise.resolve([]),
+        ]);
+      const selfIds = settings?.selfIdentifiers ?? { names: [], cpfFragments: [] };
+      const selfNames = selfIds.names.length > 0 ? selfIds.names : [user.name];
 
       const rows: ImportRow[] = parsed.entries.map((e, i) => {
         const type = e.amount > 0 ? 'income' : 'expense';
@@ -183,11 +238,19 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
             ? 'possible'
             : null;
         const matched = found && found.kind !== 'possible' ? byId.get(found.id) : undefined;
-        const invoicePayment = isInvoicePaymentLine(
-          e.description,
-          e.amount,
-          card ? 'card' : 'account',
+        const cls = classifyStatementLine(
+          { description: e.description, amount: e.amount },
+          {
+            source: card ? 'card' : 'account',
+            sourceAccountId: target.kind === 'account' ? target.account.id : null,
+            selfNames,
+            cpfFragments: selfIds.cpfFragments,
+            accounts: spaceAccounts,
+            cards: spaceCards,
+            debts: activeDebts,
+          },
         );
+        const invoicePayment = cls.kind === 'invoice_payment';
         const rule =
           !card && invoicePayment
             ? undefined
@@ -205,6 +268,17 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           categoryId: !card && invoicePayment ? invoicePayCatId : (rule?.categoryId ?? null),
           beforeInitialDate: target.kind === 'account' && e.date < target.account.initialDate,
           invoicePayment,
+          classification: {
+            kind: cls.kind,
+            confidence: cls.confidence,
+            reason: cls.reason,
+            targetAccountId: cls.hints.targetAccountId ?? null,
+            bankCode: cls.hints.bankCode ?? null,
+            cardId: cls.hints.cardId ?? null,
+            installment: cls.hints.installment ?? null,
+            reserveDirection: cls.hints.reserveDirection ?? null,
+            debtId: cls.hints.debtId ?? null,
+          },
           match:
             matched && found && found.kind !== 'possible'
               ? {

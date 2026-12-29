@@ -327,10 +327,101 @@ function PinCard() {
   );
 }
 
+function SelfIdentifiersCard() {
+  const { data: me } = useMe();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const current = me?.selfIdentifiers ?? { names: [], cpfFragments: [] };
+  const [namesText, setNamesText] = useState(
+    current.names.length > 0 ? current.names.join('\n') : (me?.user.name ?? ''),
+  );
+  const [cpfText, setCpfText] = useState(current.cpfFragments.join(', '));
+  const save = useMutation({
+    mutationFn: () =>
+      api('/api/me/self-identifiers', {
+        method: 'PUT',
+        body: {
+          names: namesText
+            .split('\n')
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 2),
+          cpfFragments: cpfText
+            .split(/[,;\n]+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 3),
+        },
+      }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['me'] });
+      toast({ text: 'Identificadores salvos.' });
+    },
+  });
+
+  return (
+    <section className="card card--pad stack" aria-labelledby="self-id-title">
+      <div>
+        <h2 id="self-id-title">Como você aparece nos extratos</h2>
+        <p className="muted">
+          Usado só para reconhecer transferências entre suas próprias contas ao importar extratos
+          (ex.: Pix do Nubank para a Caixa). Fica guardado apenas nas suas configurações privadas.
+        </p>
+      </div>
+      {save.isError && (
+        <p className="alert alert--error" role="alert">
+          {errorText(save.error)}
+        </p>
+      )}
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <div className="field">
+          <label htmlFor="self-names">Seu nome como aparece no banco (um por linha)</label>
+          <textarea
+            id="self-names"
+            className="input"
+            rows={2}
+            placeholder="Ex.: Samuel Freitas Abreu"
+            value={namesText}
+            onChange={(e) => setNamesText(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="self-cpf">Trecho do CPF que aparece no Pix (opcional)</label>
+          <input
+            id="self-cpf"
+            className="input"
+            placeholder="Ex.: 123.456 (os 6 dígitos do meio)"
+            value={cpfText}
+            onChange={(e) => setCpfText(e.target.value)}
+          />
+          <span className="muted field-hint">
+            Basta informar os 6 dígitos do meio que os bancos mostram como •••.123.456-••.
+          </span>
+        </div>
+        <div className="form__actions">
+          <button type="submit" className="btn btn--primary" disabled={save.isPending}>
+            {save.isPending ? 'Salvando…' : 'Salvar'}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 export function SettingsPage() {
+  const { data: me } = useMe();
   return (
     <>
       <PageHeader title="Configurações" back="/mais" />
+      {me && (
+        <SelfIdentifiersCard
+          key={`${me.selfIdentifiers.names.join('|')}-${me.selfIdentifiers.cpfFragments.join('|')}`}
+        />
+      )}
       <PinCard />
       <PasskeysCard />
       <TwoFactorCard />

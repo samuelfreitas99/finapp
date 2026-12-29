@@ -15,6 +15,10 @@ export const createAccountBodySchema = z.object({
   includeInTotals: z.boolean().default(true),
   /** No espaço compartilhado: membro dono da conta. */
   ownerUserId: z.uuid().nullish(),
+  /** Código COMPE do banco (ex.: "0260" Nubank) para reconhecer transferências no extrato. */
+  bankCode: z.string().trim().max(10).nullish(),
+  /** Trecho da agência/conta (ex.: últimos dígitos) para casar com o extrato. */
+  accountHint: z.string().trim().max(40).nullish(),
 });
 export type CreateAccountBody = z.infer<typeof createAccountBodySchema>;
 
@@ -29,6 +33,8 @@ export const updateAccountBodySchema = z
     icon: z.string().trim().min(1).max(50).nullable(),
     includeInTotals: z.boolean(),
     ownerUserId: z.uuid().nullable(),
+    bankCode: z.string().trim().max(10).nullable(),
+    accountHint: z.string().trim().max(40).nullable(),
     archived: z.boolean(),
   })
   .partial();
@@ -52,6 +58,8 @@ export const accountSchema = z.object({
   icon: z.string().nullable(),
   includeInTotals: z.boolean(),
   ownerUserId: z.uuid().nullable(),
+  bankCode: z.string().nullable(),
+  accountHint: z.string().nullable(),
   archived: z.boolean(),
   /** Saldo atual (efetivados até hoje). */
   balance: z.int(),

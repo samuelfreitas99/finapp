@@ -116,7 +116,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 11.9 Editar parcelamento e cadastro ancorado na fatura (ADR-022)
 
 ## Fase 12: Importação inteligente e "Colocar em dia"
-- [ ] 12.1 Classificador de linhas do extrato (core) + código do banco nas contas + "como você aparece nos extratos"
+- [x] 12.1 Classificador de linhas do extrato (core) + código do banco nas contas + "como você aparece nos extratos"
 - [ ] 12.2 Transferências entre minhas contas (par automático, "Converter em transferência")
 - [ ] 12.3 Pagamento de fatura ligado à fatura certa ("Converter em pagamento de fatura")
 - [ ] 12.4 Parcelamentos criados/ligados/corrigidos na importação da fatura
@@ -266,3 +266,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 28/12/2026: 11.6 e 11.7: `unpaidInvoices` e `invoiceToPay` no core; `Card` devolve `invoiceToPay` e `unpaidCount`; `CardsPage` abre na fatura mais antiga em aberto, exibe linha do tempo por status, faixa de múltiplas faturas em aberto, aviso ao tentar pagar fatura mais nova com anterior em aberto, botão "Já paguei pelo app do banco" e aviso quando falta conta de pagamento padrão; `HomeObligations` usa `invoiceToPay`.
 - 28/12/2026: 11.8: `Transaction` enriquecido com `debtId`, `invoiceMonth` e `invoiceCardId` (`enrichTransactions`); `GET /projection/month/:ym` lista itens previstos do mês; `lib/links.ts` (`transactionHref`, `projectionItemHref`, `categoryReportHref`) com testes; Início, Lançamentos (aceita `?mes=&categoria=&tipo=`), Cartões, Edição (faixa contextual), Relatórios (toque na categoria) e Planejamento (itens clicáveis no detalhe do mês).
 - 28/12/2026: 11.9: `replanCardInstallments` e `anchorInvoiceMonth` no core; `PATCH /installment-plans/:id` (com `?preview=1`, impacto por fatura e aviso de fatura já paga) e `POST /installment-plans` ancorado; tela do plano com "Editar", "Já estou pagando" com seletor de fatura (mês, vencimento e estado), cancelados escondidos por padrão em Parcelamentos; RN 5.3 e ADR-022. **Fase 11 concluída.**
+- 28/12/2026: 12.1: classificador determinístico `classifyStatementLine` + `BRAZILIAN_BANKS` + `parseCardInstallment` em `packages/core/src/import/classify.ts`; migração `0024_import_classifier.sql` (`accounts.bank_code`, `accounts.account_hint`, `user_settings.self_identifiers`); `PUT /api/me/self-identifiers` (fora do audit log); `POST /import/preview` devolve `classification`; telas de Conta, Configurações e Importar atualizadas.

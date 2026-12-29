@@ -1,4 +1,10 @@
-import { SPACE_ROLES, SPACE_TYPES, THEMES, type Onboarding } from '@finapp/shared';
+import {
+  SPACE_ROLES,
+  SPACE_TYPES,
+  THEMES,
+  type Onboarding,
+  type SelfIdentifiers,
+} from '@finapp/shared';
 import {
   boolean,
   check,
@@ -83,6 +89,11 @@ export const userSettings = pgTable(
       .$type<Onboarding>()
       .notNull()
       .default({ dismissed: false, skipped: [] }),
+    /** Como o usuário aparece nos extratos (nomes e trechos de CPF) para reconhecer transferências. */
+    selfIdentifiers: jsonb('self_identifiers')
+      .$type<SelfIdentifiers>()
+      .notNull()
+      .default({ names: [], cpfFragments: [] }),
     updatedAt: updatedAt(),
   },
   (t) => [check('user_settings_theme_check', inList(t.theme, THEMES))],

@@ -30,6 +30,13 @@ export type Onboarding = z.infer<typeof onboardingSchema>;
 export const updateOnboardingBodySchema = onboardingSchema.partial();
 export type UpdateOnboardingBody = z.infer<typeof updateOnboardingBodySchema>;
 
+/** Como o próprio usuário aparece nos extratos (para reconhecer transferências para si). */
+export const selfIdentifiersSchema = z.object({
+  names: z.array(z.string().trim().min(2).max(100)).max(10),
+  cpfFragments: z.array(z.string().trim().min(3).max(20)).max(5),
+});
+export type SelfIdentifiers = z.infer<typeof selfIdentifiersSchema>;
+
 export const meResponseSchema = z.object({
   user: z.object({ id: z.uuid(), name: z.string(), email: z.email() }),
   spaces: z.array(spaceSummarySchema),
@@ -39,6 +46,7 @@ export const meResponseSchema = z.object({
   /** Verificação em duas etapas (aplicativo autenticador) ligada. */
   twoFactorEnabled: z.boolean(),
   onboarding: onboardingSchema,
+  selfIdentifiers: selfIdentifiersSchema,
 });
 export type MeResponse = z.infer<typeof meResponseSchema>;
 

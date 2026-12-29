@@ -1,4 +1,4 @@
-import { todayIn } from '@finapp/core';
+import { BRAZILIAN_BANKS, todayIn } from '@finapp/core';
 import { ACCOUNT_TYPES, type Account, type AccountType } from '@finapp/shared';
 import { Archive, ArchiveRestore, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
@@ -27,6 +27,8 @@ interface FormState {
   initialDate: string;
   color: string;
   includeInTotals: boolean;
+  bankCode: string;
+  accountHint: string;
 }
 
 function errorText(err: unknown) {
@@ -154,6 +156,42 @@ function AccountForm({
         </span>
       </label>
 
+      <details className="entry__more">
+        <summary>Para reconhecer extratos (opcional)</summary>
+        <div className="stack">
+          <div className="field">
+            <label htmlFor="bankCode">Banco</label>
+            <select
+              id="bankCode"
+              className="input"
+              value={form.bankCode}
+              onChange={(e) => set('bankCode', e.target.value)}
+            >
+              <option value="">Não informar</option>
+              {BRAZILIAN_BANKS.map((b) => (
+                <option key={b.code} value={b.code}>
+                  {b.name} ({b.code})
+                </option>
+              ))}
+            </select>
+            <span className="muted field-hint">
+              Ajuda a identificar transferências entre suas próprias contas ao importar extratos.
+            </span>
+          </div>
+          <div className="field">
+            <label htmlFor="accountHint">Número ou final da conta</label>
+            <input
+              id="accountHint"
+              className="input"
+              placeholder="Ex.: 59258209-2 ou últimos 4 dígitos"
+              maxLength={40}
+              value={form.accountHint}
+              onChange={(e) => set('accountHint', e.target.value)}
+            />
+          </div>
+        </div>
+      </details>
+
       <button
         className="btn btn--primary btn--block"
         type="submit"
@@ -184,17 +222,26 @@ export function NewAccountPage() {
           initialDate: todayIn(),
           color,
           includeInTotals: true,
+          bankCode: '',
+          accountHint: '',
         }}
         submitLabel="Criar conta"
         pending={create.isPending}
         error={create.error}
         onSubmit={(f) =>
-          create.mutate(f, {
-            onSuccess: (a) => {
-              toast({ text: `Conta "${a.name}" criada.` });
-              navigate('/contas');
+          create.mutate(
+            {
+              ...f,
+              bankCode: f.bankCode || null,
+              accountHint: f.accountHint.trim() || null,
             },
-          })
+            {
+              onSuccess: (a) => {
+                toast({ text: `Conta "${a.name}" criada.` });
+                navigate('/contas');
+              },
+            },
+          )
         }
       />
     </>
@@ -337,11 +384,22 @@ export function EditAccountPage() {
           initialDate: a.initialDate,
           color: a.color ?? ACCOUNT_COLORS[0],
           includeInTotals: a.includeInTotals,
+          bankCode: a.bankCode ?? '',
+          accountHint: a.accountHint ?? '',
         }}
         submitLabel="Salvar"
         pending={update.isPending}
         error={update.error}
-        onSubmit={(f) => update.mutate(f, { onSuccess: () => toast({ text: 'Conta salva.' }) })}
+        onSubmit={(f) =>
+          update.mutate(
+            {
+              ...f,
+              bankCode: f.bankCode || null,
+              accountHint: f.accountHint.trim() || null,
+            },
+            { onSuccess: () => toast({ text: 'Conta salva.' }) },
+          )
+        }
       />
 
       {!a.archived && <AdjustBalance key={a.balance} account={a} />}

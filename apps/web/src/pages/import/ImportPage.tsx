@@ -452,6 +452,12 @@ export function ImportPage() {
                     {l.match && !l.beforeInitialDate && (
                       <span className="import-line__match">{matchText(l, hidden)}</span>
                     )}
+                    {!l.match &&
+                      l.classification &&
+                      l.classification.kind !== 'regular' &&
+                      l.classification.reason && (
+                        <span className="import-line__match">{l.classification.reason}</span>
+                      )}
                   </span>
                 </label>
                 <span className={`num ${l.type === 'income' ? 'income' : 'expense'}`}>

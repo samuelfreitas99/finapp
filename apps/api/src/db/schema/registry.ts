@@ -45,6 +45,10 @@ export const accounts = pgTable(
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     /** No espaço compartilhado: de quem é a conta. */
     ownerUserId: uuid('owner_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** Código COMPE do banco (ex.: "0260") para classificar extratos (12.1). */
+    bankCode: text('bank_code'),
+    /** Trecho da agência/conta para reconhecer transferências entre contas próprias. */
+    accountHint: text('account_hint'),
   },
   (t) => [
     index('accounts_space_idx').on(t.spaceId, t.deletedAt),

@@ -37,6 +37,36 @@ export const importPreviewBodySchema = z
   .refine(oneTarget, oneTargetMessage);
 export type ImportPreviewBody = z.input<typeof importPreviewBodySchema>;
 
+export const statementLineKindSchema = z.enum([
+  'regular',
+  'own_transfer',
+  'invoice_payment',
+  'reserve_move',
+  'card_installment',
+  'refund',
+  'fee',
+  'debt_payment',
+]);
+
+export const importClassificationSchema = z.object({
+  kind: statementLineKindSchema,
+  confidence: z.number(),
+  reason: z.string().nullable(),
+  targetAccountId: z.uuid().nullable(),
+  bankCode: z.string().nullable(),
+  cardId: z.uuid().nullable(),
+  installment: z
+    .object({
+      current: z.int(),
+      total: z.int(),
+      cleanDescription: z.string(),
+    })
+    .nullable(),
+  reserveDirection: z.enum(['deposit', 'withdraw']).nullable(),
+  debtId: z.uuid().nullable(),
+});
+export type ImportClassification = z.infer<typeof importClassificationSchema>;
+
 export const importRowSchema = z.object({
   date: isoDateSchema,
   type: z.enum(['income', 'expense']),
@@ -54,6 +84,8 @@ export const importRowSchema = z.object({
    * na importação de conta entra marcado com a categoria técnica `invoice_payment`.
    */
   invoicePayment: z.boolean(),
+  /** Classificação automática (sem IA) com motivo e pistas (12.1). */
+  classification: importClassificationSchema.optional(),
   /**
    * Lançamento da conta que é este item: `planned` = previsto a confirmar (salário, conta
    * fixa, parcela); `settled` = lançado à mão (só liga ao extrato, não cria outro).

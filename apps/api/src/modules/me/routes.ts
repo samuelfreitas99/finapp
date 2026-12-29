@@ -1,6 +1,7 @@
 import {
   deleteAccountBodySchema,
   pinBodySchema,
+  selfIdentifiersSchema,
   setPinBodySchema,
   updateOnboardingBodySchema,
   type MeResponse,
@@ -54,6 +55,7 @@ export function meRoutes(app: FastifyInstance, db: Db, auth: Auth, throttle = ne
           activeSpaceId: userSettings.activeSpaceId,
           lockPinHash: userSettings.lockPinHash,
           onboarding: userSettings.onboarding,
+          selfIdentifiers: userSettings.selfIdentifiers,
         })
         .from(userSettings)
         .where(eq(userSettings.userId, user.id)),
@@ -69,7 +71,29 @@ export function meRoutes(app: FastifyInstance, db: Db, auth: Auth, throttle = ne
       pinEnabled: Boolean(settings?.lockPinHash),
       twoFactorEnabled: account?.twoFactorEnabled ?? false,
       onboarding: settings?.onboarding ?? { dismissed: false, skipped: [] },
+      selfIdentifiers: settings?.selfIdentifiers ?? { names: [], cpfFragments: [] },
     };
+  });
+
+  /**
+   * "Como você aparece nos extratos" (nomes e trechos do CPF) para o classificador
+   * reconhecer transferências entre as próprias contas (12.1). Fica fora do audit log.
+   */
+  app.put('/api/me/self-identifiers', { preHandler: requireUser }, async (request) => {
+    const user = currentUser(request);
+    const body = selfIdentifiersSchema.parse(request.body ?? {});
+    const next = {
+      names: [...new Set(body.names.map((s) => s.trim()).filter(Boolean))],
+      cpfFragments: [...new Set(body.cpfFragments.map((s) => s.trim()).filter(Boolean))],
+    };
+    await db
+      .insert(userSettings)
+      .values({ userId: user.id, selfIdentifiers: next })
+      .onConflictDoUpdate({
+        target: userSettings.userId,
+        set: { selfIdentifiers: next },
+      });
+    return next;
   });
 
   /** "Primeiros passos" do Início: esconder ou marcar passos como "não se aplica". */

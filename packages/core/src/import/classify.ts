@@ -1,0 +1,356 @@
+import type { Cents } from '../money';
+import { isInvoicePaymentLine, normalizeText } from './index';
+
+/**
+ * Classificador determinístico (sem IA) de linhas de extrato bancário e fatura de cartão.
+ * @see docs/plano-fase-11.md › 12.1
+ */
+export type StatementLineKind =
+  | 'regular'
+  | 'own_transfer'
+  | 'invoice_payment'
+  | 'reserve_move'
+  | 'card_installment'
+  | 'refund'
+  | 'fee'
+  | 'debt_payment';
+
+export interface BrazilianBank {
+  code: string;
+  name: string;
+  aliases: readonly string[];
+}
+
+/** Bancos brasileiros mais comuns (código COMPE de 3-4 dígitos e apelidos usados em extratos). */
+export const BRAZILIAN_BANKS: readonly BrazilianBank[] = [
+  { code: '0260', name: 'Nubank', aliases: ['nubank', 'nu pagamentos', 'nu financeira'] },
+  { code: '0323', name: 'Mercado Pago', aliases: ['mercado pago', 'mercadopago'] },
+  { code: '0290', name: 'PagBank', aliases: ['pagbank', 'pagseguro'] },
+  { code: '0077', name: 'Inter', aliases: ['banco inter', 'intermedium', 'inter s a'] },
+  { code: '0104', name: 'Caixa', aliases: ['caixa economica', 'cef', 'caixa tem'] },
+  { code: '0341', name: 'Itaú', aliases: ['itau', 'unibanco'] },
+  { code: '0237', name: 'Bradesco', aliases: ['bradesco'] },
+  { code: '0001', name: 'Banco do Brasil', aliases: ['banco do brasil', 'bco do brasil'] },
+  { code: '0033', name: 'Santander', aliases: ['santander'] },
+  { code: '0336', name: 'C6 Bank', aliases: ['c6 bank', 'banco c6'] },
+  { code: '0208', name: 'BTG Pactual', aliases: ['btg pactual', 'btg'] },
+  { code: '0348', name: 'XP', aliases: ['banco xp', 'xp investimentos'] },
+  { code: '0380', name: 'PicPay', aliases: ['picpay'] },
+  { code: '0197', name: 'Stone', aliases: ['stone'] },
+  { code: '0389', name: 'Mercantil', aliases: ['mercantil do brasil', 'bco mercantil'] },
+  { code: '0748', name: 'Sicredi', aliases: ['sicredi'] },
+  { code: '0756', name: 'Sicoob', aliases: ['sicoob'] },
+  { code: '0403', name: 'Cora', aliases: ['cora'] },
+];
+
+export interface ClassifyAccountHint {
+  id: string;
+  name: string;
+  bankCode?: string | null;
+  accountHint?: string | null;
+}
+
+export interface ClassifyContext {
+  source: 'account' | 'card';
+  /** Conta sendo importada (nunca sugerida como destino dela mesma). */
+  sourceAccountId?: string | null;
+  /** Nomes completos ou variações do próprio usuário. */
+  selfNames?: readonly string[];
+  /** Trechos de CPF (ex.: "123.456" ou "123456"). */
+  cpfFragments?: readonly string[];
+  /** Contas cadastradas no espaço (para identificar banco/conta de destino). */
+  accounts?: readonly ClassifyAccountHint[];
+  /** Cartões cadastrados no espaço (para sugerir a qual cartão pertence o pagamento). */
+  cards?: readonly { id: string; name: string }[];
+  /** Dívidas ativas do espaço (para sugerir pagamento de dívida). */
+  debts?: readonly { id: string; name: string; institution?: string | null }[];
+}
+
+export interface DetectedInstallment {
+  current: number;
+  total: number;
+  cleanDescription: string;
+}
+
+export interface StatementLineHints {
+  targetAccountId?: string;
+  bankCode?: string;
+  cardId?: string;
+  installment?: DetectedInstallment;
+  reserveDirection?: 'deposit' | 'withdraw';
+  debtId?: string;
+}
+
+export interface StatementClassification {
+  kind: StatementLineKind;
+  /** Confiança entre 0 e 1. */
+  confidence: number;
+  /** Explicação curta em português para exibir na tela. */
+  reason: string | null;
+  hints: StatementLineHints;
+}
+
+const onlyDigits = (s: string) => s.replace(/\D/g, '');
+const padBankCode = (code: string) => {
+  const d = onlyDigits(code);
+  return d ? d.padStart(4, '0') : '';
+};
+
+/**
+ * Extrai indicação de parcelamento na descrição da fatura ("Parcela 5/6", "PARC 05/06",
+ * "(5/6)", "5/6" no fim). Retorna `null` se não houver padrão válido.
+ */
+export function parseCardInstallment(description: string): DetectedInstallment | null {
+  const trimmed = description.trim();
+  // 1) Explícito: "- Parcela 5/6", "Parcela 05/06", "PARC. 5/6", "Parc 5 de 6"
+  const explicit =
+    /(?:^|[\s\-–—(])(?:parcela|parc\.?)\s*(\d{1,3})\s*(?:\/|de)\s*(\d{1,3})\)?\s*$/i.exec(trimmed);
+  if (explicit) {
+    const current = Number(explicit[1]);
+    const total = Number(explicit[2]);
+    if (current >= 1 && total >= 2 && current <= total && total <= 420) {
+      const cleanDescription =
+        trimmed
+          .slice(0, explicit.index)
+          .replace(/[\s\-–—/]+$/, '')
+          .trim() || trimmed;
+      return { current, total, cleanDescription };
+    }
+  }
+  // 2) Entre parênteses ou no fim da descrição: "LOJA (5/6)" ou "LOJA 05/06" (até 48x para evitar datas).
+  const trailing = /(?:^|\s)\(?(\d{1,2})\/(\d{1,2})\)?\s*$/.exec(trimmed);
+  if (trailing) {
+    const before = trimmed.slice(0, trailing.index).trim();
+    // Evita confundir datas como "Compra em 05/10" ou "05/10/2026".
+    if (!/\b(em|dia|ref|venc)\s*$/i.test(before)) {
+      const current = Number(trailing[1]);
+      const total = Number(trailing[2]);
+      if (current >= 1 && total >= 2 && current <= total && total <= 48 && before.length >= 2) {
+        const cleanDescription = before.replace(/[\s\-–—]+$/, '').trim() || trimmed;
+        return { current, total, cleanDescription };
+      }
+    }
+  }
+  return null;
+}
+
+/** Detecta código COMPE do banco na descrição: "(0290)" ou apelido conhecido ("PAGSEGURO"). */
+export function detectBankCode(description: string): string | undefined {
+  const inParens = /\((\d{3,4})\)/.exec(description);
+  if (inParens?.[1]) return padBankCode(inParens[1]);
+  const norm = normalizeText(description);
+  for (const bank of BRAZILIAN_BANKS) {
+    for (const alias of bank.aliases) {
+      if (norm.includes(alias)) return bank.code;
+    }
+  }
+  return undefined;
+}
+
+function matchCardByName(
+  normDesc: string,
+  cards: readonly { id: string; name: string }[],
+): { id: string; name: string } | undefined {
+  let best: { id: string; name: string; score: number } | undefined;
+  for (const c of cards) {
+    const cname = normalizeText(c.name);
+    if (cname.length >= 3 && normDesc.includes(cname)) {
+      if (!best || cname.length > best.score) best = { ...c, score: cname.length };
+      continue;
+    }
+    const bank = BRAZILIAN_BANKS.find((b) => b.aliases.some((a) => cname.includes(a)));
+    if (bank && bank.aliases.some((a) => normDesc.includes(a))) {
+      if (!best || bank.name.length > best.score) best = { ...c, score: bank.name.length };
+    }
+  }
+  return best;
+}
+
+function matchTargetAccount(
+  description: string,
+  normDesc: string,
+  bankCode: string | undefined,
+  accounts: readonly ClassifyAccountHint[],
+  sourceAccountId?: string | null,
+): { account: ClassifyAccountHint; matchedByHint: boolean } | undefined {
+  const others = accounts.filter((a) => a.id !== sourceAccountId);
+  const descDigits = onlyDigits(description);
+
+  // 1) Número/trecho da conta cadastrado (mais forte).
+  for (const a of others) {
+    const hintDigits = a.accountHint ? onlyDigits(a.accountHint) : '';
+    if (hintDigits.length >= 4 && descDigits.includes(hintDigits)) {
+      return { account: a, matchedByHint: true };
+    }
+  }
+  // 2) Código do banco cadastrado.
+  if (bankCode) {
+    const padded = padBankCode(bankCode);
+    const byCode = others.filter((a) => a.bankCode && padBankCode(a.bankCode) === padded);
+    if (byCode.length === 1 && byCode[0]) {
+      return { account: byCode[0], matchedByHint: false };
+    }
+  }
+  // 3) Nome da conta aparece na descrição (ex.: "Mercado Pago", "Caixa").
+  const byName = others
+    .filter((a) => {
+      const n = normalizeText(a.name);
+      return n.length >= 4 && normDesc.includes(n);
+    })
+    .sort((a, b) => b.name.length - a.name.length);
+  if (byName[0]) return { account: byName[0], matchedByHint: false };
+  return undefined;
+}
+
+const RESERVE_RE =
+  /\b(aplicacao\s+(rdb|cdb|lci|lca|fundo|poupanca)|resgate\s+(rdb|cdb|lci|lca|fundo|poupanca)|dinheiro\s+(guardado|resgatado)|guardar\s+dinheiro|resgatar\s+dinheiro|cofrinho|caixinha|rdb\s+(aplicacao|resgate))\b/;
+const REFUND_RE = /\b(estorno|reembolso|devolucao|cashback)\b/;
+const FEE_RE =
+  /\b(iof|juros\s+(de\s+mora|rotativo|atraso)|multa\s+por\s+atraso|anuidade|tarifa\s+bancaria|tarifa\s+de|encargo|pacote\s+de\s+servicos)\b/;
+const DEBT_RE = /\b(juros\s+de\s+obra|prestacao\s+habitac|financiamento\s+imob|consorcio)\b/;
+
+/**
+ * Classifica uma linha de extrato ou fatura sem usar IA, retornando o tipo, a confiança,
+ * um motivo legível em português e pistas estruturadas (conta de destino, cartão, parcela...).
+ */
+export function classifyStatementLine(
+  line: { description: string; amount: Cents },
+  ctx: ClassifyContext,
+): StatementClassification {
+  const norm = normalizeText(line.description);
+
+  if (ctx.source === 'card') {
+    if (isInvoicePaymentLine(line.description, line.amount, 'card')) {
+      return {
+        kind: 'invoice_payment',
+        confidence: 0.95,
+        reason: 'Pagamento da fatura anterior (já sai da conta).',
+        hints: {},
+      };
+    }
+    const inst = parseCardInstallment(line.description);
+    if (inst && line.amount < 0) {
+      return {
+        kind: 'card_installment',
+        confidence: /parcela|parc/i.test(line.description) ? 0.95 : 0.8,
+        reason: `Parcela ${inst.current} de ${inst.total} reconhecida na fatura.`,
+        hints: { installment: inst },
+      };
+    }
+    if (line.amount > 0) {
+      return {
+        kind: 'refund',
+        confidence: REFUND_RE.test(norm) ? 0.95 : 0.75,
+        reason: 'Estorno ou crédito na fatura.',
+        hints: {},
+      };
+    }
+    if (FEE_RE.test(norm)) {
+      return {
+        kind: 'fee',
+        confidence: 0.9,
+        reason: 'Encargo, IOF, juros ou anuidade do cartão.',
+        hints: {},
+      };
+    }
+    return { kind: 'regular', confidence: 1, reason: null, hints: {} };
+  }
+
+  // --- Extrato de conta ---
+  if (isInvoicePaymentLine(line.description, line.amount, 'account')) {
+    const matchedCard = matchCardByName(norm, ctx.cards ?? []);
+    return {
+      kind: 'invoice_payment',
+      confidence: 0.95,
+      reason: matchedCard
+        ? `Reconhecido como pagamento de fatura (${matchedCard.name}).`
+        : 'Reconhecido como pagamento de fatura de cartão.',
+      hints: matchedCard ? { cardId: matchedCard.id } : {},
+    };
+  }
+
+  if (RESERVE_RE.test(norm)) {
+    const isWithdraw = line.amount > 0 || /\b(resgate|resgatado|resgatar)\b/.test(norm);
+    return {
+      kind: 'reserve_move',
+      confidence: 0.9,
+      reason: isWithdraw
+        ? 'Resgate de reserva/caixinha na própria conta.'
+        : 'Aplicação em reserva/caixinha na própria conta.',
+      hints: { reserveDirection: isWithdraw ? 'withdraw' : 'deposit' },
+    };
+  }
+
+  // Transferência entre contas do próprio usuário (Pix/TED/DOC para si mesmo).
+  const bankCode = detectBankCode(line.description);
+  const targetMatch = matchTargetAccount(
+    line.description,
+    norm,
+    bankCode,
+    ctx.accounts ?? [],
+    ctx.sourceAccountId,
+  );
+  const matchedName = (ctx.selfNames ?? [])
+    .map((n) => n.trim())
+    .filter((n) => normalizeText(n).length >= 5)
+    .find((n) => norm.includes(normalizeText(n)));
+
+  const descDigits = onlyDigits(line.description);
+  const matchedCpf = (ctx.cpfFragments ?? [])
+    .map((f) => onlyDigits(f))
+    .filter((d) => d.length >= 6)
+    .find((d) => descDigits.includes(d));
+
+  if (matchedName || matchedCpf || targetMatch?.matchedByHint) {
+    const reasons: string[] = [];
+    if (matchedName) reasons.push(`o nome ${matchedName} é o seu`);
+    else if (matchedCpf) reasons.push('o trecho do CPF é o seu');
+    if (targetMatch) reasons.push(`conta ${targetMatch.account.name}`);
+    const hints: StatementLineHints = {
+      ...(targetMatch ? { targetAccountId: targetMatch.account.id } : {}),
+      ...(bankCode ? { bankCode } : {}),
+    };
+    return {
+      kind: 'own_transfer',
+      confidence: matchedName && matchedCpf ? 0.98 : targetMatch?.matchedByHint ? 0.95 : 0.9,
+      reason: `Reconhecido como transferência entre suas contas: ${reasons.join(' · ')}.`,
+      hints,
+    };
+  }
+
+  if (line.amount > 0 && REFUND_RE.test(norm)) {
+    return {
+      kind: 'refund',
+      confidence: 0.9,
+      reason: 'Reembolso ou estorno recebido.',
+      hints: {},
+    };
+  }
+
+  if (line.amount < 0 && DEBT_RE.test(norm)) {
+    const matchedDebt = (ctx.debts ?? []).find((d) => {
+      const dn = normalizeText(d.name);
+      const inst = d.institution ? normalizeText(d.institution) : '';
+      return (dn.length >= 4 && norm.includes(dn)) || (inst.length >= 4 && norm.includes(inst));
+    });
+    return {
+      kind: 'debt_payment',
+      confidence: 0.85,
+      reason: matchedDebt
+        ? `Possível pagamento de dívida (${matchedDebt.name}).`
+        : 'Possível pagamento de financiamento ou dívida.',
+      hints: matchedDebt ? { debtId: matchedDebt.id } : {},
+    };
+  }
+
+  if (line.amount < 0 && FEE_RE.test(norm)) {
+    return {
+      kind: 'fee',
+      confidence: 0.85,
+      reason: 'Tarifa, imposto ou encargo bancário.',
+      hints: {},
+    };
+  }
+
+  return { kind: 'regular', confidence: 1, reason: null, hints: {} };
+}

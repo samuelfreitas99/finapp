@@ -19,12 +19,12 @@ Regras detalhadas em `regras-de-negocio.md`.
 | `invites` | id, code (unique), created_by, space_id (opcional: convite para espaço), email opcional, expires_at, used_by, used_at |
 | `spaces` | id, name, type (`personal`/`shared`), default_split (jsonb), currency (`BRL`), created_by |
 | `space_members` | space_id, user_id, role (`owner`/`member`), split_percent (opcional), joined_at |
-| `user_settings` | user_id, theme, hide_values, active_space_id, lock_pin_hash, onboarding (jsonb `{ dismissed, skipped[] }`, migração 0022) |
+| `user_settings` | user_id, theme, hide_values, active_space_id, lock_pin_hash, onboarding (jsonb `{ dismissed, skipped[] }`, migração 0022), self_identifiers (jsonb `{ names[], cpfFragments[] }`, migração 0024) |
 
 ## Cadastros
 | Tabela | Colunas principais |
 |---|---|
-| `accounts` | id, space_id, name, type (`checking`/`savings`/`cash`/`investment`/`benefit`/`wallet`), initial_balance, initial_date, color, icon, include_in_totals, archived_at, owner_user_id (no espaço compartilhado: de quem é) |
+| `accounts` | id, space_id, name, type (`checking`/`savings`/`cash`/`investment`/`benefit`/`wallet`), initial_balance, initial_date, color, icon, include_in_totals, archived_at, owner_user_id (no espaço compartilhado: de quem é), bank_code, account_hint (migração 0024) |
 | `credit_cards` | id, space_id, name, brand (`visa`/`mastercard`/`elo`/`amex`/`hipercard`/`other`), limit_amount (≥0), closing_day e due_day (1–31), closing_day_goes_to_next (padrão true), payment_account_id, color, archived_at, parent_card_id (adicional) |
 | `categories` | id, space_id, name, kind (`income`/`expense`), parent_id, icon, color, is_system, system_key (`invoice_payment`/`adjustment`/`transfer`/`loan`, único por espaço: identifica as técnicas), archived_at |
 | `category_rules` | id, space_id, pattern (normalizado: sem acento, minúsculas; único por espaço), category_id, deleted_at |
