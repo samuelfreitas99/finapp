@@ -1,5 +1,6 @@
 import { addYearMonths, suggestRulePattern, todayIn } from '@finapp/core';
 import type {
+  Account,
   AiImportBatchResponse,
   AiImportSuggestion,
   BalanceCheck,
@@ -15,6 +16,7 @@ import { BalanceCheckCard } from '../../components/BalanceCheckCard';
 import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu, type SelectMenuOption } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { monthLabel } from '../../lib/dates';
 import { formatDate, money } from '../../lib/format';
@@ -193,6 +195,8 @@ export function ImportPage() {
   } | null>(null);
   // Trazer também os itens de antes do começo da conta no app.
   const [extendStart, setExtendStart] = useState(false);
+  // Recuar data inicial de caixinhas/contas de destino criadas depois da transferência.
+  const [extendCounterpartStart, setExtendCounterpartStart] = useState(true);
   const [aiBatchId, setAiBatchId] = useState<string | null>(null);
   const [aiPolling, setAiPolling] = useState(false);
   const [creatingCatRow, setCreatingCatRow] = useState<number | null>(null);
@@ -319,21 +323,21 @@ export function ImportPage() {
     const all = optionsFor(type);
     const parents = topLevelFor(type);
     const parentIds = new Set(parents.map((p) => p.id));
-    const items: { id: string; label: string }[] = [];
+    const items: { id: string; label: string; indent: boolean; group?: string }[] = [];
     for (const p of parents) {
-      items.push({ id: p.id, label: p.name });
+      items.push({ id: p.id, label: p.name, indent: false });
       const children = all
         .filter((c) => c.parentId === p.id)
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
       for (const ch of children) {
-        items.push({ id: ch.id, label: `↳ ${ch.name}` });
+        items.push({ id: ch.id, label: ch.name, indent: true, group: p.name });
       }
     }
     const orphans = all
       .filter((c) => c.parentId && !parentIds.has(c.parentId))
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     for (const o of orphans) {
-      items.push({ id: o.id, label: o.name });
+      items.push({ id: o.id, label: o.name, indent: false });
     }
     return items;
   };
@@ -557,6 +561,10 @@ export function ImportPage() {
   };
 
   const chosen = useMemo(() => (lines ?? []).filter((l) => l.selected), [lines]);
+  const chosenExpenseKeys = useMemo(
+    () => new Set(chosen.filter((l) => l.type === 'expense').map((l) => l.importKey)),
+    [chosen],
+  );
   const missingTransferTarget = useMemo(
     () => chosen.some((l) => !l.match && l.treatAsTransfer && !l.transferAccountId),
     [chosen],
@@ -573,6 +581,61 @@ export function ImportPage() {
         }),
     [accounts.data, targetId],
   );
+  const earlierCounterparts = useMemo(() => {
+    if (isCard) return [];
+    const accById = new Map((accounts.data ?? []).map((a) => [a.id, a]));
+    const map = new Map<string, { account: Account; earliestDate: string; count: number }>();
+    for (const l of chosen) {
+      if (l.match || !l.treatAsTransfer || !l.transferAccountId) continue;
+      const dest = accById.get(l.transferAccountId);
+      if (!dest || l.date >= dest.initialDate) continue;
+      const cur = map.get(dest.id);
+      if (!cur) {
+        map.set(dest.id, { account: dest, earliestDate: l.date, count: 1 });
+      } else {
+        cur.count += 1;
+        if (l.date < cur.earliestDate) cur.earliestDate = l.date;
+      }
+    }
+    return [...map.values()];
+  }, [accounts.data, chosen, isCard]);
+  const reimbursementOptionsFor = (line: Line): SelectMenuOption[] => {
+    const sameStatement = (lines ?? [])
+      .filter(
+        (ex) =>
+          ex.selected &&
+          ex.importKey !== line.importKey &&
+          ex.type === 'expense' &&
+          !ex.treatAsTransfer &&
+          !ex.invoicePayment,
+      )
+      .sort((a, b) => {
+        const aExact = a.amount === line.amount ? 0 : 1;
+        const bExact = b.amount === line.amount ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        return b.date.localeCompare(a.date);
+      });
+    const opts: SelectMenuOption[] = [{ value: '', label: 'Não vincular a uma despesa' }];
+    for (const ex of sameStatement) {
+      opts.push({
+        value: `import:${ex.importKey}`,
+        label: ex.description,
+        group: 'Neste mesmo extrato',
+        subtitle: `${formatDate(ex.date)} · ${money(ex.amount, hidden)}`,
+        ...(ex.amount === line.amount ? { badge: 'Mesmo valor' } : {}),
+      });
+    }
+    for (const ex of recentExpenses) {
+      opts.push({
+        value: ex.id,
+        label: ex.description,
+        group: 'Já lançadas no app',
+        subtitle: `${formatDate(ex.date)} · ${money(ex.amount, hidden)}`,
+        ...(ex.amount === line.amount ? { badge: 'Mesmo valor' } : {}),
+      });
+    }
+    return opts;
+  };
   const totals = useMemo(() => {
     let inc = 0;
     let exp = 0;
@@ -617,12 +680,19 @@ export function ImportPage() {
               : null,
           specialAction:
             !isCard && !l.match && !l.treatAsTransfer && !l.linkInvoice && l.specialKind
-              ? {
-                  kind: l.specialKind,
-                  ...(l.specialKind === 'reimbursement' && l.reimbursesTransactionId
-                    ? { reimbursesTransactionId: l.reimbursesTransactionId }
-                    : {}),
-                }
+              ? (() => {
+                  const ref = l.specialKind === 'reimbursement' ? l.reimbursesTransactionId : '';
+                  const isSameImport = ref.startsWith('import:');
+                  const refKey = isSameImport ? ref.slice('import:'.length) : '';
+                  return {
+                    kind: l.specialKind,
+                    ...(isSameImport && refKey && chosenExpenseKeys.has(refKey)
+                      ? { reimbursesImportKey: refKey }
+                      : !isSameImport && ref
+                        ? { reimbursesTransactionId: ref }
+                        : {}),
+                  };
+                })()
               : null,
           installmentPlan:
             isCard && !l.match && l.installmentAction === 'create' && l.classification?.installment
@@ -640,7 +710,7 @@ export function ImportPage() {
                 }
               : null,
         })),
-        ...(isCard ? {} : { extendStart }),
+        ...(isCard ? {} : { extendStart, extendCounterpartStart }),
         ...(!isCard && previewBalance
           ? { statementBalance: { amount: previewBalance.bankBalance, date: previewBalance.date } }
           : {}),
@@ -674,54 +744,48 @@ export function ImportPage() {
       <section className="card card--pad form">
         <div className="field">
           <label htmlFor="imp-account">Importar para</label>
-          <select
+          <SelectMenu
             id="imp-account"
-            className="input"
+            ariaLabel="Importar para"
             value={target}
-            onChange={(e) => {
-              setTargetValue(e.target.value);
+            onChange={(val) => {
+              setTargetValue(val);
               setInvoiceMonth('');
               reset();
             }}
-          >
-            <optgroup label="Extrato de conta">
-              {(accounts.data ?? []).map((a) => (
-                <option key={a.id} value={`acc:${a.id}`}>
-                  {a.name}
-                </option>
-              ))}
-            </optgroup>
-            {(cards.data ?? []).length > 0 && (
-              <optgroup label="Fatura de cartão">
-                {(cards.data ?? []).map((c) => (
-                  <option key={c.id} value={`card:${c.id}`}>
-                    {c.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            options={[
+              ...(accounts.data ?? []).map((a) => ({
+                value: `acc:${a.id}`,
+                label: a.name,
+                group: 'Extrato de conta',
+                ...(a.parentAccountId ? { badge: 'Caixinha' } : {}),
+              })),
+              ...(cards.data ?? []).map((c) => ({
+                value: `card:${c.id}`,
+                label: c.name,
+                group: 'Fatura de cartão',
+              })),
+            ]}
+          />
         </div>
         {isCard && (
           <div className="field">
             <label htmlFor="imp-month">Fatura de</label>
             <div className="field-row">
-              <select
+              <SelectMenu
                 id="imp-month"
-                className="input"
+                ariaLabel="Fatura de"
                 value={month}
-                onChange={(e) => {
-                  setInvoiceMonth(e.target.value);
+                onChange={(val) => {
+                  setInvoiceMonth(val);
                   reset();
                 }}
-              >
-                {months.map((m) => (
-                  <option key={m} value={m}>
-                    {monthLabel(m)}
-                    {card && m === card.currentInvoice.referenceMonth ? ' (aberta)' : ''}
-                  </option>
-                ))}
-              </select>
+                options={months.map((m) => ({
+                  value: m,
+                  label: monthLabel(m),
+                  ...(card && m === card.currentInvoice.referenceMonth ? { badge: 'Aberta' } : {}),
+                }))}
+              />
               <input
                 type="month"
                 className="input"
@@ -1033,29 +1097,53 @@ export function ImportPage() {
                 )}
                 {l.selected && !l.match && l.treatAsTransfer && !isCard && (
                   <div className="import-line__cat stack">
-                    <select
-                      className="input"
-                      aria-label={`Conta da transferência de ${l.description}`}
+                    <SelectMenu
+                      compact
+                      ariaLabel={`Conta da transferência de ${l.description}`}
+                      title={
+                        l.classification?.kind === 'reserve_move'
+                          ? 'Escolher caixinha ou conta'
+                          : 'Escolher conta da transferência'
+                      }
                       value={l.transferAccountId}
-                      onChange={(e) => update(i, { transferAccountId: e.target.value })}
-                    >
-                      <option value="">
-                        {l.classification?.kind === 'reserve_move'
+                      onChange={(val) => update(i, { transferAccountId: val })}
+                      placeholder={
+                        l.classification?.kind === 'reserve_move'
                           ? l.type === 'expense'
                             ? 'Guardar em qual caixinha?'
                             : 'Resgatar de qual caixinha?'
                           : l.type === 'expense'
                             ? 'Transferência para qual conta?'
-                            : 'Transferência de qual conta?'}
-                      </option>
-                      {otherAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.parentAccountId === targetId
-                            ? `Caixinha: ${a.name}`
-                            : `Transferência ${l.type === 'expense' ? 'para' : 'de'} ${a.name}`}
-                        </option>
-                      ))}
-                    </select>
+                            : 'Transferência de qual conta?'
+                      }
+                      options={[
+                        {
+                          value: '',
+                          label:
+                            l.classification?.kind === 'reserve_move'
+                              ? l.type === 'expense'
+                                ? 'Guardar em qual caixinha?'
+                                : 'Resgatar de qual caixinha?'
+                              : l.type === 'expense'
+                                ? 'Transferência para qual conta?'
+                                : 'Transferência de qual conta?',
+                        },
+                        ...otherAccounts.map((a) => ({
+                          value: a.id,
+                          label: a.name,
+                          group:
+                            a.parentAccountId === targetId
+                              ? 'Caixinhas desta conta'
+                              : 'Outras contas',
+                          ...(a.parentAccountId === targetId ? { badge: 'Caixinha' } : {}),
+                          ...(a.initialDate > l.date
+                            ? {
+                                subtitle: `Início ${formatDate(a.initialDate)} (será ajustado ao importar)`,
+                              }
+                            : {}),
+                        })),
+                      ]}
+                    />
                     <div className="form-actions">
                       {!l.transferAccountId && (
                         <Link
@@ -1118,26 +1206,27 @@ export function ImportPage() {
                       </label>
                       {l.linkInvoice && (
                         <div className="field-row">
-                          <select
-                            className="input"
-                            aria-label={`Cartão da fatura de ${l.description}`}
+                          <SelectMenu
+                            compact
+                            ariaLabel={`Cartão da fatura de ${l.description}`}
                             value={l.invoiceCardId}
-                            onChange={(e) => {
-                              const nextCard = cards.data?.find((c) => c.id === e.target.value);
+                            onChange={(val) => {
+                              const nextCard = cards.data?.find((c) => c.id === val);
                               update(i, {
-                                invoiceCardId: e.target.value,
+                                invoiceCardId: val,
                                 invoiceRefMonth:
                                   nextCard?.invoiceToPay.referenceMonth ?? l.invoiceRefMonth,
                               });
                             }}
-                          >
-                            <option value="">Escolha o cartão</option>
-                            {(cards.data ?? []).map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </select>
+                            placeholder="Escolha o cartão"
+                            options={[
+                              { value: '', label: 'Escolha o cartão' },
+                              ...(cards.data ?? []).map((c) => ({
+                                value: c.id,
+                                label: c.name,
+                              })),
+                            ]}
+                          />
                           <input
                             type="month"
                             className="input"
@@ -1242,12 +1331,14 @@ export function ImportPage() {
                             </button>
                           );
                         })()}
-                      <select
-                        className="input"
-                        aria-label={`Categoria de ${l.description}`}
+                      <SelectMenu
+                        compact
+                        searchable
+                        ariaLabel={`Categoria de ${l.description}`}
+                        title="Categoria"
                         value={l.chosenCategory}
-                        onChange={(e) => {
-                          if (e.target.value === '__new__') {
+                        onChange={(val) => {
+                          if (val === '__new__') {
                             setCreatingCatRow(i);
                             setNewCatName(l.aiSuggestion?.suggestedNewCategory ?? '');
                             setNewCatParentId(
@@ -1255,37 +1346,40 @@ export function ImportPage() {
                             );
                             return;
                           }
-                          update(i, { chosenCategory: e.target.value, saveRule: false });
+                          update(i, { chosenCategory: val, saveRule: false });
                         }}
-                      >
-                        {!isCard && l.invoicePayment && l.categoryId && (
-                          <option value={l.categoryId}>Pagamento de fatura (técnica)</option>
-                        )}
-                        <option value="">Sem categoria</option>
-                        {groupedOptionsFor(l.type).map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.label}
-                          </option>
-                        ))}
-                        {!l.invoicePayment && (
-                          <option value="__new__">+ Criar nova categoria…</option>
-                        )}
-                      </select>
+                        options={[
+                          ...(!isCard && l.invoicePayment && l.categoryId
+                            ? [{ value: l.categoryId, label: 'Pagamento de fatura (técnica)' }]
+                            : []),
+                          { value: '', label: 'Sem categoria' },
+                          ...groupedOptionsFor(l.type).map((c) => ({
+                            value: c.id,
+                            label: c.label,
+                            indent: c.indent,
+                            ...(c.indent && c.group ? { subtitle: c.group } : {}),
+                          })),
+                          ...(!l.invoicePayment
+                            ? [{ value: '__new__', label: '+ Criar nova categoria…', accent: true }]
+                            : []),
+                        ]}
+                      />
                       {creatingCatRow === i && (
                         <div className="import-new-cat">
-                          <select
-                            className="input"
-                            aria-label="Categoria principal (opcional)"
+                          <SelectMenu
+                            compact
+                            ariaLabel="Categoria principal (opcional)"
                             value={newCatParentId}
-                            onChange={(e) => setNewCatParentId(e.target.value)}
-                          >
-                            <option value="">Categoria principal (sem pai)</option>
-                            {topLevelFor(l.type).map((p) => (
-                              <option key={p.id} value={p.id}>
-                                Subcategoria de {p.name}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(val) => setNewCatParentId(val)}
+                            options={[
+                              { value: '', label: 'Categoria principal (sem pai)' },
+                              ...topLevelFor(l.type).map((p) => ({
+                                value: p.id,
+                                label: p.name,
+                                subtitle: `Subcategoria de ${p.name}`,
+                              })),
+                            ]}
+                          />
                           <input
                             type="text"
                             className="input"
@@ -1346,12 +1440,13 @@ export function ImportPage() {
                         )}
                       {!isCard && !l.invoicePayment && (
                         <div className="field">
-                          <select
-                            className="input"
-                            aria-label={`Natureza de ${l.description}`}
+                          <SelectMenu
+                            compact
+                            ariaLabel={`Natureza de ${l.description}`}
+                            title="Natureza do lançamento"
                             value={l.specialKind}
-                            onChange={(e) => {
-                              const next = e.target.value as Line['specialKind'];
+                            onChange={(val) => {
+                              const next = val as Line['specialKind'];
                               update(i, {
                                 specialKind: next,
                                 saveRule: false,
@@ -1361,40 +1456,63 @@ export function ImportPage() {
                                   : {}),
                               });
                             }}
-                          >
-                            <option value="">
-                              {l.type === 'income' ? 'Receita comum' : 'Despesa comum'}
-                            </option>
-                            {l.type === 'income' && (
-                              <option value="reimbursement">Reembolso (abate despesa)</option>
-                            )}
-                            <option value="third_party">Valor de terceiro (em trânsito)</option>
-                            {l.type === 'expense' && (
-                              <option value="loan_given">Empréstimo concedido</option>
-                            )}
-                            {l.type === 'income' && (
-                              <option value="loan_received">Empréstimo recebido</option>
-                            )}
-                          </select>
-                          {l.specialKind === 'reimbursement' && recentExpenses.length > 0 && (
-                            <select
-                              className="input"
-                              style={{ marginTop: 6 }}
-                              aria-label={`Despesa reembolsada por ${l.description}`}
-                              value={l.reimbursesTransactionId}
-                              onChange={(e) =>
-                                update(i, { reimbursesTransactionId: e.target.value })
-                              }
-                            >
-                              <option value="">Vincular à despesa (opcional)</option>
-                              {recentExpenses.map((ex) => (
-                                <option key={ex.id} value={ex.id}>
-                                  {formatDate(ex.date)} · {ex.description} (
-                                  {money(ex.amount, hidden)})
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                            options={[
+                              {
+                                value: '',
+                                label: l.type === 'income' ? 'Receita comum' : 'Despesa comum',
+                              },
+                              ...(l.type === 'income'
+                                ? [
+                                    {
+                                      value: 'reimbursement',
+                                      label: 'Reembolso',
+                                      subtitle: 'Abate da despesa original',
+                                    },
+                                  ]
+                                : []),
+                              {
+                                value: 'third_party',
+                                label: 'Valor de terceiro',
+                                subtitle: 'Dinheiro em trânsito (não conta no resultado)',
+                              },
+                              ...(l.type === 'expense'
+                                ? [
+                                    {
+                                      value: 'loan_given',
+                                      label: 'Empréstimo concedido',
+                                      subtitle: 'Valor a receber de alguém',
+                                    },
+                                  ]
+                                : []),
+                              ...(l.type === 'income'
+                                ? [
+                                    {
+                                      value: 'loan_received',
+                                      label: 'Empréstimo recebido',
+                                      subtitle: 'Obrigação a pagar depois',
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                          />
+                          {l.specialKind === 'reimbursement' &&
+                            (() => {
+                              const opts = reimbursementOptionsFor(l);
+                              if (opts.length <= 1) return null;
+                              return (
+                                <SelectMenu
+                                  compact
+                                  searchable
+                                  ariaLabel={`Despesa reembolsada por ${l.description}`}
+                                  title="Vincular à despesa reembolsada"
+                                  searchPlaceholder="Buscar despesa ou valor…"
+                                  placeholder="Vincular à despesa (opcional)"
+                                  value={l.reimbursesTransactionId}
+                                  onChange={(val) => update(i, { reimbursesTransactionId: val })}
+                                  options={opts}
+                                />
+                              );
+                            })()}
                         </div>
                       )}
                       {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
@@ -1419,6 +1537,30 @@ export function ImportPage() {
             ))}
           </ul>
           <div className="stack">
+            {earlierCounterparts.length > 0 && (
+              <div className="alert stack" role="status">
+                <p>
+                  {earlierCounterparts.length === 1
+                    ? `A conta/caixinha ${earlierCounterparts[0]?.account.name} começa em ${formatDate(earlierCounterparts[0]?.account.initialDate ?? '')}, depois da transferência de ${formatDate(earlierCounterparts[0]?.earliestDate ?? '')}.`
+                    : `${earlierCounterparts.length} contas/caixinhas de destino começam depois de transferências selecionadas.`}
+                </p>
+                <label className="toggle">
+                  <input
+                    type="checkbox"
+                    checked={extendCounterpartStart}
+                    onChange={(e) => setExtendCounterpartStart(e.target.checked)}
+                  />
+                  <span>
+                    Ajustar automaticamente a data inicial (
+                    {earlierCounterparts
+                      .map((c) => `${c.account.name} → ${formatDate(c.earliestDate)}`)
+                      .join(', ')}
+                    ). Caixinhas vazias mantêm saldo inicial R$ 0,00 para somar os depósitos; contas
+                    já usadas preservam o saldo atual.
+                  </span>
+                </label>
+              </div>
+            )}
             <span className="muted">
               {chosen.length} {chosen.length === 1 ? 'selecionado' : 'selecionados'} · entradas{' '}
               {money(totals.inc, hidden)} · saídas {money(totals.exp, hidden)}
@@ -1429,10 +1571,21 @@ export function ImportPage() {
                 &quot;Tratar como despesa/receita&quot;.
               </p>
             )}
+            {earlierCounterparts.length > 0 && !extendCounterpartStart && (
+              <p className="muted expense" role="status">
+                Marque o ajuste automático da data inicial acima ou altere a data da caixinha antes
+                de importar.
+              </p>
+            )}
             <button
               type="button"
               className="btn btn--primary btn--block"
-              disabled={chosen.length === 0 || missingTransferTarget || commit.isPending}
+              disabled={
+                chosen.length === 0 ||
+                missingTransferTarget ||
+                (earlierCounterparts.length > 0 && !extendCounterpartStart) ||
+                commit.isPending
+              }
               onClick={submit}
             >
               {commit.isPending ? 'Importando…' : `Importar ${chosen.length}`}

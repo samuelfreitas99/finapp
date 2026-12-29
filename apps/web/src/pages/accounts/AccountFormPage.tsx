@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { ACCOUNT_COLORS, ACCOUNT_TYPE_META } from '../../lib/accounts';
 import { ApiError } from '../../lib/api';
@@ -55,6 +56,7 @@ function AccountForm({
   onSubmit: (state: FormState) => void;
 }) {
   const [form, setForm] = useState(initial);
+  const [dateTouched, setDateTouched] = useState(false);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
   const chosenParent = form.parentAccountId
@@ -130,7 +132,11 @@ function AccountForm({
           type="date"
           required
           value={form.initialDate}
-          onChange={(e) => e.target.value && set('initialDate', e.target.value)}
+          onChange={(e) => {
+            if (!e.target.value) return;
+            setDateTouched(true);
+            set('initialDate', e.target.value);
+          }}
         />
       </div>
 
@@ -154,27 +160,28 @@ function AccountForm({
       {canBePocket && parentOptions.length > 0 && (
         <div className="field">
           <label htmlFor="parentAccountId">Caixinha dentro de (opcional)</label>
-          <select
+          <SelectMenu
             id="parentAccountId"
-            className="input"
+            ariaLabel="Caixinha dentro de (opcional)"
             value={form.parentAccountId}
-            onChange={(e) => {
-              const nextParentId = e.target.value;
+            onChange={(nextParentId) => {
               const p = parentOptions.find((a) => a.id === nextParentId);
               setForm((f) => ({
                 ...f,
                 parentAccountId: nextParentId,
                 ...(p ? { includeInTotals: p.includeInTotals } : {}),
+                ...(p && !dateTouched ? { initialDate: p.initialDate } : {}),
               }));
             }}
-          >
-            <option value="">Conta principal (não é caixinha)</option>
-            {parentOptions.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: 'Conta principal (não é caixinha)' },
+              ...parentOptions.map((a) => ({
+                value: a.id,
+                label: a.name,
+                subtitle: `Início em ${formatDate(a.initialDate)}`,
+              })),
+            ]}
+          />
           <span className="muted field-hint">
             Use para cofrinhos/caixinhas (ex.: Caixinha do Nubank). O saldo aparece junto da conta
             principal, separado entre disponível e guardado.
@@ -225,19 +232,22 @@ function AccountForm({
         <div className="stack">
           <div className="field">
             <label htmlFor="bankCode">Banco</label>
-            <select
+            <SelectMenu
               id="bankCode"
-              className="input"
+              ariaLabel="Banco"
               value={form.bankCode}
-              onChange={(e) => set('bankCode', e.target.value)}
-            >
-              <option value="">Não informar</option>
-              {BRAZILIAN_BANKS.map((b) => (
-                <option key={b.code} value={b.code}>
-                  {b.name} ({b.code})
-                </option>
-              ))}
-            </select>
+              onChange={(val) => set('bankCode', val)}
+              searchable
+              searchPlaceholder="Buscar banco ou código…"
+              options={[
+                { value: '', label: 'Não informar' },
+                ...BRAZILIAN_BANKS.map((b) => ({
+                  value: b.code,
+                  label: b.name,
+                  badge: b.code,
+                })),
+              ]}
+            />
             <span className="muted field-hint">
               Ajuda a identificar transferências entre suas próprias contas ao importar extratos.
             </span>
@@ -295,7 +305,7 @@ export function NewAccountPage() {
           name: '',
           type: initialParent ? 'savings' : 'checking',
           initialBalance: 0,
-          initialDate: todayIn(),
+          initialDate: initialParent?.initialDate ?? todayIn(),
           color,
           includeInTotals: initialParent ? initialParent.includeInTotals : true,
           bankCode: '',

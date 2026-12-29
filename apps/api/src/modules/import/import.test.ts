@@ -1014,4 +1014,179 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect(instAfter.status).toBe('paid');
     expect(instAfter.paidAmount).toBe(52555);
   });
+
+  it('links a reimbursement to an expense imported in the same statement via reimbursesImportKey', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Reembolso',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+
+    const commitRes = await api('POST', '/import/commit', {
+      accountId: acc.id,
+      items: [
+        {
+          date: '2026-10-10',
+          type: 'income',
+          amount: 900,
+          description: 'Reembolso Loja Teste',
+          importKey: 'fit:reimb-1',
+          specialAction: {
+            kind: 'reimbursement',
+            reimbursesImportKey: 'fit:exp-1',
+          },
+        },
+        {
+          date: '2026-10-10',
+          type: 'expense',
+          amount: 900,
+          description: 'Compra Loja Teste',
+          importKey: 'fit:exp-1',
+        },
+      ],
+    });
+    expect(commitRes.statusCode).toBe(200);
+    expect(commitRes.json().created).toBe(2);
+
+    const list = (await api('GET', `/transactions?accountId=${acc.id}`)).json().items as {
+      id: string;
+      description: string;
+      type: string;
+      reimbursesTransactionId: string | null;
+    }[];
+    const exp = list.find((t) => t.description === 'Compra Loja Teste');
+    const reimb = list.find((t) => t.description === 'Reembolso Loja Teste');
+    expect(exp).toBeTruthy();
+    expect(reimb?.reimbursesTransactionId).toBe(exp?.id);
+
+    // Rejeita se a despesa referenciada não estiver selecionada no lote.
+    const badRes = await api('POST', '/import/commit', {
+      accountId: acc.id,
+      items: [
+        {
+          date: '2026-10-09',
+          type: 'income',
+          amount: 500,
+          description: 'Reembolso Órfão',
+          importKey: 'fit:reimb-orphan',
+          specialAction: {
+            kind: 'reimbursement',
+            reimbursesImportKey: 'fit:missing',
+          },
+        },
+      ],
+    });
+    expect(badRes.statusCode).toBe(400);
+  });
+
+  it('extends newly created pocket start date while keeping initialBalance 0, and preserves balance for existing accounts', async () => {
+    const mp = (
+      await api('POST', '/accounts', {
+        name: 'MP Origem',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-09-01',
+      })
+    ).json();
+    const pocket = (
+      await api('POST', '/accounts', {
+        name: 'Caixinha Nova',
+        type: 'savings',
+        parentAccountId: mp.id,
+        initialBalance: 0,
+        initialDate: '2026-10-15',
+      })
+    ).json();
+
+    // Sem extendCounterpartStart, rejeita data anterior ao início da caixinha.
+    const rejected = await api('POST', '/import/commit', {
+      accountId: mp.id,
+      items: [
+        {
+          date: '2026-10-05',
+          type: 'expense',
+          amount: 20000,
+          description: 'Reserva Caixinha',
+          importKey: 'fit:pocket-1',
+          transferAccountId: pocket.id,
+        },
+      ],
+    });
+    expect(rejected.statusCode).toBe(400);
+
+    // Com extendCounterpartStart: recua início da caixinha vazia, mantém initialBalance 0 e soma R$ 200,00.
+    const accepted = await api('POST', '/import/commit', {
+      accountId: mp.id,
+      extendCounterpartStart: true,
+      items: [
+        {
+          date: '2026-10-05',
+          type: 'expense',
+          amount: 20000,
+          description: 'Reserva Caixinha',
+          importKey: 'fit:pocket-1',
+          transferAccountId: pocket.id,
+        },
+      ],
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json().created).toBe(1);
+
+    const pocketAfter = (await api('GET', `/accounts/${pocket.id}`)).json();
+    expect(pocketAfter.initialDate).toBe('2026-10-05');
+    expect(pocketAfter.initialBalance).toBe(0);
+    expect(pocketAfter.balance).toBe(20000);
+
+    // Conta já com saldo inicial (500,00): recua data e ajusta initialBalance para preservar o saldo atual (500,00).
+    const existing = (
+      await api('POST', '/accounts', {
+        name: 'Conta Existente',
+        type: 'checking',
+        initialBalance: 50000,
+        initialDate: '2026-10-12',
+      })
+    ).json();
+    const existingCommit = await api('POST', '/import/commit', {
+      accountId: mp.id,
+      extendCounterpartStart: true,
+      items: [
+        {
+          date: '2026-10-08',
+          type: 'expense',
+          amount: 20000,
+          description: 'Pix Conta Existente',
+          importKey: 'fit:existing-1',
+          transferAccountId: existing.id,
+        },
+      ],
+    });
+    expect(existingCommit.statusCode).toBe(200);
+
+    const existingAfter = (await api('GET', `/accounts/${existing.id}`)).json();
+    expect(existingAfter.initialDate).toBe('2026-10-08');
+    expect(existingAfter.initialBalance).toBe(30000);
+    expect(existingAfter.balance).toBe(50000);
+
+    // Reimportação idempotente não altera initialBalance novamente.
+    await api('POST', '/import/commit', {
+      accountId: mp.id,
+      extendCounterpartStart: true,
+      items: [
+        {
+          date: '2026-10-08',
+          type: 'expense',
+          amount: 20000,
+          description: 'Pix Conta Existente',
+          importKey: 'fit:existing-1',
+          transferAccountId: existing.id,
+        },
+      ],
+    });
+    const existingReplay = (await api('GET', `/accounts/${existing.id}`)).json();
+    expect(existingReplay.initialBalance).toBe(30000);
+    expect(existingReplay.balance).toBe(50000);
+  });
 });
