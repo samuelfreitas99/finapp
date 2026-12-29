@@ -64,4 +64,3 @@ export const commitmentsResponseSchema = z.object({
   months: z.array(commitmentMonthSchema),
 });
 export type CommitmentsResponse = z.infer<typeof commitmentsResponseSchema>;
-

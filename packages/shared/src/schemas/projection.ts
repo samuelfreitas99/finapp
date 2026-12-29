@@ -1,7 +1,17 @@
 import { z } from 'zod';
+import { queryBooleanSchema } from './common';
 
 export const projectionQuerySchema = z.object({
   months: z.coerce.number().int().min(1).max(36).default(12),
+  /** Incluir estimativa de gasto médio à vista nos cartões em meses futuros sem fatura fechada (14.3). */
+  includeCardAverage: queryBooleanSchema,
+  /** Cenário pessimista para imóvel na planta usando o prazo máximo do contrato (14.3). */
+  propertyWorstCase: queryBooleanSchema,
+});
+
+export const projectionMonthQuerySchema = z.object({
+  includeCardAverage: queryBooleanSchema,
+  propertyWorstCase: queryBooleanSchema,
 });
 
 export const projectionMonthSchema = z.object({
@@ -29,6 +39,10 @@ export const projectionSchema = z.object({
   today: z.string(),
   startingBalance: z.int(),
   months: z.array(projectionMonthSchema),
+  /** Média mensal de gastos à vista nos cartões (usada quando `includeCardAverage=true`, 14.3). */
+  cardAverageMonthly: z.int(),
+  /** True quando existe imóvel na planta não entregue com prazo de contrato posterior à previsão (14.3). */
+  hasPropertyWorstCase: z.boolean(),
 });
 export type Projection = z.infer<typeof projectionSchema>;
 
@@ -44,6 +58,7 @@ export const projectionMonthItemSchema = z.object({
   amount: z.int(),
   kind: z.enum(['income', 'fixed_expense', 'invoice', 'debt', 'other_expense']),
   overdue: z.boolean(),
+  estimated: z.boolean().optional(),
   transactionId: z.uuid().nullable(),
   debtId: z.uuid().nullable(),
   installmentPlanId: z.uuid().nullable(),

@@ -1,6 +1,7 @@
 import { assertCents, type Cents } from '../money';
 import {
   addDays,
+  addMonths,
   addYearMonths,
   diffYearMonths,
   yearMonthOf,
@@ -324,4 +325,90 @@ export function lowestProjectedBalance(
     if (running < lowest.balance) lowest = { date: d, balance: running };
   }
   return lowest;
+}
+
+/**
+ * Média mensal das compras à vista no cartão nos últimos meses com movimento (máx. 3; 14.3).
+ * Valores em centavos inteiros; retorna 0 quando não há histórico.
+ */
+export function averageSpotCardSpend(monthlyTotals: readonly Cents[]): Cents {
+  const positives = monthlyTotals.filter((v) => v > 0);
+  if (positives.length === 0) return 0;
+  const sum = positives.reduce((s, v) => s + v, 0);
+  return Math.round(sum / positives.length);
+}
+
+export interface PropertyWorstCaseDebt {
+  debtId: string;
+  debtName: string;
+  completionDate: ISODate;
+  completionDeadline: ISODate;
+  /** Último valor mensal estimado da fase que termina na entrega (ex.: juros de obra). */
+  preCompletionMonthlyAmount: Cents;
+  /** Dia de vencimento típico da fase que termina na entrega (1–31). */
+  preCompletionDueDay: number;
+  /** IDs de transações previstas pertencentes a fases que começam após a entrega (ex.: financiamento). */
+  postCompletionTxIds: readonly string[];
+}
+
+/**
+ * Ajusta entradas previstas para o cenário de pior caso do imóvel (prazo máximo do contrato, 14.3):
+ * - adia em `Δ meses` as parcelas das fases pós-entrega (financiamento);
+ * - estende a fase pré-entrega (juros de obra) da entrega prevista até o prazo do contrato.
+ */
+export function applyPropertyWorstCase<
+  T extends { id: string; date: ISODate; amount: Cents; transactionId: string | null },
+>(
+  entries: readonly T[],
+  properties: readonly PropertyWorstCaseDebt[],
+  until: ISODate,
+  buildExtra: (spec: {
+    debtId: string;
+    debtName: string;
+    date: ISODate;
+    amount: Cents;
+    month: YearMonth;
+  }) => T,
+): T[] {
+  if (properties.length === 0) return [...entries];
+  const shiftByTxId = new Map<string, number>();
+  for (const p of properties) {
+    const delta = diffYearMonths(yearMonthOf(p.completionDate), yearMonthOf(p.completionDeadline));
+    if (delta <= 0) continue;
+    for (const txId of p.postCompletionTxIds) shiftByTxId.set(txId, delta);
+  }
+
+  const out: T[] = [];
+  for (const e of entries) {
+    const shift = e.transactionId ? shiftByTxId.get(e.transactionId) : undefined;
+    if (shift) {
+      const shiftedDate = addMonths(e.date, shift);
+      if (shiftedDate <= until) out.push({ ...e, date: shiftedDate });
+    } else {
+      out.push(e);
+    }
+  }
+
+  for (const p of properties) {
+    const startYm = yearMonthOf(p.completionDate);
+    const endYm = yearMonthOf(p.completionDeadline);
+    const delta = diffYearMonths(startYm, endYm);
+    if (delta <= 0 || p.preCompletionMonthlyAmount <= 0) continue;
+    for (let k = 1; k <= delta; k++) {
+      const ym = addYearMonths(startYm, k);
+      const day = String(Math.min(28, Math.max(1, p.preCompletionDueDay))).padStart(2, '0');
+      const date: ISODate = `${ym}-${day}`;
+      if (date > until) break;
+      out.push(
+        buildExtra({
+          debtId: p.debtId,
+          debtName: p.debtName,
+          date,
+          amount: p.preCompletionMonthlyAmount,
+          month: ym,
+        }),
+      );
+    }
+  }
+  return out;
 }

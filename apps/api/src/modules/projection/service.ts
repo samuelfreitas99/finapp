@@ -1,25 +1,39 @@
 import {
   addDays,
+  addYearMonths,
+  applyPropertyWorstCase,
+  averageSpotCardSpend,
   classifyPlannedTransfer,
   coverageGaps,
+  invoiceDates,
   yearMonthOf,
   type Cents,
   type CoverageGap,
   type CoveragePlannedItem,
   type ISODate,
   type ProjectionEntry,
+  type PropertyWorstCaseDebt,
   type TransferLegLike,
 } from '@finapp/core';
 import type { UpcomingInvoice } from '@finapp/shared';
-import { and, eq, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
-import { accounts, creditCards, debtInstallments, transactions } from '../../db/schema';
+import {
+  accounts,
+  creditCards,
+  debtInstallments,
+  debtPhases,
+  debts,
+  invoices,
+  transactions,
+} from '../../db/schema';
 import { balancesFor } from '../accounts/service';
-import { cardLedger } from '../cards/service';
+import { cardConfig, cardLedger } from '../cards/service';
 
 export interface DetailedProjectionEntry extends ProjectionEntry {
   id: string;
   description: string;
+  estimated?: boolean;
   transactionId: string | null;
   debtId: string | null;
   installmentPlanId: string | null;
@@ -36,6 +50,15 @@ export interface CollectedProjection {
   detailed: DetailedProjectionEntry[];
   /** Faturas com restante > 0 e vencimento até `until`. */
   unpaidInvoices: UpcomingInvoice[];
+  /** Média mensal de compras à vista nos cartões (últimos 3 meses). */
+  cardAverageMonthly: Cents;
+  /** Existe imóvel na planta ativo com `completionDeadline > completionDate`. */
+  hasPropertyWorstCase: boolean;
+}
+
+export interface CollectProjectionOptions {
+  includeCardAverage?: boolean;
+  propertyWorstCase?: boolean;
 }
 
 /**
@@ -48,7 +71,9 @@ export async function collectProjectionEntries(
   spaceId: string,
   today: ISODate,
   until: ISODate,
+  opts: CollectProjectionOptions = {},
 ): Promise<CollectedProjection> {
+  const currentMonth = yearMonthOf(today);
   const lastMonth = yearMonthOf(until);
   const accountRows = await db
     .select()
@@ -177,9 +202,12 @@ export async function collectProjectionEntries(
     .from(creditCards)
     .where(and(eq(creditCards.spaceId, spaceId), isNull(creditCards.deletedAt)));
   const unpaidInvoices: UpcomingInvoice[] = [];
+  const closedMonthsByCard = new Map<string, Set<string>>();
   for (const card of cards) {
     const ledger = await cardLedger(db, card, today, { to: lastMonth });
+    const closedSet = new Set<string>();
     for (const row of ledger.rows) {
+      if (row.status !== 'open') closedSet.add(row.referenceMonth);
       if (row.remaining > 0 && row.dueDate <= until) {
         detailed.push({
           id: `inv-${card.id}-${row.referenceMonth}`,
@@ -204,14 +232,174 @@ export async function collectProjectionEntries(
         });
       }
     }
+    closedMonthsByCard.set(card.id, closedSet);
   }
 
-  const entries: ProjectionEntry[] = detailed.map(({ date, amount, kind }) => ({
+  // Média das compras à vista nos últimos 3 meses por cartão ativo (14.3).
+  const activeCards = cards.filter((c) => c.archivedAt === null);
+  let cardAverageMonthly = 0;
+  if (activeCards.length > 0) {
+    const avgFrom = addYearMonths(currentMonth, -3);
+    const avgTo = addYearMonths(currentMonth, -1);
+    const spotRows = await db
+      .select({
+        cardId: transactions.cardId,
+        month: invoices.referenceMonth,
+        total: sql<string>`sum(${transactions.amount})`,
+      })
+      .from(transactions)
+      .innerJoin(invoices, eq(invoices.id, transactions.invoiceId))
+      .where(
+        and(
+          eq(transactions.spaceId, spaceId),
+          isNull(transactions.deletedAt),
+          eq(transactions.type, 'expense'),
+          eq(transactions.status, 'settled'),
+          inArray(
+            transactions.cardId,
+            activeCards.map((c) => c.id),
+          ),
+          isNull(transactions.installmentPlanId),
+          isNull(transactions.recurrenceId),
+          isNull(transactions.debtInstallmentId),
+          sql`${invoices.referenceMonth} between ${avgFrom} and ${avgTo}`,
+        ),
+      )
+      .groupBy(transactions.cardId, invoices.referenceMonth);
+
+    const byCard = new Map<string, number[]>();
+    for (const r of spotRows) {
+      if (!r.cardId) continue;
+      const list = byCard.get(r.cardId) ?? [];
+      list.push(Number(r.total));
+      byCard.set(r.cardId, list);
+    }
+
+    for (const card of activeCards) {
+      const avg = averageSpotCardSpend(byCard.get(card.id) ?? []);
+      if (avg <= 0) continue;
+      cardAverageMonthly += avg;
+      if (!opts.includeCardAverage) continue;
+      const closedSet = closedMonthsByCard.get(card.id) ?? new Set<string>();
+      // Aplica somente em meses futuros (após o mês atual) ainda sem fatura fechada.
+      let m = addYearMonths(currentMonth, 1);
+      while (m <= lastMonth) {
+        if (!closedSet.has(m)) {
+          const due = invoiceDates(cardConfig(card), m).dueDate;
+          if (due <= until) {
+            detailed.push({
+              id: `card-avg-${card.id}-${m}`,
+              date: due,
+              amount: avg,
+              kind: 'invoice',
+              description: `Gasto médio estimado — ${card.name}`,
+              estimated: true,
+              transactionId: null,
+              debtId: null,
+              installmentPlanId: null,
+              cardId: card.id,
+              invoiceMonth: m,
+            });
+          }
+        }
+        m = addYearMonths(m, 1);
+      }
+    }
+  }
+
+  // Pior caso do imóvel na planta (prazo máximo do contrato, 14.3).
+  const propertyDebts = await db
+    .select()
+    .from(debts)
+    .where(
+      and(
+        eq(debts.spaceId, spaceId),
+        eq(debts.kind, 'property'),
+        eq(debts.status, 'active'),
+        eq(debts.completionConfirmed, false),
+        isNotNull(debts.completionDate),
+        isNotNull(debts.completionDeadline),
+        isNull(debts.deletedAt),
+      ),
+    );
+  const eligibleProperties = propertyDebts.filter(
+    (d) =>
+      d.completionDate &&
+      d.completionDeadline &&
+      d.completionDeadline > d.completionDate &&
+      (!d.paymentAccountId || includedIds.has(d.paymentAccountId)),
+  );
+  const hasPropertyWorstCase = eligibleProperties.length > 0;
+
+  let finalDetailed = detailed;
+  if (opts.propertyWorstCase && eligibleProperties.length > 0) {
+    const propIds = eligibleProperties.map((d) => d.id);
+    const [phaseRows, instRows] = await Promise.all([
+      db
+        .select()
+        .from(debtPhases)
+        .where(and(inArray(debtPhases.debtId, propIds), isNull(debtPhases.deletedAt))),
+      db
+        .select()
+        .from(debtInstallments)
+        .where(and(inArray(debtInstallments.debtId, propIds), isNull(debtInstallments.deletedAt))),
+    ]);
+    const specs: PropertyWorstCaseDebt[] = [];
+    for (const prop of eligibleProperties) {
+      const phases = phaseRows.filter((p) => p.debtId === prop.id);
+      const prePhases = new Set(phases.filter((p) => p.endsAtCompletion).map((p) => p.id));
+      const postPhases = new Set(phases.filter((p) => p.startsAfterCompletion).map((p) => p.id));
+      const insts = instRows.filter((i) => i.debtId === prop.id);
+      const preInsts = insts
+        .filter((i) => prePhases.has(i.phaseId))
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      const lastPre = preInsts.at(-1);
+      const postTxIds = insts
+        .filter((i) => postPhases.has(i.phaseId) && i.transactionId && i.status !== 'paid')
+        .map((i) => i.transactionId as string);
+      specs.push({
+        debtId: prop.id,
+        debtName: prop.name,
+        completionDate: prop.completionDate as ISODate,
+        completionDeadline: prop.completionDeadline as ISODate,
+        preCompletionMonthlyAmount: lastPre?.amount ?? 0,
+        preCompletionDueDay: lastPre ? Number(lastPre.dueDate.slice(8, 10)) : 10,
+        postCompletionTxIds: postTxIds,
+      });
+    }
+    finalDetailed = applyPropertyWorstCase(
+      detailed,
+      specs,
+      until,
+      ({ debtId, debtName, date, amount, month }) => ({
+        id: `prop-wc-${debtId}-${month}`,
+        date,
+        amount,
+        kind: 'debt',
+        description: `${debtName} (pior caso — obra até o prazo do contrato)`,
+        estimated: true,
+        transactionId: null,
+        debtId,
+        installmentPlanId: null,
+        cardId: null,
+        invoiceMonth: null,
+      }),
+    );
+  }
+
+  const entries: ProjectionEntry[] = finalDetailed.map(({ date, amount, kind }) => ({
     date,
     amount,
     kind,
   }));
-  return { startingBalance, entries, detailed, unpaidInvoices };
+  return {
+    startingBalance,
+    entries,
+    detailed: finalDetailed,
+    unpaidInvoices,
+    cardAverageMonthly,
+    hasPropertyWorstCase,
+  };
 }
 
 /**

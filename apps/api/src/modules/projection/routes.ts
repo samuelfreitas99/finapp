@@ -8,6 +8,7 @@ import {
 } from '@finapp/core';
 import {
   projectionMonthParamsSchema,
+  projectionMonthQuerySchema,
   projectionQuerySchema,
   type Projection,
   type ProjectionMonthDetail,
@@ -24,31 +25,45 @@ import { collectProjectionEntries } from './service';
 export function projectionRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
   app.get('/projection', async (request): Promise<Projection> => {
     const spaceId = spaceIdOf(request);
-    const { months } = projectionQuerySchema.parse(request.query);
+    const { months, includeCardAverage, propertyWorstCase } = projectionQuerySchema.parse(
+      request.query,
+    );
     const t = today();
     const startMonth = yearMonthOf(t);
     const lastMonth = addYearMonths(startMonth, months - 1);
     const until = endOfMonth(`${lastMonth}-01`);
 
-    const { startingBalance, entries } = await collectProjectionEntries(db, spaceId, t, until);
+    const { startingBalance, entries, cardAverageMonthly, hasPropertyWorstCase } =
+      await collectProjectionEntries(db, spaceId, t, until, {
+        includeCardAverage: Boolean(includeCardAverage),
+        propertyWorstCase: Boolean(propertyWorstCase),
+      });
 
     return {
       today: t,
       startingBalance,
       months: projectCashFlow({ startingBalance, startMonth, today: t, months, entries }),
+      cardAverageMonthly,
+      hasPropertyWorstCase,
     };
   });
 
   /** Itens previstos que compõem um mês da projeção, com referências para navegação. */
   app.get('/projection/month/:ym', async (request): Promise<ProjectionMonthDetail> => {
     const { spaceId, ym } = projectionMonthParamsSchema.parse(request.params);
+    const { includeCardAverage, propertyWorstCase } = projectionMonthQuerySchema.parse(
+      request.query,
+    );
     const t = today();
     const startMonth = yearMonthOf(t);
     const targetIdx = diffYearMonths(startMonth, ym);
     if (targetIdx < 0) return { month: ym, items: [] };
 
     const until = endOfMonth(`${ym}-01`);
-    const { detailed } = await collectProjectionEntries(db, spaceId, t, until);
+    const { detailed } = await collectProjectionEntries(db, spaceId, t, until, {
+      includeCardAverage: Boolean(includeCardAverage),
+      propertyWorstCase: Boolean(propertyWorstCase),
+    });
     const items = detailed
       .filter((item) => {
         const origIdx = diffYearMonths(startMonth, yearMonthOf(item.date));

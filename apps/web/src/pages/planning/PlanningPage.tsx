@@ -17,9 +17,15 @@ const RANGES = [6, 12, 24] as const;
 const outflow = (m: ProjectionMonthDto) => m.committed + m.otherExpenses;
 const shortMonth = (ym: string) => monthShort(parseYearMonth(ym).month);
 
-function MonthDetail({ m }: { m: ProjectionMonthDto }) {
+function MonthDetail({
+  m,
+  opts,
+}: {
+  m: ProjectionMonthDto;
+  opts: { includeCardAverage: boolean; propertyWorstCase: boolean };
+}) {
   const { hidden } = useHiddenValues();
-  const detail = useProjectionMonth(m.month);
+  const detail = useProjectionMonth(m.month, opts);
   const rows: [string, number, string?][] = [
     ['Saldo no início', m.openingBalance],
     ['Receitas', m.income, 'income'],
@@ -76,6 +82,7 @@ function MonthDetail({ m }: { m: ProjectionMonthDto }) {
                       <span className="row-link__meta">
                         {formatDate(item.date)}
                         {item.overdue && <span className="pill pill--overdue">Vencido</span>}
+                        {item.estimated && <span className="pill">Estimado</span>}
                       </span>
                     </span>
                     <strong className={`num ${income ? 'income' : 'expense'}`}>
@@ -95,7 +102,10 @@ function MonthDetail({ m }: { m: ProjectionMonthDto }) {
 /** Projeção dos próximos meses (RN 7). Gráficos pela skill dataviz. */
 export function PlanningPage() {
   const [months, setMonths] = useState<(typeof RANGES)[number]>(12);
-  const projection = useProjection(months);
+  const [includeCardAverage, setIncludeCardAverage] = useState(true);
+  const [propertyWorstCase, setPropertyWorstCase] = useState(false);
+  const opts = { includeCardAverage, propertyWorstCase };
+  const projection = useProjection(months, opts);
   const { hidden } = useHiddenValues();
   const [selected, setSelected] = useState<string | null>(null);
 
@@ -119,6 +129,43 @@ export function PlanningPage() {
           </button>
         ))}
       </div>
+
+      {projection.data && (
+        <section className="card card--pad stack" aria-label="Opções da projeção">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={includeCardAverage}
+              onChange={(e) => setIncludeCardAverage(e.target.checked)}
+            />
+            <span>
+              <strong>Incluir gasto médio do cartão</strong>
+              <span className="muted">
+                {projection.data.cardAverageMonthly > 0
+                  ? ` Estima ${money(projection.data.cardAverageMonthly, hidden)}/mês de compras à vista (média dos últimos 3 meses) nos meses futuros sem fatura fechada.`
+                  : ' Estima compras à vista dos últimos 3 meses em meses futuros sem fatura fechada (ainda sem histórico suficiente).'}
+              </span>
+            </span>
+          </label>
+          {projection.data.hasPropertyWorstCase && (
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={propertyWorstCase}
+                onChange={(e) => setPropertyWorstCase(e.target.checked)}
+              />
+              <span>
+                <strong>Pior caso do imóvel (prazo do contrato)</strong>
+                <span className="muted">
+                  {' '}
+                  Estende os juros de obra até a data limite do contrato e adia o início do
+                  financiamento.
+                </span>
+              </span>
+            </label>
+          )}
+        </section>
+      )}
 
       {projection.isPending && <div className="skeleton" style={{ height: 320 }} />}
       {projection.isError && (
@@ -224,7 +271,32 @@ export function PlanningPage() {
             />
           </section>
 
-          {sel && <MonthDetail m={sel} />}
+          {sel && <MonthDetail m={sel} opts={opts} />}
+
+          <details className="card card--pad">
+            <summary>Como calculamos</summary>
+            <div className="stack legal__body" style={{ marginTop: 8 }}>
+              <p>
+                <strong>Saldo inicial:</strong> soma do saldo atual das contas marcadas para somar
+                nos totais.
+              </p>
+              <p>
+                <strong>Entradas e saídas:</strong> receitas previstas, contas fixas, parcelas de
+                carnês e dívidas, transferências previstas para/de contas fora dos totais e o que
+                falta pagar de cada fatura no vencimento.
+              </p>
+              <p>
+                <strong>Vencidos:</strong> despesas vencidas ainda não confirmadas entram no 1º mês
+                (ainda vão sair); receitas vencidas e não confirmadas ficam de fora para não contar
+                com dinheiro que ainda não caiu.
+              </p>
+              <p>
+                <strong>Gasto médio do cartão:</strong> quando ligado, projeta a média dos últimos 3
+                meses de compras à vista por cartão nos meses futuros sem fatura fechada (parcelas e
+                fixas já entram pelo valor exato).
+              </p>
+            </div>
+          </details>
 
           <details className="card card--pad table-view">
             <summary>Ver como tabela</summary>
