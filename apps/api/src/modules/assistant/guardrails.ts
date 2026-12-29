@@ -174,13 +174,76 @@ export function selectToolsForMessage(message: string): string[] {
   return [...selected].slice(0, 4);
 }
 
+const REMINDER_INTENT_RE =
+  /\b(me lembre|me lembra|lembrar de|cri(?:a|ar|e) (um )?lembrete|adicion(?:a|ar|e) (um )?lembrete|anot(?:a|ar|e) (um )?lembrete|novo lembrete|preciso lembrar)\b/;
+
+const ENTRY_NOUN_INTENT_RE =
+  /\b((cria|crie|criar|lanca|lance|lancar|registra|registre|registrar|adiciona|adicione|adicionar|anota|anote|anotar|novo|nova)\s+(um |uma )?(lancamento|despesa|receita|gasto|transferencia)|quero\s+(lancar|registrar|adicionar|anotar|criar)\s+(um |uma )?(lancamento|despesa|receita|gasto|transferencia))\b/;
+
+const LAST_ASKED_REMINDER_RE =
+  /(o que deseja lembrar|o que lembrar|qual.*titulo.*lembrete|para quando.*lembrete|me diga o que.*lembrar)/;
+
+const LAST_ASKED_ENTRY_RE =
+  /(do que foi ess[ea]|qual foi o valor|complete no card|qual.*descricao.*lancamento|me diga.*valor.*descricao)/;
+
 /** Classifica a mensagem em bloqueio de segurança, fora de escopo, resposta instantânea, atalho determinístico ou LLM. */
-export function classifyAssistantInput(message: string): AssistantClassification {
+export function classifyAssistantInput(
+  message: string,
+  lastAssistantMessage?: string,
+): AssistantClassification {
   const norm = normalizeText(message).replace(/\s+/g, ' ').trim();
   const stripped = norm.replace(/[!?.,;:]+/g, '').trim();
 
   if (SECURITY_PATTERNS.some((re) => re.test(norm))) {
     return { kind: 'security_blocked', reply: SECURITY_BLOCKED_REPLY };
+  }
+
+  const isGreeting =
+    /^(oi+|ola+|hey|hello|e ai|opa|fala|salve|bom dia|boa tarde|boa noite)( tudo bem| td bem| como vai| beleza| blz| pessoal| assistente| finapp)?$/.test(
+      stripped,
+    );
+  const isAck =
+    /^(obrigad[oa]|valeu|vlw|brigado|brigada|muito obrigad[oa]|perfeito|otimo|top|tudo bem|td bem|como vai|beleza|blz|cancela|cancelar|deixa pra la|esquece)$/.test(
+      stripped,
+    );
+  const isBye = /^(tchau|ate mais|ate logo|falou|flw|ate breve)$/.test(stripped);
+  const isHelp = /^(ajuda|help|o que voce faz|como funciona|o que posso perguntar)$/.test(stripped);
+  const startsLikeQuestion =
+    /^(quanto|quais|qual|como|quando|onde|estou|posso|tenho|por que|porque)\b/.test(stripped);
+
+  // Intenções explícitas de ação (sempre têm prioridade sobre continuação multi-turno).
+  if (REMINDER_INTENT_RE.test(norm)) {
+    return { kind: 'propose_action', actionType: 'reminder' };
+  }
+
+  const hasEntryVerb =
+    /\b(gastei|paguei|comprei|recebi|transferi|lanca|lance|lancar|registra|registre|registrar|anota|anote|anotar|adiciona|adicione|adicionar|cria|crie|criar)\b/.test(
+      norm,
+    );
+  if (
+    !startsLikeQuestion &&
+    ((hasEntryVerb && /\d/.test(norm)) || ENTRY_NOUN_INTENT_RE.test(norm))
+  ) {
+    return { kind: 'propose_action', actionType: 'entry' };
+  }
+
+  // Continuação multi-turno quando o assistente acabou de pedir detalhes de um lembrete ou lançamento.
+  if (
+    lastAssistantMessage &&
+    stripped.length >= 2 &&
+    !isGreeting &&
+    !isAck &&
+    !isBye &&
+    !isHelp &&
+    !startsLikeQuestion
+  ) {
+    const lastNorm = normalizeText(lastAssistantMessage);
+    if (LAST_ASKED_REMINDER_RE.test(lastNorm)) {
+      return { kind: 'propose_action', actionType: 'reminder' };
+    }
+    if (LAST_ASKED_ENTRY_RE.test(lastNorm)) {
+      return { kind: 'propose_action', actionType: 'entry' };
+    }
   }
 
   const isCookingRecipe =
@@ -197,12 +260,7 @@ export function classifyAssistantInput(message: string): AssistantClassification
   }
 
   // Saudações e mensagens curtas respondidas instantaneamente (<5 ms).
-  if (
-    !hasFinanceKeyword &&
-    /^(oi+|ola+|hey|hello|e ai|opa|fala|salve|bom dia|boa tarde|boa noite)( tudo bem| td bem| como vai| beleza| blz| pessoal| assistente| finapp)?$/.test(
-      stripped,
-    )
-  ) {
+  if (!hasFinanceKeyword && isGreeting) {
     return {
       kind: 'instant',
       reply:
@@ -224,36 +282,20 @@ export function classifyAssistantInput(message: string): AssistantClassification
       reply: 'Por nada! Se precisar consultar mais alguma informação financeira, é só chamar.',
     };
   }
-  if (
-    /^(tchau|ate mais|ate logo|falou|flw|boa noite|ate breve)$/.test(stripped) &&
-    stripped !== 'boa noite'
-  ) {
+  if (/^(cancela|cancelar|deixa pra la|esquece)$/.test(stripped)) {
+    return {
+      kind: 'instant',
+      reply: 'Tudo bem, cancelei. Se precisar de outra coisa nas suas finanças, é só pedir.',
+    };
+  }
+  if (isBye) {
     return {
       kind: 'instant',
       reply: 'Até mais! Suas finanças estão sempre à mão aqui no FinApp.',
     };
   }
-  if (/^(ajuda|help|o que voce faz|como funciona|o que posso perguntar)$/.test(stripped)) {
+  if (isHelp) {
     return { kind: 'instant', reply: HELP_REPLY };
-  }
-
-  // Intenções de ação (criam apenas um card de confirmação — nunca gravam sozinhas).
-  if (
-    /\b(me lembre|me lembra|lembrar de|cria(r)? (um )?lembrete|adiciona(r)? (um )?lembrete|anota(r)? (um )?lembrete)\b/.test(
-      norm,
-    )
-  ) {
-    return { kind: 'propose_action', actionType: 'reminder' };
-  }
-
-  const startsLikeQuestion =
-    /^(quanto|quais|qual|como|quando|onde|estou|posso|tenho|por que|porque)\b/.test(stripped);
-  const hasEntryVerb =
-    /\b(gastei|paguei|comprei|recebi|transferi|lanca|lancar|registra|registrar|anota|anotar|adiciona|adicionar|cria(r)? (uma )?(despesa|receita|lancamento|transferencia))\b/.test(
-      norm,
-    );
-  if (!startsLikeQuestion && hasEntryVerb && /\d/.test(norm)) {
-    return { kind: 'propose_action', actionType: 'entry' };
   }
 
   // Comparação com mês anterior é um atalho direto mesmo contendo a palavra "passado".

@@ -60,6 +60,12 @@ function InvoiceCatchUpItem({
   const [accountId, setAccountId] = useState(inv.paymentAccountId ?? accounts[0]?.id ?? '');
   const [date, setDate] = useState(inv.dueDate <= today ? inv.dueDate : today);
   const [amount, setAmount] = useState(inv.remaining);
+  const [manualReflected, setManualReflected] = useState<boolean | null>(null);
+
+  const selectedAccount = accounts.find((a) => a.id === accountId);
+  const isBeforeAccountStart = Boolean(selectedAccount && date < selectedAccount.initialDate);
+  const alreadyReflectedInBalance = manualReflected ?? isBeforeAccountStart;
+  const importedCount = inv.importedItemsCount ?? 0;
 
   const submit = () => {
     if (!accountId) return;
@@ -70,12 +76,16 @@ function InvoiceCatchUpItem({
         accountId,
         amount: mode === 'full' ? inv.remaining : amount,
         date,
+        ...(alreadyReflectedInBalance ? { alreadyReflectedInBalance: true } : {}),
       },
       {
         onSuccess: () => {
           toast({
-            text: `Pagamento de ${inv.cardName} (${monthLabel(inv.referenceMonth)}) registrado.`,
+            text: alreadyReflectedInBalance
+              ? `Fatura de ${inv.cardName} (${monthLabel(inv.referenceMonth)}) baixada sem alterar o saldo.`
+              : `Pagamento de ${inv.cardName} (${monthLabel(inv.referenceMonth)}) registrado.`,
           });
+          setManualReflected(null);
           setMode('idle');
         },
       },
@@ -93,6 +103,15 @@ function InvoiceCatchUpItem({
             Venceu em {formatDate(inv.dueDate)}
             {inv.paid > 0 ? ` · já pago ${money(inv.paid, hidden)}` : ''}
           </p>
+          {importedCount > 0 && (
+            <div className="catchup-badge-row">
+              <span className="catchup-badge-imported">
+                <CheckCircle2 size={13} aria-hidden="true" />
+                Fatura importada ({importedCount} {importedCount === 1 ? 'item' : 'itens'}
+                {inv.lastImportedAt ? ` · ${formatDate(inv.lastImportedAt)}` : ''})
+              </span>
+            </div>
+          )}
         </div>
         <strong className="num expense">{money(inv.remaining, hidden)}</strong>
       </div>
@@ -104,6 +123,7 @@ function InvoiceCatchUpItem({
             disabled={accounts.length === 0}
             onClick={() => {
               setAmount(inv.remaining);
+              setManualReflected(null);
               setMode('full');
             }}
           >
@@ -115,6 +135,7 @@ function InvoiceCatchUpItem({
             disabled={accounts.length === 0}
             onClick={() => {
               setAmount(inv.remaining);
+              setManualReflected(null);
               setMode('partial');
             }}
           >
@@ -125,7 +146,7 @@ function InvoiceCatchUpItem({
             className="btn btn--ghost"
           >
             <FileUp size={16} aria-hidden="true" />
-            Importar fatura
+            {importedCount > 0 ? 'Reimportar fatura' : 'Importar fatura'}
           </Link>
           <Link
             to={`/cartoes?cartao=${inv.cardId}&mes=${inv.referenceMonth}`}
@@ -149,7 +170,10 @@ function InvoiceCatchUpItem({
                 id={`pay-acc-${inv.cardId}-${inv.referenceMonth}`}
                 className="input"
                 value={accountId}
-                onChange={(e) => setAccountId(e.target.value)}
+                onChange={(e) => {
+                  setAccountId(e.target.value);
+                  setManualReflected(null);
+                }}
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -166,7 +190,12 @@ function InvoiceCatchUpItem({
                 className="input"
                 value={date}
                 max={today}
-                onChange={(e) => e.target.value && setDate(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setDate(e.target.value);
+                    setManualReflected(null);
+                  }
+                }}
               />
             </div>
           </div>
@@ -180,6 +209,17 @@ function InvoiceCatchUpItem({
               />
             </div>
           )}
+          {isBeforeAccountStart && (
+            <label className="check" htmlFor={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}>
+              <input
+                id={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}
+                type="checkbox"
+                checked={alreadyReflectedInBalance}
+                onChange={(e) => setManualReflected(e.target.checked)}
+              />
+              <span>Já estava paga antes do início do app (não mexer no saldo)</span>
+            </label>
+          )}
           <div className="form-actions">
             <button
               type="button"
@@ -189,7 +229,14 @@ function InvoiceCatchUpItem({
             >
               {pay.isPending ? 'Registrando…' : 'Confirmar pagamento'}
             </button>
-            <button type="button" className="btn btn--ghost" onClick={() => setMode('idle')}>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => {
+                setManualReflected(null);
+                setMode('idle');
+              }}
+            >
               Cancelar
             </button>
           </div>
@@ -387,6 +434,16 @@ function AccountBalanceRow({
               ? ` · conferido em ${formatDate(status.lastReconciledAt)}`
               : ''}
           </p>
+          {status.lastImportedAt && (
+            <div className="catchup-badge-row">
+              <span className="catchup-badge-imported">
+                <CheckCircle2 size={13} aria-hidden="true" />
+                Extrato importado
+                {status.lastImportedDate ? ` até ${formatDate(status.lastImportedDate)}` : ''}{' '}
+                (enviado em {formatDate(status.lastImportedAt)})
+              </span>
+            </div>
+          )}
         </div>
         <strong className="num">{money(account.balance, hidden)}</strong>
       </div>
@@ -649,10 +706,25 @@ export function CatchUpPage() {
               Próximo passo
             </button>
           </div>
-          <p className="muted">
-            Para cartões que só geram fatura em PDF (como o Mercado Pago), basta importar o PDF
-            direto na tela de importação.
-          </p>
+          <div className="catchup-guide">
+            <strong>Como funciona este passo:</strong>
+            <ol>
+              <li>
+                Primeiro, <strong>importe a fatura</strong> de cada cartão (inclusive PDF, como o
+                Mercado Pago) para registrar compras e parcelamentos.
+              </li>
+              <li>
+                Se você vai <strong>importar o extrato da conta no Passo 3</strong>,{' '}
+                <strong>não precisa clicar em “Paguei tudo”</strong> — o app casa o pagamento
+                automaticamente ao ler o extrato.
+              </li>
+              <li>
+                Clique em <strong>“Paguei tudo”</strong> apenas se <em>não</em> for importar o
+                extrato daquela conta ou se a fatura for anterior ao início do app (use a opção para
+                não mexer no saldo).
+              </li>
+            </ol>
+          </div>
           {data.unpaidInvoices.length === 0 ? (
             <div className="card empty empty--compact">
               <CreditCard size={28} aria-hidden="true" />

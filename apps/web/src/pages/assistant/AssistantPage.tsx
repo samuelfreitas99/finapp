@@ -6,7 +6,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
 import { api, spacePath } from '../../lib/api';
 import { useAssistant } from '../../lib/assistant-context';
-import { ChatPanel } from './ChatPanel';
+import { ChatPanel, formatConversationDate } from './ChatPanel';
 
 const MEMORY_KIND_LABEL: Record<AiMemoryKind, string> = {
   preference: 'Preferência',
@@ -25,7 +25,9 @@ export function AssistantPage() {
     loadConversation,
     newConversation,
     deleteConversation,
+    clearHistory,
     deletingConv,
+    clearingHistory,
   } = useAssistant();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -130,7 +132,8 @@ export function AssistantPage() {
                       }
                       onClick={() => void loadConversation(c.id)}
                     >
-                      {c.title}
+                      <span className="chat-conv-title">{c.title}</span>
+                      <span className="chat-conv-date">{formatConversationDate(c.updatedAt)}</span>
                     </button>
                     {c.id === activeConvId && (
                       <button
@@ -150,6 +153,28 @@ export function AssistantPage() {
                 ))
               )}
             </ul>
+            {conversations.length > 1 && (
+              <div className="chat-history-footer">
+                <button
+                  type="button"
+                  className="btn btn--ghost chat-clear-btn"
+                  disabled={clearingHistory}
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        'Limpar todas as conversas antigas (mantendo apenas a atual)?',
+                      )
+                    ) {
+                      return;
+                    }
+                    clearHistory();
+                  }}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{clearingHistory ? 'Limpando…' : 'Limpar antigas'}</span>
+                </button>
+              </div>
+            )}
           </aside>
           <ChatPanel />
         </div>

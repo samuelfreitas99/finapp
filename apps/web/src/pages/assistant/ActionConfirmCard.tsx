@@ -1,7 +1,7 @@
 import type { AssistantProposedAction, Reminder } from '@finapp/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { useToast } from '../../components/Toast';
@@ -64,6 +64,8 @@ function ReminderConfirmCard({
 }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const titleId = useId();
+  const dateId = useId();
   const [title, setTitle] = useState(action.title);
   const [date, setDate] = useState(action.dueAt ? action.dueAt.slice(0, 10) : '');
   const [busy, setBusy] = useState(false);
@@ -116,17 +118,20 @@ function ReminderConfirmCard({
         </p>
       )}
       <div className="field">
-        <label>Lembrete</label>
+        <label htmlFor={titleId}>Lembrete</label>
         <input
+          id={titleId}
           className="input"
+          placeholder="Ex.: Pagar a internet"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           required
         />
       </div>
       <div className="field">
-        <label>Data (opcional)</label>
+        <label htmlFor={dateId}>Data (opcional)</label>
         <input
+          id={dateId}
           type="date"
           className="input"
           value={date}
@@ -167,26 +172,32 @@ function EntryConfirmCard({
   const createTransfer = useCreateTransfer();
   const createPlan = useCreatePlan();
   const toast = useToast();
+  const amountId = useId();
+  const descId = useId();
+  const dateId = useId();
+  const targetId = useId();
+  const toAccId = useId();
+  const catId = useId();
 
   const accList = accounts.data ?? [];
   const cardList = cards.data ?? [];
   const catList = categories.data ?? [];
 
-  const defaultTarget = action.cardId
-    ? `${CARD_PREFIX}${action.cardId}`
-    : (action.accountId ?? accList[0]?.id ?? '');
+  const defaultTarget = action.cardId ? `${CARD_PREFIX}${action.cardId}` : (action.accountId ?? '');
 
   const [description, setDescription] = useState(action.description);
   const [amount, setAmount] = useState(action.amount ?? 0);
   const [date, setDate] = useState(action.date);
   const [target, setTarget] = useState(defaultTarget);
-  const [toAccountId, setToAccountId] = useState(action.toAccountId ?? accList[1]?.id ?? '');
+  const [toAccountId, setToAccountId] = useState(action.toAccountId ?? '');
   const [categoryId, setCategoryId] = useState(action.categoryId ?? '');
 
   const isTransfer = action.kind === 'transfer';
   const isSpecial = action.kind === 'reimbursement' || action.kind === 'third_party';
-  const isCardTarget = target.startsWith(CARD_PREFIX);
   const effectiveTarget = target || accList[0]?.id || '';
+  const isCardTarget = effectiveTarget.startsWith(CARD_PREFIX);
+  const effectiveToAccountId =
+    toAccountId || accList.find((a) => a.id !== effectiveTarget)?.id || accList[1]?.id || '';
   const txType: 'income' | 'expense' =
     action.kind === 'income' || action.kind === 'reimbursement' ? 'income' : 'expense';
   const catOptions = catList.filter((c) => c.kind === txType && !c.isSystem && !c.archived);
@@ -216,7 +227,7 @@ function EntryConfirmCard({
 
     if (isTransfer) {
       const fromAcc = isCardTarget ? (accList[0]?.id ?? '') : effectiveTarget;
-      const toAcc = toAccountId || accList.find((a) => a.id !== fromAcc)?.id || '';
+      const toAcc = effectiveToAccountId;
       if (!fromAcc || !toAcc || fromAcc === toAcc) return;
       createTransfer.mutate(
         {
@@ -292,22 +303,27 @@ function EntryConfirmCard({
         </p>
       )}
       <div className="field">
-        <label>Descrição</label>
+        <label htmlFor={descId}>Descrição</label>
         <input
+          id={descId}
           className="input"
+          placeholder={
+            isTransfer ? 'Ex.: Transferência entre contas' : 'Ex.: Almoço, Mercado, Farmácia…'
+          }
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          required
+          required={!isTransfer}
         />
       </div>
       <div className="chat-action-card__grid">
         <div className="field">
-          <label>Valor</label>
-          <MoneyInput id={`act-amt-${action.date}`} value={amount} onChange={setAmount} />
+          <label htmlFor={amountId}>Valor</label>
+          <MoneyInput id={amountId} value={amount} onChange={setAmount} />
         </div>
         <div className="field">
-          <label>Data</label>
+          <label htmlFor={dateId}>Data</label>
           <input
+            id={dateId}
             type="date"
             className="input"
             value={date}
@@ -316,8 +332,9 @@ function EntryConfirmCard({
         </div>
       </div>
       <div className="field">
-        <label>{isTransfer ? 'De qual conta' : 'Conta ou cartão'}</label>
+        <label htmlFor={targetId}>{isTransfer ? 'De qual conta' : 'Conta ou cartão'}</label>
         <select
+          id={targetId}
           className="input"
           value={effectiveTarget}
           onChange={(e) => setTarget(e.target.value)}
@@ -342,10 +359,11 @@ function EntryConfirmCard({
       </div>
       {isTransfer && (
         <div className="field">
-          <label>Para qual conta</label>
+          <label htmlFor={toAccId}>Para qual conta</label>
           <select
+            id={toAccId}
             className="input"
-            value={toAccountId}
+            value={effectiveToAccountId}
             onChange={(e) => setToAccountId(e.target.value)}
           >
             {accList.map((a) => (
@@ -358,8 +376,9 @@ function EntryConfirmCard({
       )}
       {!isTransfer && !isSpecial && (
         <div className="field">
-          <label>Categoria</label>
+          <label htmlFor={catId}>Categoria</label>
           <select
+            id={catId}
             className="input"
             value={categoryId}
             onChange={(e) => setCategoryId(e.target.value)}

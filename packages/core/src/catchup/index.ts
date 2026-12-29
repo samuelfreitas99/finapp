@@ -16,6 +16,8 @@ export interface CatchUpAccountInput {
   initialDate: ISODate;
   lastReconciledAt: ISODate | null;
   lastActivityDate: ISODate | null;
+  lastImportedDate?: ISODate | null;
+  lastImportedAt?: ISODate | null;
   /** Quantidade de lançamentos efetivados na conta (usada para sugerir ordem: passagem antes da principal). */
   activityCount: number;
   includeInTotals: boolean;
@@ -32,6 +34,8 @@ export interface CatchUpInvoiceInput {
   paid: Cents;
   remaining: Cents;
   paymentAccountId: string | null;
+  importedItemsCount?: number;
+  lastImportedAt?: ISODate | null;
 }
 
 export interface CatchUpPlannedInput {
@@ -69,6 +73,8 @@ export interface CatchUpAccountStatus {
   balance: Cents;
   lastUpdatedAt: ISODate;
   lastReconciledAt: ISODate | null;
+  lastImportedDate: ISODate | null;
+  lastImportedAt: ISODate | null;
   daysStale: number;
   stale: boolean;
 }
@@ -80,6 +86,11 @@ export interface CatchUpOverdueMonth {
   totalIncome: Cents;
 }
 
+export interface CatchUpInvoiceStatus extends CatchUpInvoiceInput {
+  importedItemsCount: number;
+  lastImportedAt: ISODate | null;
+}
+
 export interface CatchUpSummary {
   today: ISODate;
   /** Menor número de dias desde a última atualização entre contas ativas (quanto tempo o app ficou parado). */
@@ -88,7 +99,7 @@ export interface CatchUpSummary {
   maxAccountStaleDays: number;
   /** Contas ativas ordenadas na ordem sugerida de importação (passagem/menor volume → principal). */
   accounts: CatchUpAccountStatus[];
-  unpaidInvoices: CatchUpInvoiceInput[];
+  unpaidInvoices: CatchUpInvoiceStatus[];
   cardsWithoutPaymentAccount: CatchUpCardMissingAccount[];
   overdueByMonth: CatchUpOverdueMonth[];
   overdueCount: number;
@@ -135,6 +146,8 @@ export function catchUpStatus(input: CatchUpInput): CatchUpSummary {
         balance: a.balance,
         lastUpdatedAt,
         lastReconciledAt: a.lastReconciledAt,
+        lastImportedDate: a.lastImportedDate ?? null,
+        lastImportedAt: a.lastImportedAt ?? null,
         daysStale,
         stale: daysStale >= threshold,
       };
@@ -145,8 +158,13 @@ export function catchUpStatus(input: CatchUpInput): CatchUpSummary {
   const maxAccountStaleDays =
     orderedAccounts.length > 0 ? Math.max(...orderedAccounts.map((a) => a.daysStale)) : 0;
 
-  const unpaidInvoices = [...input.unpaidInvoices]
+  const unpaidInvoices: CatchUpInvoiceStatus[] = [...input.unpaidInvoices]
     .filter((inv) => inv.remaining > 0)
+    .map((inv) => ({
+      ...inv,
+      importedItemsCount: inv.importedItemsCount ?? 0,
+      lastImportedAt: inv.lastImportedAt ?? null,
+    }))
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
   const overdue = input.overduePlanned

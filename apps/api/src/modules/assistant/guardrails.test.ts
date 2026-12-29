@@ -78,11 +78,49 @@ describe('assistant guardrails and fast-paths', () => {
       kind: 'propose_action',
       actionType: 'entry',
     });
+    expect(classifyAssistantInput('Gastei 52,90 dia 27/12 no nubank')).toEqual({
+      kind: 'propose_action',
+      actionType: 'entry',
+    });
     expect(classifyAssistantInput('Me lembre de pagar o aluguel amanhã')).toEqual({
       kind: 'propose_action',
       actionType: 'reminder',
     });
+    expect(classifyAssistantInput('Crie um lembrete')).toEqual({
+      kind: 'propose_action',
+      actionType: 'reminder',
+    });
+    expect(classifyAssistantInput('Quero lançar uma despesa')).toEqual({
+      kind: 'propose_action',
+      actionType: 'entry',
+    });
     expect(classifyAssistantInput('Quanto gastei com mercado?').kind).toBe('llm');
+    expect(classifyAssistantInput('Quero saber minhas despesas').kind).toBe('llm');
+  });
+
+  it('continues multi-turn reminder and entry flows from last assistant prompt', () => {
+    expect(
+      classifyAssistantInput(
+        'Pagar a internet dia 10',
+        'Claro! **O que deseja lembrar** e para quando?',
+      ),
+    ).toEqual({
+      kind: 'propose_action',
+      actionType: 'reminder',
+    });
+    expect(
+      classifyAssistantInput(
+        '52,90 almoço no Nubank',
+        'Entendi **R$ 52,90** em **27/12**. **Do que foi esse lançamento?**',
+      ),
+    ).toEqual({
+      kind: 'propose_action',
+      actionType: 'entry',
+    });
+    // Saudação ou cancelamento interrompem a continuação.
+    expect(
+      classifyAssistantInput('Cancela', 'Claro! **O que deseja lembrar** e para quando?').kind,
+    ).toBe('instant');
   });
 
   it('selects only relevant tools and sanitizes leaked internal names', () => {

@@ -72,6 +72,8 @@ function parseDate(text: string, today: ISODate): ISODate {
   const norm = normalizeText(text);
   if (/\banteontem\b/.test(norm)) return addDays(today, -2);
   if (/\bontem\b/.test(norm)) return addDays(today, -1);
+  if (/\bdepois de amanha\b/.test(norm)) return addDays(today, 2);
+  if (/\bamanha\b/.test(norm)) return addDays(today, 1);
   if (/\bhoje\b/.test(norm)) return today;
 
   const dmy = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(norm);
@@ -81,8 +83,7 @@ function parseDate(text: string, today: ISODate): ISODate {
     let year = Number(today.slice(0, 4));
     if (dmy[3]) year = dmy[3].length === 2 ? 2000 + Number(dmy[3]) : Number(dmy[3]);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      const clamped = clampDay(year, month, day);
-      return `${year}-${String(month).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+      return clampDay(year, month, day);
     }
   }
 
@@ -92,8 +93,7 @@ function parseDate(text: string, today: ISODate): ISODate {
     if (day >= 1 && day <= 31) {
       const year = Number(today.slice(0, 4));
       const month = Number(today.slice(5, 7));
-      const clamped = clampDay(year, month, day);
-      return `${year}-${String(month).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+      return clampDay(year, month, day);
     }
   }
 
@@ -142,6 +142,20 @@ function findCategory(
   return null;
 }
 
+function buildDiacriticInsensitivePattern(raw: string): string {
+  return raw
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/a/gi, '[aáàâãä]')
+    .replace(/e/gi, '[eéèêë]')
+    .replace(/i/gi, '[iíìîï]')
+    .replace(/o/gi, '[oóòôõö]')
+    .replace(/u/gi, '[uúùûü]')
+    .replace(/c/gi, '[cç]');
+}
+
 /**
  * Parser determinístico em português do Brasil para lançamentos por texto.
  * Exemplos: "Gastei 52,90 no mercado hoje pelo Nubank", "Emprestei 200 reais para João",
@@ -175,24 +189,30 @@ export function parseQuickEntry(text: string, ctx: QuickEntryContext): ParsedQui
   let accountId: string | null = null;
   let toAccountId: string | null = null;
   let cardId: string | null = null;
+  const matchedNames: string[] = [];
 
   if (kind === 'transfer') {
     const positions = ctx.accounts
-      .map((a) => ({ id: a.id, idx: norm.indexOf(normalizeText(a.name)) }))
+      .map((a) => ({ id: a.id, name: a.name, idx: norm.indexOf(normalizeText(a.name)) }))
       .filter((p) => p.idx >= 0)
       .sort((a, b) => a.idx - b.idx);
     accountId = positions[0]?.id ?? null;
     toAccountId = positions[1]?.id ?? null;
+    if (positions[0]) matchedNames.push(positions[0].name);
+    if (positions[1]) matchedNames.push(positions[1].name);
   } else {
     const useCard = /\b(cartao|credito|no\s+credito)\b/.test(norm);
     const matchedCard = findNamed(norm, ctx.cards);
     const matchedAcc = findNamed(norm, ctx.accounts);
     if (useCard && matchedCard) {
       cardId = matchedCard.id;
+      matchedNames.push(matchedCard.name);
     } else if (matchedAcc) {
       accountId = matchedAcc.id;
+      matchedNames.push(matchedAcc.name);
     } else if (matchedCard) {
       cardId = matchedCard.id;
+      matchedNames.push(matchedCard.name);
     }
   }
 
@@ -201,19 +221,44 @@ export function parseQuickEntry(text: string, ctx: QuickEntryContext): ParsedQui
     kind === 'expense' || kind === 'income' ? findCategory(norm, ctx.categories, catKind) : null;
   const contact = findNamed(norm, ctx.contacts);
 
-  const cleanDesc =
-    trimmed
-      .replace(/^(?:gastei|paguei|comprei|recebi|ganhei|transferi|emprestei)\s+/i, '')
-      .replace(/(?:r\$\s*)?\d{1,3}(?:\.\d{3})*(?:,\d{1,2})|\d+(?:[.,]\d{1,2})|\d+/gi, '')
-      .replace(
-        /\b(reais|real|hoje|ontem|anteontem|no|na|nos|nas|de|do|da|dos|das|pelo|pela|em|x|vezes|para|com|cartao|credito)\b/gi,
-        ' ',
-      )
-      .replace(/\s+/g, ' ')
-      .trim() || trimmed.slice(0, 60);
+  let desc = trimmed
+    .replace(
+      /^(?:por favor[, ]*)?(?:quero\s+|preciso\s+|pode\s+|poderia\s+|gostaria\s+de\s+)?(?:lan[cç]ar|registrar|anotar|adicionar|criar|crie|lan[cç]a|lance|registra|registre|anota|anote|adiciona|adicione|gastei|paguei|comprei|recebi|ganhei|transferi|emprestei)\s+/i,
+      '',
+    )
+    .replace(
+      /^(?:(?:um|uma|novo|nova)\s+)?(?:lan[cç]amento|despesa|receita|gasto|transfer[eê]ncia)\b\s*/i,
+      '',
+    )
+    // Remove expressões completas de data antes de remover números soltos.
+    .replace(/\b(?:no\s+)?(?:dia|em)\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/gi, ' ')
+    .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
+    .replace(/\b(?:no\s+)?dia\s+\d{1,2}\b/gi, ' ')
+    .replace(/(^|\s)depois\s+de\s+amanh[aã](?=\s|$|[.,;:!?])/gi, ' ')
+    .replace(/(^|\s)(?:hoje|ontem|anteontem|amanh[aã])(?=\s|$|[.,;:!?])/gi, ' ')
+    // Remove parcelas e valores monetários.
+    .replace(/\b(?:em\s+)?\d{1,2}\s*(?:x|vezes)\b/gi, ' ')
+    .replace(/(?:r\$\s*)?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})\b|\b\d+\b/gi, ' ');
+
+  for (const name of matchedNames.sort((a, b) => b.length - a.length)) {
+    const pattern = buildDiacriticInsensitivePattern(name);
+    if (pattern.length >= 3) {
+      desc = desc.replace(new RegExp(`(^|\\s)${pattern}(?=\\s|$|[.,;:!?])`, 'gi'), ' ');
+    }
+  }
+
+  const cleanDesc = desc
+    .replace(
+      /(^|\s)(?:reais|real|cart[aã]o|cr[eé]dito|no|na|nos|nas|de|do|da|dos|das|pelo|pela|pelos|pelas|em|para|com|o|a|os|as|um|uma)(?=\s|$|[.,;:!?])/gi,
+      ' ',
+    )
+    .replace(/^[.,;:!?\-–—/\s]+|[.,;:!?\-–—/\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
   const missingFields: string[] = [];
   if (!amount) missingFields.push('amount');
+  if (!cleanDesc) missingFields.push('description');
   if (kind === 'transfer' && (!accountId || !toAccountId)) missingFields.push('accounts');
   if (
     kind !== 'transfer' &&
@@ -230,7 +275,7 @@ export function parseQuickEntry(text: string, ctx: QuickEntryContext): ParsedQui
   return {
     kind,
     amount,
-    description: cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1, 80),
+    description: cleanDesc ? cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1, 80) : '',
     date,
     accountId,
     toAccountId,

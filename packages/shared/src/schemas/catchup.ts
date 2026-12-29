@@ -8,6 +8,8 @@ export const catchUpAccountSchema = z.object({
   balance: z.int(),
   lastUpdatedAt: isoDateSchema,
   lastReconciledAt: isoDateSchema.nullable(),
+  lastImportedDate: isoDateSchema.nullable().default(null),
+  lastImportedAt: isoDateSchema.nullable().default(null),
   daysStale: z.int(),
   stale: z.boolean(),
 });
@@ -23,6 +25,8 @@ export const catchUpInvoiceSchema = z.object({
   paid: z.int(),
   remaining: z.int(),
   paymentAccountId: z.uuid().nullable(),
+  importedItemsCount: z.int().default(0),
+  lastImportedAt: isoDateSchema.nullable().default(null),
 });
 
 export const catchUpPlannedSchema = z.object({

@@ -1,13 +1,16 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../app';
 import { createAuth } from '../../auth/auth';
 import { createAdminInvite } from '../../cli/create-invite';
+import { transactions } from '../../db/schema';
 import { createTempDb, testDatabaseUrl } from '../../test/temp-db';
 
 const appUrl = 'http://localhost:5174';
 
 describe.skipIf(!testDatabaseUrl)('catch-up API (integration)', () => {
   let drop: () => Promise<void>;
+  let db: Awaited<ReturnType<typeof createTempDb>>['db'];
   let app: ReturnType<typeof buildApp>;
   let cookie: string;
   let spaceId: string;
@@ -24,6 +27,7 @@ describe.skipIf(!testDatabaseUrl)('catch-up API (integration)', () => {
   beforeAll(async () => {
     const temp = await createTempDb();
     drop = temp.drop;
+    db = temp.db;
     const auth = createAuth({
       db: temp.db,
       secret: 'test-secret-test-secret-test-secret-00',
@@ -110,6 +114,26 @@ describe.skipIf(!testDatabaseUrl)('catch-up API (integration)', () => {
       description: 'Compra MP',
       cardId: card.id,
     });
+    // Marca compra do cartão e lançamento da conta como importados para validar selos no /em-dia.
+    const cardTxRows = (await api('GET', `/transactions?cardId=${card.id}`)).json().items as {
+      id: string;
+    }[];
+    if (cardTxRows[0]) {
+      await db
+        .update(transactions)
+        .set({ importKey: 'imp-card-1' })
+        .where(eq(transactions.id, cardTxRows[0].id));
+    }
+    const nuTxRows = (await api('GET', `/transactions?accountId=${nubank.id}`)).json().items as {
+      id: string;
+      date: string;
+    }[];
+    if (nuTxRows[0]) {
+      await db
+        .update(transactions)
+        .set({ importKey: 'imp-nu-1' })
+        .where(eq(transactions.id, nuTxRows[0].id));
+    }
 
     // Previstos vencidos em nov e dez + conta de luz variável em dez/2026.
     const novTx = (
@@ -156,7 +180,12 @@ describe.skipIf(!testDatabaseUrl)('catch-up API (integration)', () => {
       cardId: card.id,
       referenceMonth: '2026-12',
       remaining: 40000,
+      importedItemsCount: 1,
     });
+    expect(status1.unpaidInvoices[0].lastImportedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const nuStatus = status1.accounts.find((a: { id: string }) => a.id === nubank.id);
+    expect(nuStatus.lastImportedDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(nuStatus.lastImportedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(status1.overdueByMonth.map((m: { month: string }) => m.month)).toEqual([
       '2026-11',
       '2026-12',

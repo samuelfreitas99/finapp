@@ -81,6 +81,7 @@ export async function parseQuickEntryForSpace(
   text: string,
   t: ISODate,
   ai?: AiProvider,
+  opts?: { skipAiIfAmountKnown?: boolean },
 ): Promise<QuickEntryParseResponse> {
   const { accRows, cardRows, catRows, contactRows, ruleRows } = await loadSpaceContext(db, spaceId);
 
@@ -109,6 +110,7 @@ export async function parseQuickEntryForSpace(
   let source: 'deterministic' | 'ai' = 'deterministic';
   const needsAi =
     ai?.isEnabled() &&
+    !(opts?.skipAiIfAmountKnown && parsed.amount) &&
     (!parsed.amount ||
       ((parsed.kind === 'expense' || parsed.kind === 'income') && !parsed.categoryId));
 
