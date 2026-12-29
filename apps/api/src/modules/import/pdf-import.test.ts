@@ -165,4 +165,45 @@ describe.skipIf(!testDatabaseUrl)('PDF statement import API (15.8)', () => {
     expect(okRes.json().rows[0].description).toBe('PADARIA CENTRAL');
     expect(extractSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('inverts Mercado Pago card invoice PDF lines as expenses and detects installments', async () => {
+    aiEnabled = false;
+    const card = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceId}/cards`,
+        headers: { cookie, origin: appUrl },
+        payload: {
+          name: 'Mercado Pago',
+          limitAmount: 300000,
+          closingDay: 5,
+          dueDay: 13,
+        },
+      })
+    ).json();
+    const mpPdf = makeMinimalPdf([
+      'FATURA CARTAO MERCADO PAGO',
+      'Total da fatura R$ 70,40',
+      '15/11 MERCADOLIVRE*LOJA 2/6 R$ 45,90',
+      '18/11 UBER*TRIP R$ 24,50',
+    ]);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceId}/import/preview`,
+      headers: { cookie, origin: appUrl },
+      payload: {
+        cardId: card.id,
+        invoiceMonth: '2026-12',
+        format: 'pdf',
+        content: mpPdf,
+        invert: true,
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.rows).toHaveLength(2);
+    expect(data.rows[0].type).toBe('expense');
+    expect(data.rows[1].type).toBe('expense');
+    expect(data.rows[0].classification?.kind).toBe('card_installment');
+  });
 });

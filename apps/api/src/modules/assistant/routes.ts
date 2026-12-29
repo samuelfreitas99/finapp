@@ -1,4 +1,4 @@
-import { addYearMonths, normalizeText, yearMonthOf } from '@finapp/core';
+import { addDays, addYearMonths, normalizeText, yearMonthOf, type ISODate } from '@finapp/core';
 import {
   aiConversationDetailSchema,
   aiConversationSchema,
@@ -8,17 +8,102 @@ import {
   type AiConversation,
   type AiConversationDetail,
   type AssistantAskResponse,
+  type AssistantProposedAction,
 } from '@finapp/shared';
 import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import type { AiChatMessage } from '../../ai';
+import type { AiChatMessage, AiProvider } from '../../ai';
+import type { Db } from '../../db/client';
 import { aiConversations, aiMessages } from '../../db/schema';
 import { notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { loadUserMemories } from '../ai-memory/service';
+import { parseQuickEntryForSpace } from '../quick-entry/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { classifyAssistantInput, sanitizeAssistantReply, type FastToolIntent } from './guardrails';
 import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
+
+function parseReminderFromText(text: string, t: ISODate): AssistantProposedAction {
+  const cleaned = text
+    .trim()
+    .replace(
+      /^(por favor[, ]*)?(me\s+lembr[ea]\s+(de|para|que)?|lembrar\s+(de|para)?|cria(r)?\s+(um\s+)?lembrete\s*(de|para|:)?|adiciona(r)?\s+(um\s+)?lembrete\s*(de|para|:)?|anota(r)?\s+(um\s+)?lembrete\s*(de|para|:)?)\s*/i,
+      '',
+    )
+    .trim();
+
+  let dueDate: string | null = null;
+  const norm = normalizeText(cleaned);
+  if (/\bamanha\b/.test(norm)) {
+    dueDate = addDays(t, 1);
+  } else if (/\bhoje\b/.test(norm)) {
+    dueDate = t;
+  } else {
+    const dmy = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/.exec(cleaned);
+    if (dmy?.[1] && dmy[2]) {
+      const day = String(Number(dmy[1])).padStart(2, '0');
+      const month = String(Number(dmy[2])).padStart(2, '0');
+      const year = dmy[3] ? (dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]) : t.slice(0, 4);
+      dueDate = `${year}-${month}-${day}`;
+    }
+  }
+
+  const title = cleaned
+    .replace(/\b(amanh[aã]|hoje)\b/gi, '')
+    .replace(/\s+(em|no dia|dia)\s+\d{1,2}\/\d{1,2}(?:\/\d{2,4})?/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[.,;:]+$/, '')
+    .trim();
+
+  return {
+    type: 'create_reminder',
+    title: (title || cleaned || text.trim()).slice(0, 200),
+    dueAt: dueDate ? `${dueDate}T09:00:00-03:00` : null,
+    repeat: 'none',
+  };
+}
+
+async function buildProposedActionReply(
+  actionType: 'entry' | 'reminder',
+  message: string,
+  ctx: { db: Db; spaceId: string; today: ISODate; ai?: AiProvider },
+): Promise<{ reply: string; proposedAction: AssistantProposedAction | null }> {
+  if (actionType === 'reminder') {
+    const reminder = parseReminderFromText(message, ctx.today);
+    return {
+      reply:
+        'Preparei este lembrete. Confira os dados abaixo e clique em **Criar lembrete** para salvar:',
+      proposedAction: reminder,
+    };
+  }
+
+  const { parsed } = await parseQuickEntryForSpace(ctx.db, ctx.spaceId, message, ctx.today, ctx.ai);
+  if (parsed.kind === 'loan_given' || parsed.kind === 'loan_received') {
+    const label = parsed.kind === 'loan_given' ? 'empréstimo concedido' : 'empréstimo recebido';
+    return {
+      reply: `Identifiquei como **${label}**. Cadastre em **Dívidas e empréstimos** para controlar corretamente o saldo e a devolução.`,
+      proposedAction: null,
+    };
+  }
+
+  return {
+    reply:
+      'Preparei o lançamento abaixo. Confira ou ajuste os campos e clique em **Confirmar e salvar**:',
+    proposedAction: {
+      type: 'create_entry',
+      kind: parsed.kind,
+      amount: parsed.amount,
+      description: parsed.description,
+      date: parsed.date,
+      accountId: parsed.accountId,
+      toAccountId: parsed.toAccountId,
+      cardId: parsed.cardId,
+      categoryId: parsed.categoryId,
+      installments: parsed.installments,
+      missingFields: parsed.missingFields,
+    },
+  };
+}
 
 const MAX_TOOL_ROUNDS = 4;
 
@@ -443,6 +528,25 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       });
     }
 
+    // Ações propostas (lançamento ou lembrete): retorna apenas card de confirmação, nunca grava no banco.
+    if (classified.kind === 'propose_action') {
+      const action = await buildProposedActionReply(classified.actionType, body.message, {
+        db,
+        spaceId,
+        today: t,
+        ...(ai ? { ai } : {}),
+      });
+      await persistTurn('ai', action.reply, []);
+      return assistantAskResponseSchema.parse({
+        mode: 'ai',
+        reply: action.reply,
+        toolsUsed: [],
+        generatedAt,
+        proposedAction: action.proposedAction,
+        ...(conversationId ? { conversationId } : {}),
+      });
+    }
+
     // Atalhos determinísticos para perguntas frequentes com dados reais do banco.
     if (classified.kind === 'fast_tool') {
       const fast = await formatFastToolReply(classified.intent, { db, spaceId, today: t });
@@ -478,7 +582,8 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           `2. Use as ferramentas para consultar dados reais antes de citar valores; nunca invente números.\n` +
           `3. Diferencie valores confirmados de previstos/estimados.\n` +
           `4. Você é somente leitura: nunca diga que criou, editou ou excluiu dados.\n` +
-          `5. Nunca mencione nomes de modelos, servidores, SQL ou nomes internos de ferramentas.` +
+          `5. Nunca mencione nomes de modelos, servidores, SQL ou nomes internos de ferramentas.\n` +
+          `6. Escreva exclusivamente em português do Brasil correto (sem espanholismos nem palavras em outro idioma) e preserve exatamente a grafia dos nomes, comidas e termos usados pelo usuário.` +
           memoryBlock,
       },
       ...historyToSend,
@@ -633,6 +738,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       mode: 'ai' | 'disabled' | 'unavailable',
       text: string,
       toolsUsed: string[],
+      proposedAction: AssistantProposedAction | null = null,
     ) => {
       await persistTurn(mode, text, toolsUsed);
       sendEvent('done', {
@@ -641,6 +747,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         reply: text,
         toolsUsed,
         generatedAt,
+        ...(proposedAction ? { proposedAction } : {}),
       });
       if (!reply.raw.writableEnded) reply.raw.end();
     };
@@ -664,6 +771,19 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       ) {
         sendEvent('delta', { text: classified.reply });
         await finish('ai', classified.reply, []);
+        return;
+      }
+
+      if (classified.kind === 'propose_action') {
+        sendEvent('status', { phase: 'consulting', label: 'Preparando formulário…' });
+        const action = await buildProposedActionReply(classified.actionType, body.message, {
+          db,
+          spaceId,
+          today: t,
+          ...(ai ? { ai } : {}),
+        });
+        sendEvent('delta', { text: action.reply });
+        await finish('ai', action.reply, [], action.proposedAction);
         return;
       }
 
@@ -719,7 +839,8 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
             `1. Responda APENAS sobre finanças pessoais deste usuário no FinApp usando somente os dados abaixo.\n` +
             `2. Nunca invente valores. Diferencie confirmados de previstos/estimados.\n` +
             `3. Você é somente leitura: nunca diga que criou, editou ou excluiu dados.\n` +
-            `4. Nunca mencione nomes de modelos, servidores, SQL ou ferramentas internas.\n\n` +
+            `4. Nunca mencione nomes de modelos, servidores, SQL ou ferramentas internas.\n` +
+            `5. Escreva exclusivamente em português do Brasil correto (sem espanholismos nem palavras em outro idioma) e preserve exatamente a grafia dos nomes, comidas e termos usados pelo usuário.\n\n` +
             `DADOS DO USUÁRIO:\n${contextBlock}` +
             memoryBlock,
         },

@@ -52,6 +52,10 @@ describe('parseBrazilianPdfStatement (15.8)', () => {
       { date: '2026-11-15', description: 'MERCADOLIVRE*LOJA 2/6', amount: 4590, fitId: null },
       { date: '2026-11-18', description: 'UBER*TRIP', amount: 2450, fitId: null },
     ]);
+
+    // Com invert: true (fatura de cartão), compras viram valores negativos (despesas).
+    const inverted = parseBrazilianPdfStatement(mp, 2026, { invert: true });
+    expect(inverted.entries.map((e) => e.amount)).toEqual([-4590, -2450]);
   });
 
   it('ignores unknown layouts cleanly returning empty array so AI fallback can trigger', () => {

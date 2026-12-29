@@ -1,4 +1,4 @@
-import { matchCategoryRule, normalizeText, parseQuickEntry } from '@finapp/core';
+import { matchCategoryRule, normalizeText, parseQuickEntry, type ISODate } from '@finapp/core';
 import {
   quickEntryImageBodySchema,
   quickEntryParseBodySchema,
@@ -7,6 +7,7 @@ import {
 } from '@finapp/shared';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import type { AiProvider } from '../../ai';
 import type { Db } from '../../db/client';
 import { accounts, categories, categoryRules, contacts, creditCards } from '../../db/schema';
 import { badRequest } from '../../http/errors';
@@ -71,6 +72,90 @@ async function loadSpaceContext(db: Db, spaceId: string) {
 }
 
 /**
+ * Interpreta um texto de lançamento financeiro para o espaço autenticado:
+ * determinístico primeiro + IA apenas como reserva. Nunca grava no banco.
+ */
+export async function parseQuickEntryForSpace(
+  db: Db,
+  spaceId: string,
+  text: string,
+  t: ISODate,
+  ai?: AiProvider,
+): Promise<QuickEntryParseResponse> {
+  const { accRows, cardRows, catRows, contactRows, ruleRows } = await loadSpaceContext(db, spaceId);
+
+  let parsed = parseQuickEntry(text, {
+    today: t,
+    accounts: accRows,
+    cards: cardRows,
+    categories: catRows,
+    contacts: contactRows,
+  });
+
+  if (!parsed.categoryId && (parsed.kind === 'expense' || parsed.kind === 'income')) {
+    const ruleMatch = matchCategoryRule(text, ruleRows);
+    if (ruleMatch) {
+      const matchedCat = catRows.find((c) => c.id === ruleMatch.categoryId);
+      if (matchedCat && matchedCat.kind === parsed.kind) {
+        parsed = {
+          ...parsed,
+          categoryId: matchedCat.id,
+          missingFields: parsed.missingFields.filter((f) => f !== 'category'),
+        };
+      }
+    }
+  }
+
+  let source: 'deterministic' | 'ai' = 'deterministic';
+  const needsAi =
+    ai?.isEnabled() &&
+    (!parsed.amount ||
+      ((parsed.kind === 'expense' || parsed.kind === 'income') && !parsed.categoryId));
+
+  if (needsAi && ai) {
+    const aiRes = await ai.parseQuickEntry(text, {
+      today: t,
+      accounts: accRows.map((a) => a.name),
+      cards: cardRows.map((c) => c.name),
+      categories: catRows.map((c) => c.name),
+      contacts: contactRows.map((c) => c.name),
+    });
+    if (aiRes) {
+      source = 'ai';
+      const accId = parsed.accountId ?? findByNameHint(accRows, aiRes.accountHint);
+      const toAccId = parsed.toAccountId ?? findByNameHint(accRows, aiRes.toAccountHint);
+      const cId = parsed.cardId ?? findByNameHint(cardRows, aiRes.cardHint);
+      const catId = parsed.categoryId ?? findByNameHint(catRows, aiRes.categoryHint);
+      const ctId = parsed.contactId ?? findByNameHint(contactRows, aiRes.contactHint);
+      const nextKind = parsed.amount ? parsed.kind : aiRes.kind;
+      const nextAmount = parsed.amount ?? aiRes.amountCents ?? null;
+      const nextMissing: string[] = [];
+      if (!nextAmount) nextMissing.push('amount');
+      if (nextKind === 'transfer' && (!accId || !toAccId)) nextMissing.push('accounts');
+      if ((nextKind === 'expense' || nextKind === 'income') && !catId) {
+        nextMissing.push('category');
+      }
+      parsed = {
+        kind: nextKind,
+        amount: nextAmount,
+        description: aiRes.description?.trim() || parsed.description,
+        date: aiRes.date ?? parsed.date,
+        accountId: accId,
+        toAccountId: toAccId,
+        cardId: cId,
+        categoryId: catId,
+        contactId: ctId,
+        installments: parsed.installments ?? aiRes.installments ?? null,
+        missingFields: nextMissing,
+        confidence: Math.max(parsed.confidence, aiRes.confidence),
+      };
+    }
+  }
+
+  return quickEntryParseResponseSchema.parse({ source, parsed });
+}
+
+/**
  * Lançamento por linguagem natural (15.6) e leitura de comprovantes por imagem (18.3).
  * 1) Parser determinístico em `packages/core` + regras de categoria (texto).
  * 2) IA local apenas como reserva (texto) ou OCR/visão local (imagem).
@@ -80,81 +165,7 @@ export function quickEntryRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
   app.post('/quick-entry/parse', async (request): Promise<QuickEntryParseResponse> => {
     const spaceId = spaceIdOf(request);
     const body = quickEntryParseBodySchema.parse(request.body ?? {});
-    const { accRows, cardRows, catRows, contactRows, ruleRows } = await loadSpaceContext(
-      db,
-      spaceId,
-    );
-
-    const t = today();
-    let parsed = parseQuickEntry(body.text, {
-      today: t,
-      accounts: accRows,
-      cards: cardRows,
-      categories: catRows,
-      contacts: contactRows,
-    });
-
-    if (!parsed.categoryId && (parsed.kind === 'expense' || parsed.kind === 'income')) {
-      const ruleMatch = matchCategoryRule(body.text, ruleRows);
-      if (ruleMatch) {
-        const matchedCat = catRows.find((c) => c.id === ruleMatch.categoryId);
-        if (matchedCat && matchedCat.kind === parsed.kind) {
-          parsed = {
-            ...parsed,
-            categoryId: matchedCat.id,
-            missingFields: parsed.missingFields.filter((f) => f !== 'category'),
-          };
-        }
-      }
-    }
-
-    let source: 'deterministic' | 'ai' = 'deterministic';
-    const needsAi =
-      ai?.isEnabled() &&
-      (!parsed.amount ||
-        ((parsed.kind === 'expense' || parsed.kind === 'income') && !parsed.categoryId));
-
-    if (needsAi && ai) {
-      const aiRes = await ai.parseQuickEntry(body.text, {
-        today: t,
-        accounts: accRows.map((a) => a.name),
-        cards: cardRows.map((c) => c.name),
-        categories: catRows.map((c) => c.name),
-        contacts: contactRows.map((c) => c.name),
-      });
-      if (aiRes) {
-        source = 'ai';
-        const accId = parsed.accountId ?? findByNameHint(accRows, aiRes.accountHint);
-        const toAccId = parsed.toAccountId ?? findByNameHint(accRows, aiRes.toAccountHint);
-        const cId = parsed.cardId ?? findByNameHint(cardRows, aiRes.cardHint);
-        const catId = parsed.categoryId ?? findByNameHint(catRows, aiRes.categoryHint);
-        const ctId = parsed.contactId ?? findByNameHint(contactRows, aiRes.contactHint);
-        const nextKind = parsed.amount ? parsed.kind : aiRes.kind;
-        const nextAmount = parsed.amount ?? aiRes.amountCents ?? null;
-        const nextMissing: string[] = [];
-        if (!nextAmount) nextMissing.push('amount');
-        if (nextKind === 'transfer' && (!accId || !toAccId)) nextMissing.push('accounts');
-        if ((nextKind === 'expense' || nextKind === 'income') && !catId) {
-          nextMissing.push('category');
-        }
-        parsed = {
-          kind: nextKind,
-          amount: nextAmount,
-          description: aiRes.description?.trim() || parsed.description,
-          date: aiRes.date ?? parsed.date,
-          accountId: accId,
-          toAccountId: toAccId,
-          cardId: cId,
-          categoryId: catId,
-          contactId: ctId,
-          installments: parsed.installments ?? aiRes.installments ?? null,
-          missingFields: nextMissing,
-          confidence: Math.max(parsed.confidence, aiRes.confidence),
-        };
-      }
-    }
-
-    return quickEntryParseResponseSchema.parse({ source, parsed });
+    return parseQuickEntryForSpace(db, spaceId, body.text, today(), ai);
   });
 
   app.post(

@@ -306,4 +306,56 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     });
     expect(cross.statusCode).toBe(404);
   });
+
+  it('proposes create_entry and create_reminder actions without writing to DB', async () => {
+    aiEnabled = true;
+    const txsBefore = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/transactions`,
+        headers: { cookie: cookieA },
+      })
+    ).json().items.length;
+
+    const entryRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Gastei 52,90 no mercado hoje pelo Nubank A' },
+    });
+    expect(entryRes.statusCode).toBe(200);
+    const entryData = entryRes.json();
+    expect(entryData.proposedAction?.type).toBe('create_entry');
+    expect(entryData.proposedAction?.amount).toBe(5290);
+
+    const remRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Me lembre de pagar o aluguel amanhã' },
+    });
+    expect(remRes.statusCode).toBe(200);
+    const remData = remRes.json();
+    expect(remData.proposedAction?.type).toBe('create_reminder');
+    expect(remData.proposedAction?.title.toLowerCase()).toContain('pagar o aluguel');
+    expect(remData.proposedAction?.dueAt).toBe('2026-12-21T09:00:00-03:00');
+
+    // Garante que nenhuma transação nem lembrete foi gravado automaticamente.
+    const txsAfter = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/transactions`,
+        headers: { cookie: cookieA },
+      })
+    ).json().items.length;
+    const remsAfter = (
+      await app.inject({
+        method: 'GET',
+        url: '/api/reminders',
+        headers: { cookie: cookieA },
+      })
+    ).json().items;
+    expect(txsAfter).toBe(txsBefore);
+    expect(remsAfter).toHaveLength(0);
+  });
 });
