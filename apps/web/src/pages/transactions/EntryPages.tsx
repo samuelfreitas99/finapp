@@ -1,4 +1,5 @@
 import type { Transaction, TransactionList } from '@finapp/shared';
+import { useState } from 'react';
 import { api, spacePath } from '../../lib/api';
 import { enqueueEntry, isOffline } from '../../lib/offline-queue';
 import { Landmark, Trash2 } from 'lucide-react';
@@ -13,6 +14,7 @@ import {
   useAccounts,
   useCards,
   useCategories,
+  useConvertToTransfer,
   useCreatePlan,
   useCreateTransaction,
   useCreateTransfer,
@@ -271,6 +273,73 @@ function kindOf(t: Transaction): EntryKind {
   return 'transfer';
 }
 
+function ConvertToTransferCard({
+  transactionId,
+  type,
+  accountId,
+  accounts,
+}: {
+  transactionId: string;
+  type: 'income' | 'expense';
+  accountId: string;
+  accounts: { id: string; name: string }[];
+}) {
+  const others = accounts.filter((a) => a.id !== accountId);
+  const [counterpart, setCounterpart] = useState(others[0]?.id ?? '');
+  const convert = useConvertToTransfer(transactionId);
+  const toast = useToast();
+  const navigate = useNavigate();
+  if (others.length === 0) return null;
+  return (
+    <details className="card card--pad entry__more">
+      <summary>Converter em transferência entre contas</summary>
+      <div className="form">
+        <p className="muted">
+          Use se este lançamento foi um Pix ou TED entre suas próprias contas (remove dos relatórios
+          de gasto/receita e cria o par na outra conta).
+        </p>
+        {convert.isError && (
+          <p className="alert alert--error" role="alert">
+            {errorText(convert.error)}
+          </p>
+        )}
+        <div className="field">
+          <label htmlFor="conv-transfer-acc">
+            {type === 'expense' ? 'Transferência para' : 'Transferência de'}
+          </label>
+          <select
+            id="conv-transfer-acc"
+            className="input"
+            value={counterpart}
+            onChange={(e) => setCounterpart(e.target.value)}
+          >
+            {others.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          className="btn"
+          disabled={!counterpart || convert.isPending}
+          onClick={() =>
+            convert.mutate(counterpart, {
+              onSuccess: () => {
+                toast({ text: 'Convertido em transferência.' });
+                navigate('/lancamentos');
+              },
+            })
+          }
+        >
+          {convert.isPending ? 'Convertendo…' : 'Converter em transferência'}
+        </button>
+      </div>
+    </details>
+  );
+}
+
 export function EditEntryPage() {
   const { id = '' } = useParams();
   const tx = useTransaction(id);
@@ -457,6 +526,19 @@ export function EditEntryPage() {
       {t.type === 'expense' && !isTransfer && (
         <CoupleSplit transactionId={t.id} amount={t.amount} />
       )}
+      {!isTransfer &&
+        !isCardItem &&
+        !t.debtInstallmentId &&
+        !t.invoicePaymentId &&
+        t.accountId &&
+        (t.type === 'income' || t.type === 'expense') && (
+          <ConvertToTransferCard
+            transactionId={t.id}
+            type={t.type}
+            accountId={t.accountId}
+            accounts={accounts.data ?? []}
+          />
+        )}
       {!isTransfer && <Attachments transactionId={t.id} />}
       {deleteButton}
     </>

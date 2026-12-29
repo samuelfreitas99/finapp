@@ -22,6 +22,7 @@ import {
 } from '@finapp/shared';
 import { and, asc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import { uuidv7 } from 'uuidv7';
 import {
   accounts,
   categories,
@@ -34,11 +35,12 @@ import {
 } from '../../db/schema';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
-import { findAccount } from '../accounts/service';
+import { accountForEntry, findAccount } from '../accounts/service';
 import { cardForEntry, ensureInvoice } from '../cards/service';
 import { findCategory, systemCategoryId } from '../categories/routes';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
+import { transferLegs } from '../transactions/service';
 
 const BODY_LIMIT = 3 * 1024 * 1024;
 /** Janela de busca de lançamentos existentes (o previsto pode estar até 10 dias longe). */
@@ -138,7 +140,12 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
               and(
                 where,
                 isNull(transactions.deletedAt),
-                inArray(transactions.type, ['income', 'expense']),
+                inArray(
+                  transactions.type,
+                  target.kind === 'account'
+                    ? ['income', 'expense', 'transfer_in', 'transfer_out']
+                    : ['income', 'expense'],
+                ),
               ),
             );
       // Chaves já importadas, inclusive de lançamentos excluídos: o que foi apagado não volta.
@@ -171,7 +178,7 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           .map((e) => ({
             id: e.id,
             date: e.date,
-            amount: e.type === 'income' ? e.amount : -e.amount,
+            amount: e.type === 'income' || e.type === 'transfer_in' ? e.amount : -e.amount,
             status: e.status as 'planned' | 'settled',
             // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
             estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
@@ -336,6 +343,15 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       kindOf.set(id, c.kind);
     }
     for (const item of body.items) {
+      if (item.transferAccountId) {
+        if (target.kind !== 'account') {
+          throw badRequest('invalid_transfer', 'Transferência só vale para extrato de conta.');
+        }
+        if (item.transferAccountId === target.account.id) {
+          throw badRequest('invalid_transfer', 'A conta de destino deve ser diferente da origem.');
+        }
+        await accountForEntry(db, spaceId, item.transferAccountId, item.date);
+      }
       if (item.categoryId && kindOf.get(item.categoryId) !== item.type) {
         throw badRequest(
           'category_kind_mismatch',
@@ -391,33 +407,59 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
               target.kind === 'account'
                 ? eq(transactions.accountId, target.account.id)
                 : eq(transactions.invoiceId, invoiceId as string),
-              eq(transactions.type, item.type),
+              inArray(
+                transactions.type,
+                item.type === 'income' ? ['income', 'transfer_in'] : ['expense', 'transfer_out'],
+              ),
               isNull(transactions.deletedAt),
             ),
           );
         if (!row) return;
         if (row.status === 'planned') {
-          await tx
-            .update(transactions)
-            .set({
-              status: 'settled',
-              settledAt: now,
-              estimated: false,
-              amount: item.amount,
-              date: item.date,
-              importKey: item.importKey,
-              ...(row.categoryId ? {} : { categoryId: item.categoryId ?? null }),
-            })
-            .where(eq(transactions.id, row.id));
-          if (row.debtInstallmentId) {
-            await recordInstallmentPayment(tx, {
-              installmentId: row.debtInstallmentId,
-              amount: item.amount,
-              date: item.date,
-              transactionId: row.id,
-              today: t,
-              userId,
-            });
+          if (row.transferId) {
+            const legs = await transferLegs(tx, spaceId, row.transferId);
+            await tx
+              .update(transactions)
+              .set({
+                status: 'settled',
+                settledAt: now,
+                estimated: false,
+                amount: item.amount,
+                date: item.date,
+              })
+              .where(
+                inArray(
+                  transactions.id,
+                  legs.map((l) => l.id),
+                ),
+              );
+            await tx
+              .update(transactions)
+              .set({ importKey: item.importKey })
+              .where(eq(transactions.id, row.id));
+          } else {
+            await tx
+              .update(transactions)
+              .set({
+                status: 'settled',
+                settledAt: now,
+                estimated: false,
+                amount: item.amount,
+                date: item.date,
+                importKey: item.importKey,
+                ...(row.categoryId ? {} : { categoryId: item.categoryId ?? null }),
+              })
+              .where(eq(transactions.id, row.id));
+            if (row.debtInstallmentId) {
+              await recordInstallmentPayment(tx, {
+                installmentId: row.debtInstallmentId,
+                amount: item.amount,
+                date: item.date,
+                transactionId: row.id,
+                today: t,
+                userId,
+              });
+            }
           }
           confirmed++;
         } else if (row.status === 'settled' && !row.importKey) {
@@ -431,9 +473,64 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
     }
 
     const toCreate = usable.filter((i) => !i.matchId);
+    const transferItems = toCreate.filter((i) => target.kind === 'account' && i.transferAccountId);
+    const regularItems = toCreate.filter(
+      (i) => !(target.kind === 'account' && i.transferAccountId),
+    );
     let created = 0;
-    for (let start = 0; start < toCreate.length; start += 200) {
-      const chunk = toCreate.slice(start, start + 200);
+
+    if (transferItems.length && target.kind === 'account') {
+      const transferCatId = await systemCategoryId(db, spaceId, 'transfer');
+      for (const item of transferItems) {
+        const counterpartId = item.transferAccountId as string;
+        const inserted = await db.transaction(async (tx) => {
+          const [existsKey] = await tx
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.accountId, target.account.id),
+                eq(transactions.importKey, item.importKey),
+              ),
+            )
+            .limit(1);
+          if (existsKey) return false;
+          const transferId = uuidv7();
+          const outAccount = item.type === 'expense' ? target.account.id : counterpartId;
+          const inAccount = item.type === 'expense' ? counterpartId : target.account.id;
+          const common = {
+            spaceId,
+            createdBy: userId,
+            status: 'settled' as const,
+            amount: item.amount,
+            date: item.date,
+            description: item.description,
+            categoryId: transferCatId,
+            transferId,
+            settledAt: now,
+          };
+          await tx.insert(transactions).values([
+            {
+              ...common,
+              type: 'transfer_out' as const,
+              accountId: outAccount,
+              importKey: outAccount === target.account.id ? item.importKey : null,
+            },
+            {
+              ...common,
+              type: 'transfer_in' as const,
+              accountId: inAccount,
+              importKey: inAccount === target.account.id ? item.importKey : null,
+            },
+          ]);
+          return true;
+        });
+        if (inserted) created++;
+      }
+    }
+
+    for (let start = 0; start < regularItems.length; start += 200) {
+      const chunk = regularItems.slice(start, start + 200);
       const inserted = await db
         .insert(transactions)
         .values(
@@ -461,7 +558,13 @@ export function importRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
 
     let rulesCreated = 0;
     for (const item of body.items) {
-      if (!item.saveRule || !item.categoryId || item.categoryId === invoicePayCatId) continue;
+      if (
+        !item.saveRule ||
+        !item.categoryId ||
+        item.categoryId === invoicePayCatId ||
+        item.transferAccountId
+      )
+        continue;
       const pattern = suggestRulePattern(item.description);
       if (pattern.length < 2) continue;
       const rule = await db

@@ -487,4 +487,98 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     });
     expect(pre.rows[2].classification).toMatchObject({ kind: 'regular' });
   });
+
+  it('imports Nubank -> Caixa as one transfer pair, reconciles Caixa statement without duplicates, and converts old entries (12.2)', async () => {
+    const nubank = (
+      await api('POST', '/accounts', {
+        name: 'Nubank T',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-10-01',
+        bankCode: '0260',
+      })
+    ).json();
+    const caixa = (
+      await api('POST', '/accounts', {
+        name: 'Caixa T',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-10-01',
+        bankCode: '0104',
+      })
+    ).json();
+
+    // 1) Extrato do Nubank: saída de R$ 483,63 para a própria conta Caixa.
+    const nuCsv = [
+      'Data;Descrição;Valor',
+      '09/10/2026;Transferência enviada pelo Pix - FULANO FREITAS SILVA - •••.111.222-•• - CAIXA (0104);-483,63',
+    ].join('\n');
+    const nuPre = (
+      await api('POST', '/import/preview', { accountId: nubank.id, format: 'csv', content: nuCsv })
+    ).json();
+    expect(nuPre.rows[0].classification).toMatchObject({
+      kind: 'own_transfer',
+      targetAccountId: caixa.id,
+    });
+    const nuCommit = (
+      await api('POST', '/import/commit', {
+        accountId: nubank.id,
+        items: [{ ...nuPre.rows[0], transferAccountId: caixa.id }],
+      })
+    ).json();
+    expect(nuCommit).toMatchObject({ created: 1, linked: 0, confirmed: 0 });
+    expect((await api('GET', `/accounts/${nubank.id}`)).json().balance).toBe(100000 - 48363);
+    expect((await api('GET', `/accounts/${caixa.id}`)).json().balance).toBe(48363);
+
+    // 2) Extrato da Caixa: entrada do mesmo R$ 483,63 casa com a perna já criada (não duplica).
+    const caixaCsv = [
+      'Data;Descrição;Valor',
+      '09/10/2026;PIX RECEBIDO FULANO FREITAS SILVA;483,63',
+    ].join('\n');
+    const caixaPre = (
+      await api('POST', '/import/preview', {
+        accountId: caixa.id,
+        format: 'csv',
+        content: caixaCsv,
+      })
+    ).json();
+    expect(caixaPre.rows[0].match).toMatchObject({ kind: 'settled', amount: 48363 });
+    const caixaCommit = (
+      await api('POST', '/import/commit', {
+        accountId: caixa.id,
+        items: [{ ...caixaPre.rows[0], matchId: caixaPre.rows[0].match.id }],
+      })
+    ).json();
+    expect(caixaCommit).toMatchObject({ created: 0, linked: 1, confirmed: 0 });
+
+    // Saldo inalterado e zero receitas/despesas criadas.
+    expect((await api('GET', `/accounts/${caixa.id}`)).json().balance).toBe(48363);
+    const caixaTxs = (await api('GET', `/transactions?accountId=${caixa.id}`)).json().items;
+    expect(caixaTxs).toHaveLength(1);
+    expect(caixaTxs[0].type).toBe('transfer_in');
+
+    // 3) Converter lançamento antigo (ex.: Pix importado como receita) em transferência.
+    const oldIncome = (
+      await api('POST', '/transactions', {
+        type: 'income',
+        amount: 10000,
+        date: '2026-10-03',
+        description: 'Pix antigo do PagBank',
+        accountId: nubank.id,
+      })
+    ).json();
+    const converted = await api('POST', `/transactions/${oldIncome.id}/convert-transfer`, {
+      counterpartAccountId: caixa.id,
+    });
+    expect(converted.statusCode).toBe(200);
+    expect(converted.json().items.map((t: { type: string }) => t.type)).toEqual([
+      'transfer_in',
+      'transfer_out',
+    ]);
+    // Saldo Nubank não muda (já tinha +10000); Caixa perde 10000.
+    expect((await api('GET', `/accounts/${nubank.id}`)).json().balance).toBe(
+      100000 - 48363 + 10000,
+    );
+    expect((await api('GET', `/accounts/${caixa.id}`)).json().balance).toBe(48363 - 10000);
+  });
 });

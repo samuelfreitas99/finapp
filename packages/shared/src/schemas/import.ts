@@ -131,6 +131,8 @@ export const importCommitBodySchema = z
           saveRule: z.boolean().default(false),
           /** Lançamento existente que é este item (ver `match` na prévia): não cria outro. */
           matchId: z.uuid().nullish(),
+          /** Conta destino/origem quando a linha entra como transferência entre contas próprias (12.2). */
+          transferAccountId: z.uuid().nullish(),
         }),
       )
       .min(1)

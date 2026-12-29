@@ -2,6 +2,7 @@ import { addYearMonths, suggestRulePattern } from '@finapp/core';
 import type { ImportPreview, ImportRow } from '@finapp/shared';
 import { FileUp, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
 import { monthLabel } from '../../lib/dates';
@@ -22,6 +23,8 @@ interface Line extends ImportRow {
   selected: boolean;
   chosenCategory: string;
   saveRule: boolean;
+  treatAsTransfer: boolean;
+  transferAccountId: string;
 }
 
 const DUP_TEXT = {
@@ -168,14 +171,20 @@ export function ImportPage() {
         onSuccess: (data) => {
           setCounts(data.counts);
           setLines(
-            data.rows.map((r) => ({
-              ...r,
-              // Item que casou com um lançamento já vem marcado: confirma ou liga, não duplica.
-              // Na fatura do cartão, a linha de pagamento fica de fora; na conta, entra como técnica.
-              selected: !r.duplicate && !r.beforeInitialDate && !(isCard && r.invoicePayment),
-              chosenCategory: r.categoryId ?? '',
-              saveRule: false,
-            })),
+            data.rows.map((r) => {
+              const isOwnTransfer =
+                !isCard && !r.match && r.classification?.kind === 'own_transfer';
+              return {
+                ...r,
+                // Item que casou com um lançamento já vem marcado: confirma ou liga, não duplica.
+                // Na fatura do cartão, a linha de pagamento fica de fora; na conta, entra como técnica.
+                selected: !r.duplicate && !r.beforeInitialDate && !(isCard && r.invoicePayment),
+                chosenCategory: r.categoryId ?? '',
+                saveRule: false,
+                treatAsTransfer: isOwnTransfer,
+                transferAccountId: isOwnTransfer ? (r.classification?.targetAccountId ?? '') : '',
+              };
+            }),
           );
         },
         onError: () => setLines(null),
@@ -197,6 +206,14 @@ export function ImportPage() {
   };
 
   const chosen = useMemo(() => (lines ?? []).filter((l) => l.selected), [lines]);
+  const missingTransferTarget = useMemo(
+    () => chosen.some((l) => !l.match && l.treatAsTransfer && !l.transferAccountId),
+    [chosen],
+  );
+  const otherAccounts = useMemo(
+    () => (accounts.data ?? []).filter((a) => a.id !== targetId),
+    [accounts.data, targetId],
+  );
   const totals = useMemo(() => {
     let inc = 0;
     let exp = 0;
@@ -225,9 +242,11 @@ export function ImportPage() {
           amount: l.amount,
           description: l.description.slice(0, 300),
           importKey: l.importKey,
-          categoryId: l.chosenCategory || null,
-          saveRule: l.saveRule && l.chosenCategory !== '',
+          categoryId: l.treatAsTransfer ? null : l.chosenCategory || null,
+          saveRule: !l.treatAsTransfer && l.saveRule && l.chosenCategory !== '',
           matchId: l.match?.id ?? null,
+          transferAccountId:
+            !l.match && l.treatAsTransfer && l.transferAccountId ? l.transferAccountId : null,
         })),
         ...(isCard ? {} : { extendStart }),
       },
@@ -474,7 +493,42 @@ export function ImportPage() {
                     </button>
                   </div>
                 )}
-                {l.selected && !l.match && (
+                {l.selected && !l.match && l.treatAsTransfer && !isCard && (
+                  <div className="import-line__cat stack">
+                    <select
+                      className="input"
+                      aria-label={`Conta da transferência de ${l.description}`}
+                      value={l.transferAccountId}
+                      onChange={(e) => update(i, { transferAccountId: e.target.value })}
+                    >
+                      <option value="">
+                        {l.type === 'expense'
+                          ? 'Transferência para qual conta?'
+                          : 'Transferência de qual conta?'}
+                      </option>
+                      {otherAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          Transferência {l.type === 'expense' ? 'para' : 'de'} {a.name}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="form-actions">
+                      {!l.transferAccountId && (
+                        <Link to="/contas/nova" className="btn btn--ghost">
+                          Cadastrar conta
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        onClick={() => update(i, { treatAsTransfer: false, transferAccountId: '' })}
+                      >
+                        Tratar como {l.type === 'expense' ? 'despesa' : 'receita'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {l.selected && !l.match && (!l.treatAsTransfer || isCard) && (
                   <div className="import-line__cat">
                     <select
                       className="input"
@@ -506,6 +560,22 @@ export function ImportPage() {
                         </span>
                       </label>
                     )}
+                    {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        onClick={() =>
+                          update(i, {
+                            treatAsTransfer: true,
+                            transferAccountId:
+                              l.classification?.targetAccountId ?? otherAccounts[0]?.id ?? '',
+                            saveRule: false,
+                          })
+                        }
+                      >
+                        É transferência entre minhas contas
+                      </button>
+                    )}
                   </div>
                 )}
               </li>
@@ -516,10 +586,16 @@ export function ImportPage() {
               {chosen.length} {chosen.length === 1 ? 'selecionado' : 'selecionados'} · entradas{' '}
               {money(totals.inc, hidden)} · saídas {money(totals.exp, hidden)}
             </span>
+            {missingTransferTarget && (
+              <p className="muted expense" role="status">
+                Escolha a conta de destino/origem nas transferências marcadas ou clique em
+                &quot;Tratar como despesa/receita&quot;.
+              </p>
+            )}
             <button
               type="button"
               className="btn btn--primary btn--block"
-              disabled={chosen.length === 0 || commit.isPending}
+              disabled={chosen.length === 0 || missingTransferTarget || commit.isPending}
               onClick={submit}
             >
               {commit.isPending ? 'Importando…' : `Importar ${chosen.length}`}

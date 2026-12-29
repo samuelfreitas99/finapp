@@ -88,6 +88,12 @@ export const createTransferBodySchema = z
   });
 export type CreateTransferBody = z.infer<typeof createTransferBodySchema>;
 
+/** Corpo de `POST /transactions/:id/convert-transfer` (12.2). */
+export const convertToTransferBodySchema = z.object({
+  counterpartAccountId: z.uuid(),
+});
+export type ConvertToTransferBody = z.infer<typeof convertToTransferBodySchema>;
+
 /**
  * Corpo de `POST /adjustments`: informe o saldo real da conta numa data; o ajuste é a
  * diferença para o saldo efetivado calculado até essa data.
