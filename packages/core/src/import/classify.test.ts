@@ -104,8 +104,16 @@ describe('classifyStatementLine (12.1)', () => {
     });
   });
 
-  it('flags incoming transfer from unregistered own bank as possible salary portability', () => {
-    const res = classifyStatementLine(
+  it('distinguishes missing bank name from explicit unregistered external bank', () => {
+    const noBank = classifyStatementLine(
+      { description: 'Pix recebido - FULANO FREITAS SILVA', amount: 52600 },
+      accountCtx,
+    );
+    expect(noBank.kind).toBe('own_transfer');
+    expect(noBank.hints).toEqual({});
+    expect(noBank.reason).toContain('não informa o banco de origem');
+
+    const sicoob = classifyStatementLine(
       {
         description:
           'Transferência Recebida - FULANO FREITAS SILVA - •••.111.222-•• - BANCO SICOOB S.A. (0756) Agência: 3327 Conta: 8892-7',
@@ -113,10 +121,11 @@ describe('classifyStatementLine (12.1)', () => {
       },
       accountCtx,
     );
-    expect(res.kind).toBe('own_transfer');
-    expect(res.hints).toEqual({ bankCode: '0756' });
-    expect(res.hints.targetAccountId).toBeUndefined();
-    expect(res.reason).toContain('portabilidade de salário');
+    expect(sicoob.kind).toBe('own_transfer');
+    expect(sicoob.hints).toEqual({ bankCode: '0756' });
+    expect(sicoob.hints.targetAccountId).toBeUndefined();
+    expect(sicoob.reason).toContain('Sicoob');
+    expect(sicoob.reason).toContain('portabilidade de salário');
   });
 
   it('does not confuse Pix to another person on Mercado Pago as own_transfer', () => {
@@ -351,6 +360,22 @@ describe('classifyStatementLine (12.1)', () => {
         plans,
       ),
     ).toBeNull();
+
+    // Aceita pequena diferença de arredondamento (ex.: R$ 29,91 vs R$ 29,97).
+    expect(
+      findShiftedInstallmentPlan(
+        { current: 3, total: 9, amount: -2991, cleanDescription: 'MERCADOLIVRE' },
+        '2026-11',
+        [
+          {
+            id: 'plan-ml',
+            description: 'Compras',
+            installments: 9,
+            entries: [{ number: 3, amount: 2997, invoiceMonth: '2026-12' }],
+          },
+        ],
+      ),
+    ).toMatchObject({ planId: 'plan-ml', fromMonth: '2026-12', number: 3 });
   });
 
   it('classifies reimbursement, loans and third-party transit conservatively (15.3)', () => {

@@ -509,8 +509,71 @@ export function importRoutes(
       );
       const isUnregisteredOwnIncome = (
         type: 'income' | 'expense',
-        cls: { kind: string; hints: { targetAccountId?: string | undefined } },
-      ) => type === 'income' && cls.kind === 'own_transfer' && !cls.hints.targetAccountId;
+        cls: {
+          kind: string;
+          hints: { targetAccountId?: string | undefined; bankCode?: string | undefined };
+        },
+      ) =>
+        type === 'income' &&
+        cls.kind === 'own_transfer' &&
+        !cls.hints.targetAccountId &&
+        Boolean(cls.hints.bankCode);
+
+      // Quando o extrato não informa o banco de origem/destino (ex.: Caixa, PagBank, Mercado Pago),
+      // procura uma contrapartida exata em outra conta dentro de ±3 dias para preencher a conta.
+      if (
+        target.kind === 'account' &&
+        from &&
+        to &&
+        classifications.some((c) => c.kind === 'own_transfer' && !c.hints.targetAccountId)
+      ) {
+        const otherSettled = await db
+          .select({
+            accountId: transactions.accountId,
+            date: transactions.date,
+            type: transactions.type,
+            amount: transactions.amount,
+          })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.spaceId, spaceId),
+              ne(transactions.accountId, target.account.id),
+              eq(transactions.status, 'settled'),
+              isNull(transactions.deletedAt),
+              isNull(transactions.invoiceId),
+              gte(transactions.date, addDays(from, -3)),
+              lte(transactions.date, addDays(to, 3)),
+            ),
+          );
+        const accById = new Map(spaceAccounts.map((a) => [a.id, a]));
+        for (let i = 0; i < classifications.length; i++) {
+          const cls = classifications[i];
+          const entry = parsed.entries[i];
+          if (!cls || !entry || cls.kind !== 'own_transfer' || cls.hints.targetAccountId) continue;
+          const absAmount = Math.abs(entry.amount);
+          const wantedTypes =
+            entry.amount > 0 ? ['expense', 'transfer_out'] : ['income', 'transfer_in'];
+          const entryTime = Date.parse(`${entry.date}T00:00:00Z`);
+          const matchedAccIds = new Set<string>();
+          for (const cand of otherSettled) {
+            if (!cand.accountId || !accById.has(cand.accountId)) continue;
+            if (cand.amount !== absAmount || !wantedTypes.includes(cand.type)) continue;
+            const days = Math.abs(Date.parse(`${cand.date}T00:00:00Z`) - entryTime) / 86_400_000;
+            if (days <= 3) matchedAccIds.add(cand.accountId);
+          }
+          if (matchedAccIds.size === 1) {
+            const matchedId = [...matchedAccIds][0] as string;
+            const matchedAccount = accById.get(matchedId);
+            if (matchedAccount) {
+              cls.hints.targetAccountId = matchedAccount.id;
+              cls.reason = `Reconhecido como transferência ${
+                entry.amount > 0 ? 'da' : 'para a'
+              } conta ${matchedAccount.name} (mesmo valor encontrado no extrato dela).`;
+            }
+          }
+        }
+      }
 
       const allCandidates = [...existing, ...otherAccountPlanned];
       const byId = new Map(allCandidates.map((e) => [e.id, e]));
@@ -930,7 +993,8 @@ export function importRoutes(
               (r.classification?.kind === 'regular' ||
                 (r.type === 'income' &&
                   r.classification?.kind === 'own_transfer' &&
-                  !r.classification.targetAccountId)),
+                  !r.classification.targetAccountId &&
+                  Boolean(r.classification.bankCode))),
           )
           .slice(0, AI_IMPORT_MAX_LINES)
           .map((r) => ({

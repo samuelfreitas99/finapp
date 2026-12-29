@@ -383,12 +383,16 @@ export function ImportPage() {
           }
           setLines(
             data.rows.map((r) => {
+              const isExternalBankIncome =
+                r.type === 'income' &&
+                r.classification?.kind === 'own_transfer' &&
+                !r.classification.targetAccountId &&
+                Boolean(r.classification.bankCode);
               const isOwnTransfer =
                 !isCard &&
                 !r.match &&
                 (r.classification?.kind === 'reserve_move' ||
-                  (r.classification?.kind === 'own_transfer' &&
-                    (r.type === 'expense' || Boolean(r.classification.targetAccountId))));
+                  (r.classification?.kind === 'own_transfer' && !isExternalBankIncome));
               const invCand = !isCard && !r.match ? r.classification?.invoiceCandidate : null;
               const shifted = isCard && !r.match ? r.classification?.shiftedPlan : null;
               const detectedInst =

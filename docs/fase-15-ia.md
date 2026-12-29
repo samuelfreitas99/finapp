@@ -199,3 +199,7 @@ docker compose -f infra/docker-compose.yml up -d api
   - `POST /import/commit` aceita `reimbursesImportKey` para vincular reembolsos a despesas importadas no mesmo extrato (inserção em duas passagens).
   - `extendCounterpartStart` permite recuar `initialDate` de caixinhas/contas de destino criadas depois da transferência (idempotente na reimportação; caixinhas vazias mantêm `initialBalance = 0` e contas já usadas preservam saldo atual), e o formulário de nova caixinha herda a data inicial da conta-mãe.
   - Novo componente `SelectMenu` (popover no desktop, bottom sheet no celular, busca, grupos, subcategorias recuadas e selos) em `/importar` e contas, somado ao estilo uniforme global de `<select>` nativos.
+- **Transferência própria sem banco no extrato & proteção em PDF de fatura (`packages/core/src/import/*`, `apps/api/src/modules/import/routes.ts`, `apps/web/src/pages/import/ImportPage.tsx`):**
+  - `classifyStatementLine` separa entradas de banco externo identificado (ex.: Sicoob → portabilidade de salário) de Pix do mesmo titular sem banco informado (Caixa/PagBank/Mercado Pago → mantém `treatAsTransfer = true` e não sugere receita aleatória via IA).
+  - `POST /import/preview` procura contrapartida exata (±3 dias) nas outras contas do espaço quando há exatamente 1 conta candidata, preenchendo `targetAccountId` automaticamente.
+  - `isInvoicePaymentLine` (fatura) reconhece `"Pagamento de/da fatura"` independentemente do sinal em PDFs invertidos, e `findShiftedInstallmentPlan` tolera pequenas diferenças de arredondamento (`max(10, 2%)`).
