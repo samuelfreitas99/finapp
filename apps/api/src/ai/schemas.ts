@@ -74,7 +74,7 @@ export const rawQuickEntrySchema = z.object({
   cardHint: z.string().max(80).nullable().optional(),
   categoryHint: z.string().max(80).nullable().optional(),
   contactHint: z.string().max(80).nullable().optional(),
-  installments: z.number().int().min(1).max(420).nullable().optional(),
+  installments: z.number().int().min(1).max(48).nullable().optional(),
   confidence: z.number().min(0).max(1).default(0.6),
 });
 export type RawQuickEntry = z.infer<typeof rawQuickEntrySchema>;

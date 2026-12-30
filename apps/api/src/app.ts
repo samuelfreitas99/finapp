@@ -145,8 +145,6 @@ export function buildApp({
       const enabled = ai.isEnabled();
       return {
         enabled,
-        provider: ai.provider,
-        model: ai.model,
         available: enabled ? await ai.health() : false,
       };
     });

@@ -1,6 +1,6 @@
 import type { AiMemory, AiMemoryKind } from '@finapp/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Brain, MessageSquare, Plus, Trash2 } from 'lucide-react';
+import { Brain, MessageSquare, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
@@ -34,6 +34,9 @@ export function AssistantPage() {
   const [tab, setTab] = useState<'chat' | 'memory'>('chat');
   const [memKind, setMemKind] = useState<AiMemoryKind>('preference');
   const [memContent, setMemContent] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editKind, setEditKind] = useState<AiMemoryKind>('preference');
+  const [editContent, setEditContent] = useState('');
 
   const memories = useQuery({
     queryKey: ['ai-memories', spaceId],
@@ -51,6 +54,28 @@ export function AssistantPage() {
       setMemContent('');
       void queryClient.invalidateQueries({ queryKey: ['ai-memories', spaceId] });
       toast({ text: 'Memória salva no seu perfil.' });
+    },
+  });
+
+  const updateMemory = useMutation({
+    mutationFn: (payload: {
+      id: string;
+      kind?: AiMemoryKind;
+      content?: string;
+      active?: boolean;
+    }) =>
+      api<AiMemory>(spacePath(spaceId, `/ai/memories/${payload.id}`), {
+        method: 'PATCH',
+        body: {
+          ...(payload.kind !== undefined ? { kind: payload.kind } : {}),
+          ...(payload.content !== undefined ? { content: payload.content } : {}),
+          ...(payload.active !== undefined ? { active: payload.active } : {}),
+        },
+      }),
+    onSuccess: () => {
+      setEditingId(null);
+      void queryClient.invalidateQueries({ queryKey: ['ai-memories', spaceId] });
+      toast({ text: 'Memória atualizada.' });
     },
   });
 
@@ -245,23 +270,116 @@ export function AssistantPage() {
               <ul className="list">
                 {(memories.data?.items ?? []).map((m) => (
                   <li key={m.id} className="pattern-row">
-                    <div className="pattern-row__main">
-                      <span>{m.content}</span>
-                      <div className="chat-tools">
-                        <span className="ai-badge">{MEMORY_KIND_LABEL[m.kind]}</span>
-                        <span className="muted">
-                          {m.source === 'learned' ? 'Aprendido' : 'Você ensinou'}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label="Remover memória"
-                      onClick={() => deleteMemory.mutate(m.id)}
-                    >
-                      <Trash2 size={16} aria-hidden="true" />
-                    </button>
+                    {editingId === m.id ? (
+                      <form
+                        className="form"
+                        style={{ flex: 1 }}
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (editContent.trim().length < 3) return;
+                          updateMemory.mutate({
+                            id: m.id,
+                            kind: editKind,
+                            content: editContent.trim(),
+                          });
+                        }}
+                      >
+                        <div className="field-row">
+                          <div className="field">
+                            <label htmlFor={`edit-kind-${m.id}`}>Tipo</label>
+                            <select
+                              id={`edit-kind-${m.id}`}
+                              className="input"
+                              value={editKind}
+                              onChange={(e) => setEditKind(e.target.value as AiMemoryKind)}
+                            >
+                              {(Object.keys(MEMORY_KIND_LABEL) as AiMemoryKind[]).map((k) => (
+                                <option key={k} value={k}>
+                                  {MEMORY_KIND_LABEL[k]}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="field" style={{ flex: 2 }}>
+                            <label htmlFor={`edit-content-${m.id}`}>Texto</label>
+                            <input
+                              id={`edit-content-${m.id}`}
+                              className="input"
+                              maxLength={300}
+                              value={editContent}
+                              onChange={(e) => setEditContent(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="form-actions">
+                          <button
+                            type="submit"
+                            className="btn btn--primary"
+                            disabled={updateMemory.isPending || editContent.trim().length < 3}
+                          >
+                            Salvar
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--ghost"
+                            onClick={() => setEditingId(null)}
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="pattern-row__main">
+                          <span className={!m.active ? 'muted' : undefined}>{m.content}</span>
+                          <div className="chat-tools">
+                            <span className="ai-badge">{MEMORY_KIND_LABEL[m.kind]}</span>
+                            {!m.active && <span className="muted">Pausada</span>}
+                            <span className="muted">
+                              {m.source === 'learned' ? 'Aprendido' : 'Você ensinou'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="inline-bar">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={m.active ? 'Pausar memória' : 'Ativar memória'}
+                            title={m.active ? 'Pausar memória' : 'Ativar memória'}
+                            disabled={updateMemory.isPending}
+                            onClick={() => updateMemory.mutate({ id: m.id, active: !m.active })}
+                          >
+                            {m.active ? (
+                              <Pause size={16} aria-hidden="true" />
+                            ) : (
+                              <Play size={16} aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="Editar memória"
+                            title="Editar memória"
+                            onClick={() => {
+                              setEditingId(m.id);
+                              setEditKind(m.kind);
+                              setEditContent(m.content);
+                            }}
+                          >
+                            <Pencil size={16} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="Remover memória"
+                            title="Remover memória"
+                            onClick={() => deleteMemory.mutate(m.id)}
+                          >
+                            <Trash2 size={16} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>

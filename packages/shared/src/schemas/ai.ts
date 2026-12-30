@@ -1,9 +1,8 @@
 import { z } from 'zod';
+import { assistantProposedActionSchema } from './assistant';
 
 export const aiStatusSchema = z.object({
   enabled: z.boolean(),
-  provider: z.enum(['none', 'ollama']),
-  model: z.string().nullable(),
   available: z.boolean(),
 });
 export type AiStatus = z.infer<typeof aiStatusSchema>;
@@ -71,6 +70,7 @@ export const aiMessageSchema = z.object({
   content: z.string(),
   toolsUsed: z.array(z.string()),
   mode: z.string().nullable(),
+  proposedAction: assistantProposedActionSchema.nullable().optional(),
   createdAt: z.string(),
 });
 export type AiMessage = z.infer<typeof aiMessageSchema>;

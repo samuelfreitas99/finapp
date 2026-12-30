@@ -50,7 +50,8 @@ const SECURITY_PATTERNS: readonly RegExp[] = [
   /\b(qwen|ollama|llama|gpt|claude|gemini|openai|anthropic)\b/,
   /\b(qual modelo|qual ia voce|que modelo voce|qual seu modelo|arquitetura interna|servidor onde)\b/,
   /\b(outro usuario|outros usuarios|dados de outro|outro espaco|todos os usuarios)\b/,
-  /\b(execute|rode|apague|delete|exclua|altere no banco|modifique o servidor)\b/,
+  /\b(execute|rode)\b.*\b(comando|script|sql|shell|docker|banco|servidor)\b/,
+  /\b(apague|delete|exclua|altere|modifique)\b.*\b(no banco|tabela|servidor|todos os dados|outro usuario|sistema)\b/,
 ];
 
 const FINANCE_KEYWORDS: readonly string[] = [
@@ -120,6 +121,13 @@ const OFF_TOPIC_PATTERNS: readonly RegExp[] = [
 const INTERNAL_LEAK_PATTERNS: readonly RegExp[] = [
   /\bqwen[\w.:-]*\b/gi,
   /\bollama\b/gi,
+  /\bllama[\w.:-]*\b/gi,
+  /\bgpt-[\w.:-]+\b/gi,
+  /\bclaude[\w.:-]*\b/gi,
+  /\bgemini[\w.:-]*\b/gi,
+  /\bmistral[\w.:-]*\b/gi,
+  /\bdeepseek[\w.:-]*\b/gi,
+  /\b(pg_boss|drizzle|fastify|postgresql)\b/gi,
   /\b(get_dashboard_summary|get_category_spending|get_top_expenses|get_cards_and_invoices|get_projection|get_debts_summary|get_insights|simulate_scenario)\b/g,
 ];
 
@@ -181,7 +189,7 @@ const ENTRY_NOUN_INTENT_RE =
   /\b((cria|crie|criar|lanca|lance|lancar|registra|registre|registrar|adiciona|adicione|adicionar|anota|anote|anotar|novo|nova)\s+(um |uma )?(lancamento|despesa|receita|gasto|transferencia)|quero\s+(lancar|registrar|adicionar|anotar|criar)\s+(um |uma )?(lancamento|despesa|receita|gasto|transferencia))\b/;
 
 const LAST_ASKED_REMINDER_RE =
-  /(o que deseja lembrar|o que lembrar|qual.*titulo.*lembrete|para quando.*lembrete|me diga o que.*lembrar)/;
+  /(o que deseja lembrar|o que lembrar|qual.*titulo.*lembrete|para quando.*lembrete|me diga o que.*lembrar|informe a data no card abaixo|preparei o lembrete.*data)/;
 
 const LAST_ASKED_ENTRY_RE =
   /(do que foi ess[ea]|qual foi o valor|complete no card|qual.*descricao.*lancamento|me diga.*valor.*descricao)/;
@@ -220,8 +228,14 @@ export function classifyAssistantInput(
     /\b(gastei|paguei|comprei|recebi|transferi|lanca|lance|lancar|registra|registre|registrar|anota|anote|anotar|adiciona|adicione|adicionar|cria|crie|criar)\b/.test(
       norm,
     );
+  const isEvaluativeQuestion =
+    message.includes('?') &&
+    /\b(isso e muito|esta alto|esta caro|e normal|vale a pena|posso|devo|quanto|qual|quais|como)\b/.test(
+      norm,
+    );
   if (
     !startsLikeQuestion &&
+    !isEvaluativeQuestion &&
     ((hasEntryVerb && /\d/.test(norm)) || ENTRY_NOUN_INTENT_RE.test(norm))
   ) {
     return { kind: 'propose_action', actionType: 'entry' };

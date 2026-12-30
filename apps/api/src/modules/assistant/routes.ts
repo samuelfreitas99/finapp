@@ -66,9 +66,13 @@ function parseReminderFromText(text: string, t: ISODate): AssistantProposedActio
     if (dmy?.[1] && dmy[2]) {
       const day = Number(dmy[1]);
       const month = Number(dmy[2]);
+      const curYear = Number(t.slice(0, 4));
+      const curMonth = Number(t.slice(5, 7));
       const year = dmy[3]
         ? Number(dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3])
-        : Number(t.slice(0, 4));
+        : curMonth >= 11 && month <= 2
+          ? curYear + 1
+          : curYear;
       if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
         dueDate = clampDay(year, month, day);
       }
@@ -107,16 +111,32 @@ function parseReminderFromText(text: string, t: ISODate): AssistantProposedActio
   };
 }
 
+const EXPLICIT_DATE_RE =
+  /\b(hoje|ontem|anteontem|amanha|depois de amanha|\d{1,2}\/\d{1,2}|dia\s+\d{1,2})\b/;
+
 async function buildProposedActionReply(
   actionType: 'entry' | 'reminder',
   message: string,
-  ctx: { db: Db; spaceId: string; today: ISODate; ai?: AiProvider },
+  ctx: {
+    db: Db;
+    spaceId: string;
+    today: ISODate;
+    ai?: AiProvider;
+    previousAction?: AssistantProposedAction | null;
+  },
 ): Promise<{ reply: string; proposedAction: AssistantProposedAction | null }> {
   if (actionType === 'reminder') {
-    const reminder = parseReminderFromText(message, ctx.today);
-    if (reminder.type !== 'create_reminder') {
-      return { reply: 'Preparei o lembrete abaixo:', proposedAction: reminder };
+    const parsedRem = parseReminderFromText(message, ctx.today);
+    if (parsedRem.type !== 'create_reminder') {
+      return { reply: 'Preparei o lembrete abaixo:', proposedAction: parsedRem };
     }
+    const prevRem = ctx.previousAction?.type === 'create_reminder' ? ctx.previousAction : null;
+    const reminder: AssistantProposedAction = {
+      type: 'create_reminder',
+      title: parsedRem.title || prevRem?.title || '',
+      dueAt: parsedRem.dueAt ?? prevRem?.dueAt ?? null,
+      repeat: parsedRem.repeat !== 'none' ? parsedRem.repeat : (prevRem?.repeat ?? 'none'),
+    };
     if (!reminder.title) {
       return {
         reply:
@@ -158,16 +178,42 @@ async function buildProposedActionReply(
     };
   }
 
+  const prevEntry = ctx.previousAction?.type === 'create_entry' ? ctx.previousAction : null;
+  const hasExplicitDate = EXPLICIT_DATE_RE.test(normalizeText(message));
+  const mergedKind = parsed.kind !== 'expense' || !prevEntry ? parsed.kind : prevEntry.kind;
+  const mergedAmount = parsed.amount ?? prevEntry?.amount ?? null;
+  const mergedDescription = parsed.description || prevEntry?.description || '';
+  const mergedDate = hasExplicitDate || !prevEntry ? parsed.date : prevEntry.date;
+  const mergedAccountId =
+    parsed.accountId ?? (parsed.cardId ? null : (prevEntry?.accountId ?? null));
+  const mergedToAccountId = parsed.toAccountId ?? prevEntry?.toAccountId ?? null;
+  const mergedCardId = parsed.cardId ?? (parsed.accountId ? null : (prevEntry?.cardId ?? null));
+  const mergedCategoryId = parsed.categoryId ?? prevEntry?.categoryId ?? null;
+  const mergedInstallments = parsed.installments ?? prevEntry?.installments ?? null;
+
+  const mergedMissing: string[] = [];
+  if (!mergedAmount) mergedMissing.push('amount');
+  if (!mergedDescription) mergedMissing.push('description');
+  if (mergedKind === 'transfer' && (!mergedAccountId || !mergedToAccountId)) {
+    mergedMissing.push('accounts');
+  }
+  if (mergedKind !== 'transfer' && !mergedAccountId && !mergedCardId) {
+    mergedMissing.push('accountOrCard');
+  }
+  if ((mergedKind === 'expense' || mergedKind === 'income') && !mergedCategoryId) {
+    mergedMissing.push('category');
+  }
+
   let reply =
     'Preparei o lançamento abaixo. Confira ou ajuste os campos e clique em **Confirmar e salvar**:';
-  if (!parsed.amount) {
+  if (!mergedAmount) {
     reply =
       'Claro! **Qual foi o valor** e do que foi esse lançamento?\n\n' +
       'Complete no card abaixo ou responda aqui (ex.: *"52,90 no mercado hoje pelo Nubank"*).';
-  } else if (!parsed.description && parsed.kind !== 'transfer') {
-    const shortDate = formatShortBrDate(parsed.date);
+  } else if (!mergedDescription && mergedKind !== 'transfer') {
+    const shortDate = formatShortBrDate(mergedDate);
     reply =
-      `Entendi **${formatBrl(parsed.amount)}** em **${shortDate}**. ` +
+      `Entendi **${formatBrl(mergedAmount)}** em **${shortDate}**. ` +
       '**Do que foi esse lançamento?** Complete no card abaixo (ou responda aqui) e escolha a categoria se quiser antes de confirmar:';
   }
 
@@ -175,16 +221,16 @@ async function buildProposedActionReply(
     reply,
     proposedAction: {
       type: 'create_entry',
-      kind: parsed.kind,
-      amount: parsed.amount,
-      description: parsed.description,
-      date: parsed.date,
-      accountId: parsed.accountId,
-      toAccountId: parsed.toAccountId,
-      cardId: parsed.cardId,
-      categoryId: parsed.categoryId,
-      installments: parsed.installments,
-      missingFields: parsed.missingFields,
+      kind: mergedKind,
+      amount: mergedAmount,
+      description: mergedDescription,
+      date: mergedDate,
+      accountId: mergedAccountId,
+      toAccountId: mergedToAccountId,
+      cardId: mergedCardId,
+      categoryId: mergedCategoryId,
+      installments: mergedInstallments,
+      missingFields: mergedMissing,
     },
   };
 }
@@ -520,6 +566,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         content: m.content,
         toolsUsed: m.toolsUsed,
         mode: m.mode,
+        proposedAction: m.proposedAction ?? null,
         createdAt: m.createdAt.toISOString(),
       })),
     });
@@ -552,7 +599,11 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
     // Carrega ou cria conversa persistida (sempre escopada em spaceId + userId).
     let conversationId = body.conversationId;
-    let persistedHistory: { role: 'user' | 'assistant'; content: string }[] = [];
+    let persistedHistory: {
+      role: 'user' | 'assistant';
+      content: string;
+      proposedAction?: AssistantProposedAction | null;
+    }[] = [];
     if (conversationId) {
       const [conv] = await db
         .select({ id: aiConversations.id })
@@ -568,7 +619,11 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         .limit(1);
       if (!conv) throw notFound('Conversa');
       const prevMsgs = await db
-        .select({ role: aiMessages.role, content: aiMessages.content })
+        .select({
+          role: aiMessages.role,
+          content: aiMessages.content,
+          proposedAction: aiMessages.proposedAction,
+        })
         .from(aiMessages)
         .where(eq(aiMessages.conversationId, conv.id))
         .orderBy(desc(aiMessages.createdAt))
@@ -586,6 +641,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       mode: 'ai' | 'disabled' | 'unavailable',
       reply: string,
       toolsUsed: string[],
+      proposedAction: AssistantProposedAction | null = null,
     ) => {
       if (!conversationId) return;
       const userAt = new Date();
@@ -597,6 +653,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           content: body.message,
           toolsUsed: [],
           mode: null,
+          proposedAction: null,
           createdAt: userAt,
         },
         {
@@ -605,6 +662,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           content: reply,
           toolsUsed,
           mode,
+          proposedAction,
           createdAt: assistantAt,
         },
       ]);
@@ -618,6 +676,10 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
     const recentHistory = persistedHistory.length > 0 ? persistedHistory : body.history;
     const lastTurn = recentHistory.at(-1);
     const lastAssistantMessage = lastTurn?.role === 'assistant' ? lastTurn.content : undefined;
+    const lastProposedAction =
+      persistedHistory.at(-1)?.role === 'assistant'
+        ? (persistedHistory.at(-1)?.proposedAction ?? null)
+        : null;
     const classified = classifyAssistantInput(body.message, lastAssistantMessage);
 
     // Respostas instantâneas: segurança, fora de escopo e saudações (<5 ms, sem chamar o LLM).
@@ -642,9 +704,10 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         db,
         spaceId,
         today: t,
+        previousAction: lastProposedAction,
         ...(ai?.isEnabled() ? { ai } : {}),
       });
-      await persistTurn('ai', action.reply, []);
+      await persistTurn('ai', action.reply, [], action.proposedAction);
       return assistantAskResponseSchema.parse({
         mode: 'ai',
         reply: action.reply,
@@ -796,7 +859,11 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
     const generatedAt = new Date().toISOString();
 
     let conversationId = body.conversationId;
-    let persistedHistory: { role: 'user' | 'assistant'; content: string }[] = [];
+    let persistedHistory: {
+      role: 'user' | 'assistant';
+      content: string;
+      proposedAction?: AssistantProposedAction | null;
+    }[] = [];
     if (conversationId) {
       const [conv] = await db
         .select({ id: aiConversations.id })
@@ -812,7 +879,11 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         .limit(1);
       if (!conv) throw notFound('Conversa');
       const prevMsgs = await db
-        .select({ role: aiMessages.role, content: aiMessages.content })
+        .select({
+          role: aiMessages.role,
+          content: aiMessages.content,
+          proposedAction: aiMessages.proposedAction,
+        })
         .from(aiMessages)
         .where(eq(aiMessages.conversationId, conv.id))
         .orderBy(desc(aiMessages.createdAt))
@@ -830,6 +901,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       mode: 'ai' | 'disabled' | 'unavailable',
       replyText: string,
       toolsUsed: string[],
+      proposedAction: AssistantProposedAction | null = null,
     ) => {
       if (!conversationId) return;
       const userAt = new Date();
@@ -841,6 +913,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           content: body.message,
           toolsUsed: [],
           mode: null,
+          proposedAction: null,
           createdAt: userAt,
         },
         {
@@ -849,6 +922,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           content: replyText,
           toolsUsed,
           mode,
+          proposedAction,
           createdAt: assistantAt,
         },
       ]);
@@ -877,7 +951,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       toolsUsed: string[],
       proposedAction: AssistantProposedAction | null = null,
     ) => {
-      await persistTurn(mode, text, toolsUsed);
+      await persistTurn(mode, text, toolsUsed, proposedAction);
       sendEvent('done', {
         conversationId,
         mode,
@@ -889,11 +963,16 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       if (!reply.raw.writableEnded) reply.raw.end();
     };
 
+    let streamedAny = false;
     try {
       const t = today();
       const recentHistory = persistedHistory.length > 0 ? persistedHistory : body.history;
       const lastTurn = recentHistory.at(-1);
       const lastAssistantMessage = lastTurn?.role === 'assistant' ? lastTurn.content : undefined;
+      const lastProposedAction =
+        persistedHistory.at(-1)?.role === 'assistant'
+          ? (persistedHistory.at(-1)?.proposedAction ?? null)
+          : null;
       const classified = classifyAssistantInput(body.message, lastAssistantMessage);
 
       if (
@@ -912,6 +991,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           db,
           spaceId,
           today: t,
+          previousAction: lastProposedAction,
           ...(ai?.isEnabled() ? { ai } : {}),
         });
         sendEvent('delta', { text: action.reply });
@@ -978,21 +1058,29 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
       sendEvent('status', { phase: 'writing', label: 'Preparando resposta…' });
       let rawText = '';
-      if (ai.chatStream) {
-        rawText = await ai.chatStream(messages, { maxTokens: 420, numCtx: 4096 }, (chunk) => {
-          sendEvent('delta', { text: chunk });
-        });
-      } else {
-        const res = await ai.chatWithTools(messages, [], { maxTokens: 420, numCtx: 4096 });
-        rawText = res.content;
-        if (rawText) sendEvent('delta', { text: sanitizeAssistantReply(rawText) });
+      try {
+        if (ai.chatStream) {
+          rawText = await ai.chatStream(messages, { maxTokens: 420, numCtx: 4096 }, (chunk) => {
+            streamedAny = true;
+            sendEvent('delta', { text: chunk });
+          });
+        } else {
+          const res = await ai.chatWithTools(messages, [], { maxTokens: 420, numCtx: 4096 });
+          rawText = res.content;
+          if (rawText) {
+            streamedAny = true;
+            sendEvent('delta', { text: sanitizeAssistantReply(rawText) });
+          }
+        }
+      } catch {
+        // Se já enviou parte da resposta, preserva o trecho em vez de concatenar erro no meio.
       }
 
       const finalReply = sanitizeAssistantReply(rawText);
       if (!finalReply) {
         const fallback =
           'O assistente não conseguiu responder agora. Tente novamente em instantes ou consulte diretamente Relatórios e Planejamento.';
-        sendEvent('delta', { text: fallback });
+        if (!streamedAny) sendEvent('delta', { text: fallback });
         await finish('unavailable', fallback, toolsUsed);
         return;
       }
@@ -1000,7 +1088,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       await finish('ai', finalReply, toolsUsed);
     } catch {
       const fallback = 'Não foi possível concluir a resposta agora. Tente novamente em instantes.';
-      sendEvent('delta', { text: fallback });
+      if (!streamedAny) sendEvent('delta', { text: fallback });
       await finish('unavailable', fallback, []);
     }
   });

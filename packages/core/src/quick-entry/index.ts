@@ -40,6 +40,41 @@ export interface ParsedQuickEntry {
   confidence: number;
 }
 
+function parseRawToCents(raw: string): Cents | null {
+  const cleaned = raw.replace(/[^\d.,]/g, '').trim();
+  if (!cleaned) return null;
+  let intPart: string;
+  let fracPart = '00';
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    intPart = cleaned.slice(0, cleaned.lastIndexOf(',')).replace(/\./g, '');
+    fracPart = cleaned.slice(cleaned.lastIndexOf(',') + 1);
+  } else if (cleaned.includes(',')) {
+    const idx = cleaned.lastIndexOf(',');
+    intPart = cleaned.slice(0, idx);
+    fracPart = cleaned.slice(idx + 1);
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+    intPart = cleaned.replace(/\./g, '');
+  } else if (cleaned.includes('.')) {
+    const parts = cleaned.split('.');
+    const tail = parts[parts.length - 1] ?? '';
+    if (parts.length === 2 && tail.length <= 2) {
+      intPart = parts[0] ?? '0';
+      fracPart = tail;
+    } else {
+      intPart = cleaned.replace(/\./g, '');
+    }
+  } else {
+    intPart = cleaned;
+  }
+  const intDigits = intPart.replace(/\D/g, '');
+  const fracDigits = fracPart.replace(/\D/g, '').padEnd(2, '0').slice(0, 2);
+  const intNum = Number(intDigits || '0');
+  const fracNum = Number(fracDigits || '0');
+  if (!Number.isSafeInteger(intNum) || !Number.isSafeInteger(fracNum)) return null;
+  const cents = intNum * 100 + fracNum;
+  return cents > 0 ? cents : null;
+}
+
 function parseAmountCents(text: string): Cents | null {
   // Remove datas dd/mm(/aaaa) e parcelas "3x" antes de procurar valor monetário.
   const cleaned = text
@@ -47,25 +82,16 @@ function parseAmountCents(text: string): Cents | null {
     .replace(/\b(?:em\s+)?\d{1,2}\s*(?:x|vezes)\b/gi, ' ')
     .replace(/\bdia\s+\d{1,2}\b/gi, ' ');
 
-  const match =
-    /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})\b|\d+)(?:\s*reais?)?/i.exec(
-      cleaned,
-    );
+  const withPrefix = /r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i.exec(cleaned);
+  if (withPrefix?.[1]) return parseRawToCents(withPrefix[1]);
+
+  const withWord =
+    /(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais|real)\b/i.exec(cleaned);
+  if (withWord?.[1]) return parseRawToCents(withWord[1]);
+
+  const match = /(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})\b|\d+)/i.exec(cleaned);
   if (!match?.[1]) return null;
-  const raw = match[1];
-  let normalized: string;
-  if (raw.includes(',') && raw.includes('.')) {
-    normalized = raw.replace(/\./g, '').replace(',', '.');
-  } else if (raw.includes(',')) {
-    normalized = raw.replace(',', '.');
-  } else if (/^\d{1,3}(\.\d{3})+$/.test(raw)) {
-    normalized = raw.replace(/\./g, '');
-  } else {
-    normalized = raw;
-  }
-  const value = Number(normalized);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return Math.round(value * 100);
+  return parseRawToCents(match[1]);
 }
 
 function parseDate(text: string, today: ISODate): ISODate {
@@ -80,8 +106,14 @@ function parseDate(text: string, today: ISODate): ISODate {
   if (dmy?.[1] && dmy[2]) {
     const day = Number(dmy[1]);
     const month = Number(dmy[2]);
-    let year = Number(today.slice(0, 4));
-    if (dmy[3]) year = dmy[3].length === 2 ? 2000 + Number(dmy[3]) : Number(dmy[3]);
+    const curYear = Number(today.slice(0, 4));
+    const curMonth = Number(today.slice(5, 7));
+    let year = curYear;
+    if (dmy[3]) {
+      year = dmy[3].length === 2 ? 2000 + Number(dmy[3]) : Number(dmy[3]);
+    } else if (curMonth >= 11 && month <= 2) {
+      year = curYear + 1;
+    }
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       return clampDay(year, month, day);
     }
@@ -165,8 +197,16 @@ export function parseQuickEntry(text: string, ctx: QuickEntryContext): ParsedQui
   const trimmed = text.trim();
   const norm = normalizeText(trimmed);
 
+  const accountPositions = ctx.accounts
+    .map((a) => ({ id: a.id, name: a.name, idx: norm.indexOf(normalizeText(a.name)) }))
+    .filter((p) => p.idx >= 0)
+    .sort((a, b) => a.idx - b.idx);
+
   let kind: QuickEntryKind = 'expense';
-  if (/\b(transferi|transferir|transferencia|mandei\s+.*\s+para)\b/.test(norm)) {
+  if (
+    /\b(transferi|transferir|transferencia)\b/.test(norm) ||
+    (/\bmandei\b.*\bpara\b/.test(norm) && accountPositions.length >= 2)
+  ) {
     kind = 'transfer';
   } else if (/\b(emprestei|emprestar)\b/.test(norm)) {
     kind = 'loan_given';
@@ -192,19 +232,16 @@ export function parseQuickEntry(text: string, ctx: QuickEntryContext): ParsedQui
   const matchedNames: string[] = [];
 
   if (kind === 'transfer') {
-    const positions = ctx.accounts
-      .map((a) => ({ id: a.id, name: a.name, idx: norm.indexOf(normalizeText(a.name)) }))
-      .filter((p) => p.idx >= 0)
-      .sort((a, b) => a.idx - b.idx);
-    accountId = positions[0]?.id ?? null;
-    toAccountId = positions[1]?.id ?? null;
-    if (positions[0]) matchedNames.push(positions[0].name);
-    if (positions[1]) matchedNames.push(positions[1].name);
+    accountId = accountPositions[0]?.id ?? null;
+    toAccountId = accountPositions[1]?.id ?? null;
+    if (accountPositions[0]) matchedNames.push(accountPositions[0].name);
+    if (accountPositions[1]) matchedNames.push(accountPositions[1].name);
   } else {
     const useCard = /\b(cartao|credito|no\s+credito)\b/.test(norm);
+    const forceAccount = /\b(boleto|carne|conta\s+corrente|debito|pix)\b/.test(norm);
     const matchedCard = findNamed(norm, ctx.cards);
     const matchedAcc = findNamed(norm, ctx.accounts);
-    if (useCard && matchedCard) {
+    if ((useCard || (installments !== null && installments > 1 && !forceAccount)) && matchedCard) {
       cardId = matchedCard.id;
       matchedNames.push(matchedCard.name);
     } else if (matchedAcc) {
@@ -247,14 +284,23 @@ export function parseQuickEntry(text: string, ctx: QuickEntryContext): ParsedQui
     }
   }
 
-  const cleanDesc = desc
-    .replace(
-      /(^|\s)(?:reais|real|cart[aã]o|cr[eé]dito|no|na|nos|nas|de|do|da|dos|das|pelo|pela|pelos|pelas|em|para|com|o|a|os|as|um|uma)(?=\s|$|[.,;:!?])/gi,
-      ' ',
-    )
+  let cleanDesc = desc
+    .replace(/(^|\s)(?:reais|real|cart[aã]o|cr[eé]dito)(?=\s|$|[.,;:!?])/gi, ' ')
     .replace(/^[.,;:!?\-–—/\s]+|[.,;:!?\-–—/\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+
+  // Remove artigos e preposições apenas nas bordas, preservando termos como "Pão de queijo".
+  const EDGE_STOP_RE =
+    /^(?:no|na|nos|nas|de|do|da|dos|das|pelo|pela|pelos|pelas|em|para|com|o|a|os|as|um|uma)(?:\s+|$)|(?:\s+|^)(?:no|na|nos|nas|de|do|da|dos|das|pelo|pela|pelos|pelas|em|para|com|o|a|os|as|um|uma)$/i;
+  let prev: string;
+  do {
+    prev = cleanDesc;
+    cleanDesc = cleanDesc
+      .replace(EDGE_STOP_RE, '')
+      .replace(/^[.,;:!?\-–—/\s]+|[.,;:!?\-–—/\s]+$/g, '')
+      .trim();
+  } while (cleanDesc !== prev);
 
   const missingFields: string[] = [];
   if (!amount) missingFields.push('amount');

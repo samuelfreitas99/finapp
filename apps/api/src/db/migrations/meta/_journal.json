@@ -246,6 +246,13 @@
       "when": 1798591200000,
       "tag": "0034_index_values_space_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798595594943,
+      "tag": "0035_ai_messages_proposed_action",
+      "breakpoints": true
     }
   ]
 }

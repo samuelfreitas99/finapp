@@ -1978,17 +1978,6 @@ export function importRoutes(
           }
           if (saved) {
             rulesCreated++;
-            const [cat] = await tx
-              .select({ name: categories.name })
-              .from(categories)
-              .where(eq(categories.id, item.categoryId))
-              .limit(1);
-            if (cat) {
-              learnedMemories.push({
-                content: `Estabelecimento "${pattern}" costuma ser classificado como ${cat.name}.`,
-                kind: 'rule_note',
-              });
-            }
           }
         }
         for (const item of body.items) {
@@ -2014,8 +2003,12 @@ export function importRoutes(
       },
     );
 
-    for (const mem of learnedMemories) {
-      void recordLearnedMemory(db, spaceId, userId, mem.content, mem.kind).catch(() => {});
+    if (learnedMemories.length > 0) {
+      void (async () => {
+        for (const mem of learnedMemories) {
+          await recordLearnedMemory(db, spaceId, userId, mem.content, mem.kind).catch(() => {});
+        }
+      })();
     }
     let balanceCheck: BalanceCheck | null = null;
     if (target.kind === 'account' && body.statementBalance) {

@@ -4,6 +4,8 @@
  */
 const CPF_RE = /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g;
 const CNPJ_RE = /\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g;
+const CARD_RE = /\b(?:\d{4}[\s-]?){3}\d{4}\b/g;
+const UUID_PIX_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE_RE = /(?:\+?55\s?)?(?:\(?\d{2}\)?[\s-]?)?9?\d{4}[\s-]?\d{4}\b/g;
 const LONG_DIGITS_RE = /\b\d{7,}\b/g;
@@ -19,6 +21,8 @@ export interface RedactOptions {
 
 export function maskSensitiveText(text: string, opts: RedactOptions = {}): string {
   let out = text
+    .replace(UUID_PIX_RE, '[CHAVE_PIX]')
+    .replace(CARD_RE, '[CARTAO]')
     .replace(CNPJ_RE, '[CNPJ]')
     .replace(CPF_RE, '[CPF]')
     .replace(EMAIL_RE, '[EMAIL]')
