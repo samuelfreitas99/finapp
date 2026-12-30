@@ -302,24 +302,65 @@ export function parseCSVStatement(text: string, { invert = false } = {}): Parsed
 }
 
 /**
- * Chaves de deduplicação, uma por item, na ordem do arquivo. Com FITID: `fit:<id>`.
- * Sem: `data|valor|descrição`, com contador para itens idênticos no mesmo arquivo
- * (dois cafés iguais no mesmo dia continuam sendo dois).
+ * Chaves de deduplicação, uma por item, na ordem de entrada.
+ * - Com FITID único no arquivo: `fit:<id>`.
+ * - Com FITID repetido no mesmo arquivo (ex.: compra e estornos parciais do Nubank):
+ *   ordena deterministicamente (débito antes de crédito, depois data ASC, valor ASC)
+ *   para não depender da ordem do arquivo: o primeiro recebe `fit:<id>` e os demais
+ *   `fit:<id>|<data>|<valor>` (adicionando `#n` apenas se ainda houver colisão exata).
+ * - Sem FITID: `data|valor|descrição`, com contador para itens idênticos no mesmo arquivo.
  */
 export function importKeys(entries: readonly StatementEntry[]): string[] {
+  const result = new Array<string>(entries.length).fill('');
+  const fitGroups = new Map<string, number[]>();
   const seen = new Map<string, number>();
-  const seenFit = new Map<string, number>();
-  return entries.map((e) => {
+
+  entries.forEach((e, idx) => {
     if (e.fitId) {
-      const n = (seenFit.get(e.fitId) ?? 0) + 1;
-      seenFit.set(e.fitId, n);
-      return n === 1 ? `fit:${e.fitId}` : `fit:${e.fitId}#${n}`;
+      const list = fitGroups.get(e.fitId);
+      if (list) list.push(idx);
+      else fitGroups.set(e.fitId, [idx]);
+      return;
     }
     const base = `${e.date}|${e.amount}|${normalizeText(e.description).slice(0, 80)}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    return `${base}#${n}`;
+    result[idx] = `${base}#${n}`;
   });
+
+  for (const [fitId, indices] of fitGroups) {
+    if (indices.length === 1) {
+      const only = indices[0];
+      if (only !== undefined) result[only] = `fit:${fitId}`;
+      continue;
+    }
+    const sorted = [...indices].sort((ia, ib) => {
+      const a = entries[ia];
+      const b = entries[ib];
+      if (!a || !b) return ia - ib;
+      const dirA = a.amount < 0 ? 0 : 1;
+      const dirB = b.amount < 0 ? 0 : 1;
+      if (dirA !== dirB) return dirA - dirB;
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      if (a.amount !== b.amount) return a.amount - b.amount;
+      return ia - ib;
+    });
+    const seenSub = new Map<string, number>();
+    sorted.forEach((idx, pos) => {
+      const e = entries[idx];
+      if (!e) return;
+      if (pos === 0) {
+        result[idx] = `fit:${fitId}`;
+        return;
+      }
+      const subBase = `fit:${fitId}|${e.date}|${e.amount}`;
+      const n = (seenSub.get(subBase) ?? 0) + 1;
+      seenSub.set(subBase, n);
+      result[idx] = n === 1 ? subBase : `${subBase}#${n}`;
+    });
+  }
+
+  return result;
 }
 
 export interface CategoryRuleLike {
@@ -501,6 +542,8 @@ export interface ReconcileCandidate extends ReconcileEntry {
   estimated: boolean;
   /** Parcela de financiamento/dívida (aceita variação maior, ex.: Juros de Obra). */
   isDebt?: boolean;
+  /** Parcela de parcelamento de cartão (aceita diferença pequena de centavos ao conciliar). */
+  isInstallment?: boolean;
   /** Previsto cadastrado em outra conta do mesmo espaço (penalizado para preferir a mesma conta). */
   otherAccount?: boolean;
   /** Já veio de uma importação (tem `import_key`). */
@@ -643,10 +686,18 @@ export function reconcileStatement(
 
       let ok: boolean;
       if (c.status === 'settled') {
+        const installmentNearMatch =
+          isCardInvoiceMode &&
+          Boolean(c.isInstallment) &&
+          !c.imported &&
+          Math.abs(Math.abs(entry.amount) - Math.abs(c.amount)) <=
+            Math.max(20, Math.round(Math.abs(c.amount) * 0.02));
         ok =
           !c.otherAccount &&
-          exact &&
-          (isCardInvoiceMode ? days <= 5 || !bothHaveDesc || strongDesc : days <= settledDays);
+          (installmentNearMatch
+            ? true
+            : exact &&
+              (isCardInvoiceMode ? days <= 5 || !bothHaveDesc || strongDesc : days <= settledDays));
       } else if (c.otherAccount) {
         // Outra conta: NUNCA casa apenas pelo valor.
         ok = days <= plannedDays && strongDesc && (exact || withinTolerance);

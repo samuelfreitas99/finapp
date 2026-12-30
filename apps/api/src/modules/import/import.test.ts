@@ -1480,4 +1480,87 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     expect(items.find((i) => i.description.startsWith('Celular amigo'))?.categoryId).toBe(tpCatId);
     expect(items.find((i) => i.description === 'Reembolso loja')?.categoryId).toBe(reimbCatId);
   });
+
+  it('allows repeated FITID across different card invoices and reconciles rounded auto-settled installments', async () => {
+    const card = (
+      await api('POST', '/cards', {
+        name: 'Cartão FITID',
+        limitAmount: 500_000,
+        closingDay: 21,
+        dueDay: 28,
+      })
+    ).json();
+
+    // Fatura de dezembro/2026: compra avulsa (-52,68) + Havan 1/5 (-18,02) com FITIDs reais.
+    const decCommit = await api('POST', '/import/commit', {
+      cardId: card.id,
+      invoiceMonth: '2026-12',
+      items: [
+        {
+          importKey: 'fit:shared-refund-fitid',
+          date: '2026-12-13',
+          type: 'expense',
+          amount: 5_268,
+          description: 'Shopee *Streetacessori',
+        },
+        {
+          importKey: 'fit:havan-fitid',
+          date: '2026-12-20',
+          type: 'expense',
+          amount: 1_802,
+          description: 'Havan - Parcela 1/5',
+          installmentPlan: { description: 'Havan', current: 1, total: 5 },
+        },
+      ],
+    });
+    expect(decCommit.statusCode).toBe(200);
+
+    // Preview da fatura de janeiro/2027 com MESMOS FITIDs: estorno (+21,73) e Havan 2/5 (-17,98).
+    const janOfx = `OFXHEADER:100
+DATA:OFXSGML
+<OFX><CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS><BANKTRANLIST>
+<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261229000000[-3:BRT]<TRNAMT>21.73<FITID>shared-refund-fitid<MEMO>Crédito Shopee</STMTTRN>
+<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261221000000[-3:BRT]<TRNAMT>-17.98<FITID>havan-fitid<MEMO>Havan - Parcela 2/5</STMTTRN>
+</BANKTRANLIST></CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1></OFX>`;
+    const pre = (
+      await api('POST', '/import/preview', {
+        cardId: card.id,
+        invoiceMonth: '2027-01',
+        format: 'ofx',
+        content: janOfx,
+      })
+    ).json();
+    expect(pre.rows).toHaveLength(2);
+    const refundRow = pre.rows.find((r: { amount: number }) => r.amount === 2_173);
+    const havanRow = pre.rows.find((r: { amount: number }) => r.amount === 1_798);
+    expect(refundRow.duplicate).toBeNull();
+    expect(havanRow.duplicate).toBeNull();
+    expect(havanRow.match?.id).toBeTruthy();
+
+    const janCommit = await api('POST', '/import/commit', {
+      cardId: card.id,
+      invoiceMonth: '2027-01',
+      items: [
+        {
+          importKey: refundRow.importKey,
+          date: refundRow.date,
+          type: refundRow.type,
+          amount: refundRow.amount,
+          description: refundRow.description,
+        },
+        {
+          importKey: havanRow.importKey,
+          date: havanRow.date,
+          type: havanRow.type,
+          amount: havanRow.amount,
+          description: havanRow.description,
+          matchId: havanRow.match.id,
+        },
+      ],
+    });
+    expect(janCommit.statusCode).toBe(200);
+
+    const janInv = (await api('GET', `/cards/${card.id}/invoices/2027-01`)).json();
+    expect(janInv.total).toBe(1_798 - 2_173);
+  });
 });

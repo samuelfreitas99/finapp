@@ -432,20 +432,23 @@ export function importRoutes(
               )
           : [];
       // Chaves já importadas, inclusive de lançamentos excluídos: o que foi apagado não volta.
+      // Para cartão, o escopo é a fatura (`invoice_id`), pois bancos reutilizam FITID em parcelas e estornos.
       const knownKeys = new Set(
-        (
-          await db
-            .select({ key: transactions.importKey })
-            .from(transactions)
-            .where(
-              and(
-                target.kind === 'account'
-                  ? eq(transactions.accountId, target.account.id)
-                  : eq(transactions.cardId, target.card.id),
-                inArray(transactions.importKey, keys),
-              ),
-            )
-        ).flatMap((r) => (r.key ? [r.key] : [])),
+        target.kind === 'card' && !target.invoice
+          ? []
+          : (
+              await db
+                .select({ key: transactions.importKey })
+                .from(transactions)
+                .where(
+                  and(
+                    target.kind === 'account'
+                      ? eq(transactions.accountId, target.account.id)
+                      : eq(transactions.invoiceId, target.invoice?.id as string),
+                    inArray(transactions.importKey, keys),
+                  ),
+                )
+            ).flatMap((r) => (r.key ? [r.key] : [])),
       );
       const user = currentUser(request);
       const [rules, invoicePayCatId, [settings], spaceAccounts, spaceCards, activeDebts] =
@@ -605,6 +608,7 @@ export function importRoutes(
               status: e.status as 'planned' | 'settled',
               description: e.description,
               isDebt: Boolean(e.debtInstallmentId),
+              isInstallment: Boolean(e.installmentPlanId),
               otherAccount: false,
               // Parcela de dívida ou carnê pode vir corrigida, com juros ou desconto.
               estimated: e.estimated || Boolean(e.debtInstallmentId || e.installmentPlanId),
@@ -1361,7 +1365,7 @@ export function importRoutes(
               and(
                 target.kind === 'account'
                   ? eq(transactions.accountId, target.account.id)
-                  : eq(transactions.cardId, target.card.id),
+                  : eq(transactions.invoiceId, invoiceId as string),
                 eq(transactions.importKey, item.importKey),
                 ne(transactions.id, row.id),
               ),
@@ -1421,7 +1425,10 @@ export function importRoutes(
           } else if (row.status === 'settled' && !row.importKey && safeImportKey) {
             await tx
               .update(transactions)
-              .set({ importKey: safeImportKey })
+              .set({
+                importKey: safeImportKey,
+                ...(target.kind === 'card' && row.installmentPlanId ? { amount: item.amount } : {}),
+              })
               .where(eq(transactions.id, row.id));
             linked++;
           }
@@ -1477,7 +1484,7 @@ export function importRoutes(
               .from(transactions)
               .where(
                 and(
-                  eq(transactions.cardId, target.card.id),
+                  eq(transactions.invoiceId, invoiceId as string),
                   eq(transactions.importKey, item.importKey),
                 ),
               )
@@ -1573,7 +1580,7 @@ export function importRoutes(
               .from(transactions)
               .where(
                 and(
-                  eq(transactions.cardId, target.card.id),
+                  eq(transactions.invoiceId, invoiceId as string),
                   eq(transactions.importKey, item.importKey),
                 ),
               )
@@ -1928,7 +1935,7 @@ export function importRoutes(
                   eq(transactions.spaceId, spaceId),
                   target.kind === 'account'
                     ? eq(transactions.accountId, target.account.id)
-                    : eq(transactions.cardId, target.card.id),
+                    : eq(transactions.invoiceId, invoiceId as string),
                   inArray(transactions.importKey, missingKeys),
                   isNull(transactions.deletedAt),
                 ),
