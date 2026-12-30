@@ -64,13 +64,17 @@ async function main() {
     error: (obj, msg) => console.error(msg ?? 'ai', obj),
   });
   let boss: Awaited<ReturnType<typeof startJobs>> | null = null;
-  const enqueueAiImport = async (payload: AiImportJobPayload) => {
-    if (boss) await boss.send(AI_IMPORT_JOB, payload);
-  };
+  const jobsEnabled = Boolean(db && config.databaseUrl && process.env.RUN_JOBS !== 'false');
+  const enqueueAiImport = jobsEnabled
+    ? async (payload: AiImportJobPayload) => {
+        if (!boss) throw new Error('fila de jobs indisponível');
+        await boss.send(AI_IMPORT_JOB, payload);
+      }
+    : undefined;
   const app = buildApp({
     push,
     ai,
-    enqueueAiImport,
+    ...(enqueueAiImport ? { enqueueAiImport } : {}),
     webDist: process.env.WEB_DIST,
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
     ...(db && auth ? { db, auth } : {}),
@@ -79,7 +83,7 @@ async function main() {
     passwordResetEmail: Boolean(mailer),
   });
 
-  if (db && config.databaseUrl && process.env.RUN_JOBS !== 'false') {
+  if (jobsEnabled && db && config.databaseUrl) {
     boss = await startJobs({ db, connectionString: config.databaseUrl, log: app.log, push, ai });
     // Na subida, já completa a janela (o job diário roda às 02:00).
     generateAllRecurrences(db, todayIn()).catch((err: unknown) =>

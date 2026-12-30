@@ -11,12 +11,13 @@ import type {
   AiToolDefinition,
 } from './provider';
 import {
+  parseRawImportSuggestions,
   parseRawPdfRows,
-  rawImportSuggestionsSchema,
   rawQuickEntrySchema,
   type RawPdfRow,
   type RawQuickEntry,
 } from './schemas';
+import { createPriorityQueue, type AiTaskPriority } from './queue';
 
 export interface OllamaProviderOptions {
   url: string;
@@ -74,50 +75,68 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
   const baseUrl = opts.url.replace(/\/+$/, '');
   const fetchFn = opts.fetchImpl ?? fetch;
   const log = opts.logger ?? {};
+  const queue = createPriorityQueue(1);
 
   const requestChat = async (
     payload: Record<string, unknown>,
     task: string,
+    reqOpts?: { priority?: AiTaskPriority; signal?: AbortSignal },
   ): Promise<OllamaChatJsonResponse | null> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
-    const startedAt = Date.now();
+    const priority = reqOpts?.priority ?? 'high';
+    const externalSignal = reqOpts?.signal;
     try {
-      const res = await fetchFn(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          ...payload,
-          model: opts.model,
-          stream: false,
-          think: false,
-          options: {
-            temperature: 0,
-            num_ctx: DEFAULT_NUM_CTX,
-            ...(payload.options as Record<string, unknown> | undefined),
-          },
-        }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        log.warn?.(
-          { task, status: res.status, ms: Date.now() - startedAt },
-          'ollama respondeu com erro',
-        );
-        return null;
-      }
-      const data = (await res.json()) as OllamaChatJsonResponse;
-      log.info?.({ task, ms: Date.now() - startedAt }, 'ollama concluído');
-      return data;
-    } catch (err) {
-      const aborted = (err as { name?: string } | null)?.name === 'AbortError';
-      log.warn?.(
-        { task, aborted, ms: Date.now() - startedAt },
-        aborted ? 'ollama excedeu tempo limite' : 'ollama indisponível',
+      return await queue.enqueue(
+        priority,
+        async () => {
+          const controller = new AbortController();
+          const onExternalAbort = () => controller.abort();
+          if (externalSignal?.aborted) return null;
+          externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+          const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+          const startedAt = Date.now();
+          try {
+            const res = await fetchFn(`${baseUrl}/api/chat`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                ...payload,
+                model: opts.model,
+                stream: false,
+                think: false,
+                options: {
+                  temperature: 0,
+                  num_ctx: DEFAULT_NUM_CTX,
+                  ...(payload.options as Record<string, unknown> | undefined),
+                },
+              }),
+              signal: controller.signal,
+            });
+            if (!res.ok) {
+              log.warn?.(
+                { task, status: res.status, ms: Date.now() - startedAt },
+                'ollama respondeu com erro',
+              );
+              return null;
+            }
+            const data = (await res.json()) as OllamaChatJsonResponse;
+            log.info?.({ task, ms: Date.now() - startedAt }, 'ollama concluído');
+            return data;
+          } catch (err) {
+            const aborted = (err as { name?: string } | null)?.name === 'AbortError';
+            log.warn?.(
+              { task, aborted, ms: Date.now() - startedAt },
+              aborted ? 'ollama excedeu tempo limite' : 'ollama indisponível',
+            );
+            return null;
+          } finally {
+            clearTimeout(timer);
+            externalSignal?.removeEventListener('abort', onExternalAbort);
+          }
+        },
+        externalSignal,
       );
+    } catch {
       return null;
-    } finally {
-      clearTimeout(timer);
     }
   };
 
@@ -147,6 +166,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       lines: readonly AiImportLineInput[],
       categories: readonly AiCategoryOption[],
       examples: readonly AiImportExample[],
+      callOpts?: { signal?: AbortSignal },
     ): Promise<AiImportSuggestion[]> {
       if (!lines.length || !opts.model.trim()) return [];
       const labelOf = (c: AiCategoryOption) =>
@@ -155,21 +175,28 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       const topLevelNames = [
         ...new Set(categories.filter((c) => !c.parentName).map((c) => c.name)),
       ];
-      const topLevelByNorm = new Map(
-        categories.filter((c) => !c.parentName).map((c) => [normalizeName(c.name), c]),
-      );
-      const catByNorm = new Map<string, AiCategoryOption>();
+      const topLevelByKind: Record<'income' | 'expense', Map<string, AiCategoryOption>> = {
+        income: new Map(),
+        expense: new Map(),
+      };
+      const catByKind: Record<'income' | 'expense', Map<string, AiCategoryOption>> = {
+        income: new Map(),
+        expense: new Map(),
+      };
       for (const c of categories) {
-        catByNorm.set(normalizeName(labelOf(c)), c);
+        if (!c.parentName) {
+          topLevelByKind[c.kind].set(normalizeName(c.name), c);
+        }
+        catByKind[c.kind].set(normalizeName(labelOf(c)), c);
         if (c.parentName) {
-          catByNorm.set(normalizeName(`${c.parentName} > ${c.name}`), c);
+          catByKind[c.kind].set(normalizeName(`${c.parentName} > ${c.name}`), c);
         }
       }
       for (const c of categories) {
         const plainKey = normalizeName(c.name);
-        if (!catByNorm.has(plainKey)) catByNorm.set(plainKey, c);
+        if (!catByKind[c.kind].has(plainKey)) catByKind[c.kind].set(plainKey, c);
       }
-      const lineIds = new Set(lines.map((l) => l.id));
+      const lineById = new Map(lines.map((l) => [l.id, l]));
 
       const format = {
         type: 'object',
@@ -244,32 +271,36 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
           ],
         },
         'suggestImportLines',
+        { priority: 'low', ...(callOpts?.signal ? { signal: callOpts.signal } : {}) },
       );
       if (!res?.message?.content) return [];
-      const parsed = rawImportSuggestionsSchema.safeParse(parseJsonSafe(res.message.content));
-      if (!parsed.success) {
+      const items = parseRawImportSuggestions(parseJsonSafe(res.message.content));
+      if (items.length === 0) {
         log.warn?.({ task: 'suggestImportLines' }, 'resposta JSON da IA inválida');
         return [];
       }
 
       const suggestions: AiImportSuggestion[] = [];
-      for (const item of parsed.data.items) {
-        if (!lineIds.has(item.id)) continue;
+      for (const item of items) {
+        const line = lineById.get(item.id);
+        if (!line) continue;
+        const catMap = catByKind[line.type];
+        const topMap = topLevelByKind[line.type];
         const rawSuggestedNew = item.suggestedNewCategory?.trim() || null;
         const rawSuggestedParent = item.suggestedParentCategory?.trim() || null;
         const matchedCat =
-          (item.category ? catByNorm.get(normalizeName(item.category)) : undefined) ??
+          (item.category ? catMap.get(normalizeName(item.category)) : undefined) ??
           (rawSuggestedNew && rawSuggestedParent
-            ? catByNorm.get(normalizeName(`${rawSuggestedParent} › ${rawSuggestedNew}`))
+            ? catMap.get(normalizeName(`${rawSuggestedParent} › ${rawSuggestedNew}`))
             : undefined) ??
-          (rawSuggestedNew ? catByNorm.get(normalizeName(rawSuggestedNew)) : undefined);
+          (rawSuggestedNew ? catMap.get(normalizeName(rawSuggestedNew)) : undefined);
         const isRegularKind =
           !item.specialKind || item.specialKind === 'income' || item.specialKind === 'expense';
         const suggestedNewCategory =
           !matchedCat && isRegularKind && rawSuggestedNew ? rawSuggestedNew.slice(0, 40) : null;
         const resolvedParent =
           suggestedNewCategory && rawSuggestedParent
-            ? topLevelByNorm.get(normalizeName(rawSuggestedParent))
+            ? topMap.get(normalizeName(rawSuggestedParent))
             : undefined;
         suggestions.push({
           importKey: item.id,
@@ -472,76 +503,80 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       onDelta?: (chunk: string) => void,
     ): Promise<string> {
       if (!opts.model.trim()) return '';
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
-      const startedAt = Date.now();
-      try {
-        const res = await fetchFn(`${baseUrl}/api/chat`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            model: opts.model,
-            stream: true,
-            think: false,
-            messages,
-            options: {
-              temperature: 0,
-              num_ctx: chatOpts?.numCtx ?? 2048,
-              num_predict: chatOpts?.maxTokens ?? 420,
-            },
-          }),
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) {
-          log.warn?.(
-            { task: 'chatStream', status: res.status, ms: Date.now() - startedAt },
-            'ollama stream respondeu com erro',
-          );
-          return '';
-        }
+      return queue.enqueue('high', async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+        const startedAt = Date.now();
+        try {
+          const res = await fetchFn(`${baseUrl}/api/chat`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: opts.model,
+              stream: true,
+              think: false,
+              messages,
+              options: {
+                temperature: 0,
+                num_ctx: chatOpts?.numCtx ?? DEFAULT_NUM_CTX,
+                num_predict: chatOpts?.maxTokens ?? 420,
+              },
+            }),
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) {
+            log.warn?.(
+              { task: 'chatStream', status: res.status, ms: Date.now() - startedAt },
+              'ollama stream respondeu com erro',
+            );
+            return '';
+          }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let full = '';
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let full = '';
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            const parsed = parseJsonSafe(line) as { message?: { content?: string } } | null;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line) continue;
+              const parsed = parseJsonSafe(line) as { message?: { content?: string } } | null;
+              const delta = parsed?.message?.content;
+              if (delta) {
+                full += delta;
+                onDelta?.(delta);
+              }
+            }
+          }
+          if (buffer.trim()) {
+            const parsed = parseJsonSafe(buffer.trim()) as {
+              message?: { content?: string };
+            } | null;
             const delta = parsed?.message?.content;
             if (delta) {
               full += delta;
               onDelta?.(delta);
             }
           }
+          log.info?.({ task: 'chatStream', ms: Date.now() - startedAt }, 'ollama stream concluído');
+          return full;
+        } catch (err) {
+          const aborted = (err as { name?: string } | null)?.name === 'AbortError';
+          log.warn?.(
+            { task: 'chatStream', aborted, ms: Date.now() - startedAt },
+            aborted ? 'ollama stream excedeu tempo limite' : 'ollama stream indisponível',
+          );
+          return '';
+        } finally {
+          clearTimeout(timer);
         }
-        if (buffer.trim()) {
-          const parsed = parseJsonSafe(buffer.trim()) as { message?: { content?: string } } | null;
-          const delta = parsed?.message?.content;
-          if (delta) {
-            full += delta;
-            onDelta?.(delta);
-          }
-        }
-        log.info?.({ task: 'chatStream', ms: Date.now() - startedAt }, 'ollama stream concluído');
-        return full;
-      } catch (err) {
-        const aborted = (err as { name?: string } | null)?.name === 'AbortError';
-        log.warn?.(
-          { task: 'chatStream', aborted, ms: Date.now() - startedAt },
-          aborted ? 'ollama stream excedeu tempo limite' : 'ollama stream indisponível',
-        );
-        return '';
-      } finally {
-        clearTimeout(timer);
-      }
+      });
     },
 
     async extractPdfRows(text: string): Promise<RawPdfRow[]> {
@@ -675,6 +710,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
           ],
         },
         'summarizeInsights',
+        { priority: 'low' },
       );
       const text = res?.message?.content?.trim();
       return text || null;

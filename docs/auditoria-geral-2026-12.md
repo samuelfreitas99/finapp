@@ -199,7 +199,7 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
 
 ### Fase 20 — Confiabilidade, precisão e velocidade da IA local (P1)
 
-- [ ] **20.1 Precisão numérica, contexto e ferramentas do assistente**
+- [x] **20.1 Precisão numérica, contexto e ferramentas do assistente**
   - Criar `formatAmountsForAi` (strings explícitas `"R$ X,XX"`) para `summarizeInsights` (`jobs/summaries.ts`, `insights/routes.ts`, `catchup/routes.ts`); checar `dedupeKey` **antes** de chamar Ollama.
   - `POST /assistant/ask-stream`: extrair mês nomeado/`YYYY-MM`, `kind` (`income`/`expense`) e deltas de `simulate_scenario` antes do prefetch; substituir slice bruto de JSON por resumo compacto estruturado.
   - Elevar `numCtx` para `4096` (ou orçamento explícito de tokens) em `assistant/routes.ts`.
@@ -207,7 +207,7 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
   - Trocar `.parse()` por `.safeParse()` em `executeAssistantTool` com fallback gracioso para o LLM.
   - Filtrar `!isSystem` e estornos/reembolsos em SQL em `get_top_expenses`, `insights/service.ts`, `recurrences/ai-review` e `debts/ai-advice`.
   - Permitir que `instant`, `fast_tool` e `propose_action` funcionem mesmo com `AI_PROVIDER=none`.
-- [ ] **20.2 Fila de prioridade no Ollama, lotes de importação e validação**
+- [x] **20.2 Fila de prioridade no Ollama, lotes de importação e validação**
   - Criar fila de prioridade em processo (concorrência `1`): **Alta** (chat, comprovante, quick-entry) antes de **Baixa** (importação em lote, resumos), com abort entre chunks ao cancelar/reenviar importação.
   - Validar `rawImportSuggestionsSchema` item a item (não descartar lote de 10 por 1 campo longo) e checar `matchedCat.kind === line.type` em `suggestImportLines` e `quick-entry`.
   - Adicionar `{ timeout }` em `renderPdfPagesToJpegBase64` (`pdftoppm`), corrigir `BALANCE_DESC_RE` (acento) e limitar polling de `ImportPage.tsx` + fallback real quando `RUN_JOBS=false`.

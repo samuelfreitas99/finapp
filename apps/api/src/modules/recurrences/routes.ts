@@ -13,13 +13,14 @@ import {
   updateRecurrenceBodySchema,
   type Recurrence,
 } from '@finapp/shared';
-import { and, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, lte, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { recurrences, transactions } from '../../db/schema';
+import { categories, recurrences, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry } from '../accounts/service';
+import { sanitizeAssistantReply } from '../assistant/guardrails';
 import { cardForEntry } from '../cards/service';
 import { categoryForEntry } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -214,13 +215,19 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
           transferId: transactions.transferId,
         })
         .from(transactions)
+        .leftJoin(categories, eq(categories.id, transactions.categoryId))
         .where(
           and(
             eq(transactions.spaceId, spaceId),
             eq(transactions.status, 'settled'),
             isNull(transactions.deletedAt),
             isNull(transactions.transferId),
-            inArray(transactions.type, ['income', 'expense']),
+            isNull(transactions.reimbursesTransactionId),
+            or(isNull(transactions.categoryId), eq(categories.isSystem, false)),
+            or(
+              eq(transactions.type, 'expense'),
+              and(eq(transactions.type, 'income'), isNull(transactions.invoiceId)),
+            ),
             gte(transactions.date, fromDate),
             lte(transactions.date, t),
           ),
@@ -332,7 +339,7 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
       };
     }
 
-    const aiText = await ai.summarizeInsights({
+    const rawAiText = await ai.summarizeInsights({
       context: 'Revisão prática de receitas e despesas fixas',
       despesasFixasMensais: fmt(monthlyFixedExpense),
       receitasFixasMensais: fmt(monthlyFixedIncome),
@@ -349,10 +356,11 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
         diferencaPct: d.diffPct,
       })),
     });
+    const aiText = rawAiText ? sanitizeAssistantReply(rawAiText) : '';
 
     return {
       source: aiText ? ('ai' as const) : ('deterministic' as const),
-      summary: aiText ?? fallback,
+      summary: aiText || fallback,
       monthlyFixedIncome,
       monthlyFixedExpense,
       commitmentPct,

@@ -2,9 +2,11 @@ import { compareDates, catchUpStatus, endOfMonth, type CatchUpInvoiceInput } fro
 import { catchUpSettleBatchBodySchema, type CatchUpStatus } from '@finapp/shared';
 import { and, asc, eq, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import { createShortTtlCache } from '../../ai';
 import { accounts, creditCards, invoices, transactions } from '../../db/schema';
 import { currentUser } from '../../plugins/auth';
 import { balancesFor } from '../accounts/service';
+import { sanitizeAssistantReply } from '../assistant/guardrails';
 import { cardLedger } from '../cards/service';
 import { recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -12,6 +14,7 @@ import { transferLegs } from '../transactions/service';
 
 /** Assistente "Colocar em dia" (`/em-dia`, 12.6). */
 export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
+  const summaryAiCache = createShortTtlCache<string>(5 * 60_000);
   app.get('/catch-up', async (request): Promise<CatchUpStatus> => {
     const spaceId = spaceIdOf(request);
     const t = today();
@@ -335,29 +338,16 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
   app.get('/catch-up/summary-ai', async (request) => {
     const spaceId = spaceIdOf(request);
     const t = today();
-    const [pendingCountRow, overdueRow, activeCards] = await Promise.all([
+    const monthEnd = endOfMonth(t);
+    const [activeAccounts, activeCards] = await Promise.all([
       db
-        .select({ count: sql<string>`count(*)` })
-        .from(transactions)
+        .select({ id: accounts.id })
+        .from(accounts)
         .where(
           and(
-            eq(transactions.spaceId, spaceId),
-            eq(transactions.status, 'planned'),
-            isNotNull(transactions.accountId),
-            isNull(transactions.invoiceId),
-            lt(transactions.date, t),
-            isNull(transactions.deletedAt),
-          ),
-        ),
-      db
-        .select({ count: sql<string>`count(*)` })
-        .from(transactions)
-        .where(
-          and(
-            eq(transactions.spaceId, spaceId),
-            eq(transactions.status, 'planned'),
-            eq(transactions.estimated, true),
-            isNull(transactions.deletedAt),
+            eq(accounts.spaceId, spaceId),
+            isNull(accounts.deletedAt),
+            isNull(accounts.archivedAt),
           ),
         ),
       db
@@ -371,8 +361,43 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
           ),
         ),
     ]);
+    const activeAccountIds = activeAccounts.map((a) => a.id);
+    const [pendingCountRow, variableCountRow] =
+      activeAccountIds.length === 0
+        ? [[{ count: '0' }], [{ count: '0' }]]
+        : await Promise.all([
+            db
+              .select({ count: sql<string>`count(*)` })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.spaceId, spaceId),
+                  eq(transactions.status, 'planned'),
+                  inArray(transactions.accountId, activeAccountIds),
+                  isNull(transactions.invoiceId),
+                  lt(transactions.date, t),
+                  inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
+                  isNull(transactions.deletedAt),
+                ),
+              ),
+            db
+              .select({ count: sql<string>`count(*)` })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.spaceId, spaceId),
+                  eq(transactions.status, 'planned'),
+                  eq(transactions.estimated, true),
+                  inArray(transactions.accountId, activeAccountIds),
+                  isNull(transactions.invoiceId),
+                  lte(transactions.date, monthEnd),
+                  inArray(transactions.type, ['income', 'expense', 'transfer_in', 'transfer_out']),
+                  isNull(transactions.deletedAt),
+                ),
+              ),
+          ]);
     const overdue = Number(pendingCountRow[0]?.count ?? 0);
-    const variable = Number(overdueRow[0]?.count ?? 0);
+    const variable = Number(variableCountRow[0]?.count ?? 0);
     const missingCards = activeCards.filter((c) => !c.paymentAccountId).map((c) => c.name);
     const unpaidInvoiceLabels: string[] = [];
     for (const c of activeCards) {
@@ -413,17 +438,25 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
     if (!ai?.isEnabled()) {
       return { source: 'deterministic' as const, summary: fallback };
     }
-    const aiText = await ai.summarizeInsights({
+    const payload = {
       context: 'Orientação para colocar as finanças em dia',
-      unpaidInvoicesCount: unpaidInvoiceLabels.length,
-      unpaidInvoices: unpaidInvoiceLabels,
-      overduePlannedCount: overdue,
-      variableEstimatedCount: variable,
-      cardsWithoutPaymentAccount: missingCards,
-    });
+      faturasPendentes: unpaidInvoiceLabels.length,
+      faturas: unpaidInvoiceLabels,
+      previstosVencidos: overdue,
+      valoresVariaveis: variable,
+      cartoesSemContaDePagamento: missingCards,
+    };
+    const cacheKey = `${spaceId}:${JSON.stringify(payload)}`;
+    const cached = summaryAiCache.get(cacheKey);
+    if (cached) {
+      return { source: 'ai' as const, summary: cached };
+    }
+    const rawAiText = await ai.summarizeInsights(payload);
+    const aiText = rawAiText ? sanitizeAssistantReply(rawAiText) : '';
+    if (aiText) summaryAiCache.set(cacheKey, aiText);
     return {
       source: aiText ? ('ai' as const) : ('deterministic' as const),
-      summary: aiText ?? fallback,
+      summary: aiText || fallback,
     };
   });
 }

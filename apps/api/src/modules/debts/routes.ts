@@ -6,13 +6,14 @@ import {
   type DebtDetail,
   type DebtPreview,
 } from '@finapp/shared';
-import { and, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { addDays, amortizeExtra, compareDates } from '@finapp/core';
-import { debts, transactions } from '../../db/schema';
+import { categories, debts, transactions } from '../../db/schema';
 import { badRequest } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry } from '../accounts/service';
+import { sanitizeAssistantReply } from '../assistant/guardrails';
 import { cardForEntry } from '../cards/service';
 import { systemCategoryId } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -212,12 +213,16 @@ export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext
       db
         .select({ amount: transactions.amount })
         .from(transactions)
+        .leftJoin(categories, eq(categories.id, transactions.categoryId))
         .where(
           and(
             eq(transactions.spaceId, spaceId),
             eq(transactions.type, 'income'),
             eq(transactions.status, 'settled'),
             isNull(transactions.transferId),
+            isNull(transactions.invoiceId),
+            isNull(transactions.reimbursesTransactionId),
+            or(isNull(transactions.categoryId), eq(categories.isSystem, false)),
             isNull(transactions.deletedAt),
             gte(transactions.date, addDays(t, -90)),
             lte(transactions.date, t),
@@ -345,7 +350,7 @@ export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext
       return { source: 'deterministic' as const, summary: fallback, metrics };
     }
 
-    const aiText = await ai.summarizeInsights({
+    const rawAiText = await ai.summarizeInsights({
       context: 'Análise prática de financiamento ou dívida pessoal',
       debtName: debt.name,
       direction: debt.direction === 'owed_to_me' ? 'a_receber' : 'a_pagar',
@@ -364,10 +369,11 @@ export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext
           }
         : null,
     });
+    const aiText = rawAiText ? sanitizeAssistantReply(rawAiText) : '';
 
     return {
       source: aiText ? ('ai' as const) : ('deterministic' as const),
-      summary: aiText ?? fallback,
+      summary: aiText || fallback,
       metrics,
     };
   });

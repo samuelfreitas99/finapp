@@ -2,6 +2,7 @@ import {
   addYearMonths,
   analyzeFinancialBehavior,
   detectRecurringPatterns,
+  endOfMonth,
   projectCashFlow,
   simulateScenario,
   yearMonthOf,
@@ -55,9 +56,15 @@ export async function computeSpaceInsights(
           eq(transactions.spaceId, spaceId),
           isNull(transactions.deletedAt),
           eq(transactions.status, 'settled'),
+          isNull(transactions.transferId),
+          isNull(transactions.reimbursesTransactionId),
+          or(isNull(transactions.categoryId), eq(categories.isSystem, false)),
           gte(transactions.date, fromDate),
           lte(transactions.date, today),
-          or(eq(transactions.type, 'income'), eq(transactions.type, 'expense')),
+          or(
+            eq(transactions.type, 'expense'),
+            and(eq(transactions.type, 'income'), isNull(transactions.invoiceId)),
+          ),
         ),
       ),
     db
@@ -126,7 +133,7 @@ export async function runSpaceSimulation(
 ): Promise<ScenarioSimulation> {
   const fromMonth = yearMonthOf(today);
   const endMonth = addYearMonths(fromMonth, months - 1);
-  const until = `${endMonth}-28` as ISODate;
+  const until = endOfMonth(`${endMonth}-01` as ISODate);
   const collected = await collectProjectionEntries(db, spaceId, today, until, {
     includeCardAverage: true,
   });

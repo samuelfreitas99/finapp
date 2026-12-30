@@ -443,7 +443,17 @@ export function ImportPage() {
   useEffect(() => {
     if (!aiBatchId || !spaceId) return;
     let cancelled = false;
+    let attempts = 0;
+    const MAX_AI_POLL_ATTEMPTS = 100;
+    const catById = new Map((categories.data ?? []).map((c) => [c.id, c]));
     const timer = window.setInterval(async () => {
+      attempts += 1;
+      if (attempts > MAX_AI_POLL_ATTEMPTS) {
+        window.clearInterval(timer);
+        setAiPolling(false);
+        setAiBatchId(null);
+        return;
+      }
       try {
         const res = await api<AiImportBatchResponse>(
           spacePath(spaceId, `/import/suggestions/${aiBatchId}`),
@@ -472,13 +482,16 @@ export function ImportPage() {
                       nextSpecial = 'loan_received';
                     }
                   }
+                  const suggestedCat = sug.categoryId ? catById.get(sug.categoryId) : undefined;
+                  const safeSuggestedCatId =
+                    suggestedCat && suggestedCat.kind === line.type ? sug.categoryId : '';
                   return {
                     ...line,
                     aiSuggestion: sug,
                     specialKind: nextSpecial,
-                    // Só pré-seleciona se a pessoa ainda não escolheu categoria.
+                    // Só pré-seleciona se a pessoa ainda não escolheu categoria e o kind bater.
                     chosenCategory:
-                      line.chosenCategory || (nextSpecial ? '' : (sug.categoryId ?? '')),
+                      line.chosenCategory || (nextSpecial ? '' : (safeSuggestedCatId ?? '')),
                   };
                 })
               : cur,
@@ -496,7 +509,7 @@ export function ImportPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [aiBatchId, spaceId, isCard]);
+  }, [aiBatchId, spaceId, isCard, categories.data]);
 
   const readBase64File = (f: File) =>
     new Promise<string>((resolve, reject) => {

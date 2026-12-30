@@ -118,6 +118,25 @@ describe.skipIf(!testDatabaseUrl)('quick-entry parse API (15.6 & 18.3)', () => {
     expect(txs).toHaveLength(0);
   });
 
+  it('ignores incompatible AI categoryHint kind (20.2)', async () => {
+    aiParseSpy.mockResolvedValueOnce({
+      kind: 'expense',
+      amountCents: 8900,
+      description: 'Compra aleatória',
+      date: '2026-12-29',
+      accountHint: 'Nubank',
+      categoryHint: 'Salário',
+      confidence: 0.85,
+    });
+    const res = await api('POST', '/quick-entry/parse', {
+      text: 'comprei coisa misteriosa sem valor',
+    });
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.parsed.kind).toBe('expense');
+    expect(data.parsed.categoryId).toBeNull();
+  });
+
   it('parses a receipt image via AI preview without writing to DB', async () => {
     const fakeBase64 = 'data:image/jpeg;base64,' + 'A'.repeat(120);
     aiImageSpy.mockResolvedValueOnce({

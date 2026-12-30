@@ -11,7 +11,7 @@ import {
   type YearMonth,
 } from '@finapp/core';
 import { and, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
-import type { AiProvider } from '../ai';
+import { formatBrlForAi, type AiProvider } from '../ai';
 import type { Db } from '../db/client';
 import {
   accounts,
@@ -21,6 +21,7 @@ import {
   notifications,
   transactions,
 } from '../db/schema';
+import { sanitizeAssistantReply } from '../modules/assistant/guardrails';
 import { NO_CATEGORY, totalsByMonth } from '../modules/budgets/service';
 import { cardLedger } from '../modules/cards/service';
 import { userSpaces } from '../modules/spaces/access';
@@ -256,10 +257,21 @@ export async function generateSummaries(db: Db, today: ISODate, ai?: AiProvider)
 
   let created = 0;
   for (const { userId, type } of subs) {
+    const month = type === 'monthly_summary' ? addYearMonths(yearMonthOf(today), -1) : null;
+    const dedupeKey =
+      type === 'weekly_summary'
+        ? `${userId}:weekly_summary:${isoWeekKey(today)}`
+        : `${userId}:monthly_summary:${month ?? ''}`;
+    const [existing] = await db
+      .select({ id: notifications.id })
+      .from(notifications)
+      .where(eq(notifications.dedupeKey, dedupeKey))
+      .limit(1);
+    if (existing) continue;
+
     const mine = await userSpaces(db, userId);
     if (mine.length === 0) continue;
     let summary;
-    let dedupeKey: string;
     let aiPayload: Record<string, unknown>;
     if (type === 'weekly_summary') {
       const from = addDays(today, -7);
@@ -287,24 +299,29 @@ export async function generateSummaries(db: Db, today: ISODate, ai?: AiProvider)
         upcoming,
       });
       aiPayload = {
-        kind: type,
-        periodLabel,
-        incomeCents: now.income,
-        expenseCents: now.expense,
-        previousExpenseCents: before.expense,
-        topCategories,
-        upcoming,
+        tipo: 'resumo_semanal',
+        periodo: periodLabel,
+        receitas: formatBrlForAi(now.income),
+        despesas: formatBrlForAi(now.expense),
+        despesasPeriodoAnterior: formatBrlForAi(before.expense),
+        topCategorias: topCategories.map((c) => ({
+          categoria: c.name,
+          valor: formatBrlForAi(c.amount),
+        })),
+        proximosVencimentos: {
+          quantidade: upcoming.count,
+          total: formatBrlForAi(upcoming.total),
+        },
       };
-      dedupeKey = `${userId}:weekly_summary:${isoWeekKey(today)}`;
     } else {
-      const month = addYearMonths(yearMonthOf(today), -1);
-      const prev = addYearMonths(month, -1);
+      const targetMonth = month ?? addYearMonths(yearMonthOf(today), -1);
+      const prev = addYearMonths(targetMonth, -1);
       const [now, before] = await Promise.all([
-        Promise.all(mine.map((s) => monthTotals(db, s.id, month))).then(sum),
+        Promise.all(mine.map((s) => monthTotals(db, s.id, targetMonth))).then(sum),
         Promise.all(mine.map((s) => monthTotals(db, s.id, prev))).then(sum),
       ]);
       const topCategories = top(now);
-      const periodLabel = monthName(month);
+      const periodLabel = monthName(targetMonth);
       summary = buildSummary({
         kind: 'monthly',
         periodLabel,
@@ -314,19 +331,23 @@ export async function generateSummaries(db: Db, today: ISODate, ai?: AiProvider)
         topCategories,
       });
       aiPayload = {
-        kind: type,
-        periodLabel,
-        incomeCents: now.income,
-        expenseCents: now.expense,
-        previousExpenseCents: before.expense,
-        topCategories,
+        tipo: 'resumo_mensal',
+        periodo: periodLabel,
+        receitas: formatBrlForAi(now.income),
+        despesas: formatBrlForAi(now.expense),
+        despesasPeriodoAnterior: formatBrlForAi(before.expense),
+        topCategorias: topCategories.map((c) => ({
+          categoria: c.name,
+          valor: formatBrlForAi(c.amount),
+        })),
       };
-      dedupeKey = `${userId}:monthly_summary:${month}`;
     }
     let body = summary.body;
     if (ai?.isEnabled()) {
       try {
-        const tip = shortAiTip(await ai.summarizeInsights(aiPayload));
+        const rawTip = await ai.summarizeInsights(aiPayload);
+        const sanitized = rawTip ? sanitizeAssistantReply(rawTip) : '';
+        const tip = shortAiTip(sanitized || null);
         if (tip) body = `${body}\n${tip}`;
       } catch {
         // Fallback silencioso: mantém o resumo determinístico exato.
