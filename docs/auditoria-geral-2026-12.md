@@ -163,12 +163,12 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
 
 ### Fase 19 — Integridade, segurança, backups e motor financeiro (P0)
 
-- [ ] **19.1 Saúde do backup, headers HTTP, logs e regras órfãs**
+- [x] **19.1 Saúde do backup, headers HTTP, logs e regras órfãs**
   - Desbloquear `restic` (`restic unlock`), rodar `backup.sh` completo e validar cópia no Google Drive.
   - Adicionar verificação automática de idade do último snapshot/sync externo (log + alerta).
   - Aplicar headers de segurança HTTP (`@fastify/helmet` ou hook equivalente com CSP compatível com PWA), silenciar logs de `/api/health` e adicionar rate limit nas rotas custosas de IA.
   - Migrar/remover as `2` `category_rules` antigas apontando para categoria arquivada.
-- [ ] **19.2 Isolamento entre espaços e proteção contra força bruta**
+- [x] **19.2 Isolamento entre espaços e proteção contra força bruta**
   - `POST /api/me/delete`: checar `throttle.waitSeconds` **antes** da senha e chamar `throttle.success` ao acertar.
   - `updateCardItem`: validar `reimbursesTransactionId`/`linkedTransactionId` via `findTransaction` e aplicar `specialKind`.
   - `POST /import/commit` (`loanItems`): validar `contactId` com `assertContact`.

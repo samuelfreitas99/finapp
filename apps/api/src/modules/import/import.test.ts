@@ -1272,4 +1272,23 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     });
     expect(badRule.statusCode).toBe(400);
   });
+
+  it('rejects loanItems referencing a contactId from another space', async () => {
+    const fakeContactId = '01900000-0000-7000-8000-000000000099';
+    const res = await api('POST', '/import/commit', {
+      accountId,
+      items: [
+        {
+          importKey: 'fit:cross-contact-1',
+          date: '2026-10-10',
+          type: 'expense',
+          amount: 20000,
+          description: 'Empréstimo teste',
+          specialAction: { kind: 'loan_given', contactId: fakeContactId },
+        },
+      ],
+    });
+    expect(res.statusCode).toBeGreaterThanOrEqual(400);
+    expect(res.statusCode).toBeLessThan(500);
+  });
 });

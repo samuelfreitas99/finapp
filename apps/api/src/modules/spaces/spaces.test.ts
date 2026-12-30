@@ -536,4 +536,15 @@ describe.skipIf(!testDatabaseUrl)('account deletion (integration)', () => {
     expect(await count('transactions', `description = 'Do Caio' and created_by is null`)).toBe(1);
     expect(await count('space_members', `space_id = '${shared}'`)).toBe(1);
   });
+
+  it('returns 404 when creating invite for a space the user does not belong to', async () => {
+    const davi = await signUp('Davi', 'davi@ex.com');
+    const eva = await signUp('Eva', 'eva@ex.com');
+    const evaShared = (await call(eva, 'POST', '/api/spaces', { name: 'Privado Eva' })).json().id;
+    // Tanto pessoal quanto compartilhado alheio devem retornar 404 (sem oráculo).
+    expect((await call(davi, 'POST', '/api/invites', { spaceId: eva.personal })).statusCode).toBe(
+      404,
+    );
+    expect((await call(davi, 'POST', '/api/invites', { spaceId: evaShared })).statusCode).toBe(404);
+  });
 });

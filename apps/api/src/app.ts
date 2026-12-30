@@ -8,6 +8,7 @@ import { createNoneAiProvider, type AiProvider } from './ai';
 import type { Auth } from './auth/auth';
 import type { Db } from './db/client';
 import { ApiError } from './http/errors';
+import { createRateLimiter } from './http/rate-limit';
 import { accountRoutes } from './modules/accounts/routes';
 import { cardRoutes } from './modules/cards/routes';
 import { categoryRoutes } from './modules/categories/routes';
@@ -62,6 +63,8 @@ export interface AppOptions {
   enqueueAiImport?: (payload: AiImportJobPayload) => Promise<void>;
   /** "Hoje" (YYYY-MM-DD, America/Sao_Paulo). Injetável nos testes. */
   today?: () => ISODate;
+  /** Ativa rate limit nas rotas custosas de IA (padrão: true). */
+  rateLimitAi?: boolean;
 }
 
 export function buildApp({
@@ -76,8 +79,27 @@ export function buildApp({
   enqueueAiImport,
   redirectHosts = [],
   passwordResetEmail = false,
+  rateLimitAi = true,
 }: AppOptions = {}) {
   const app = Fastify({ logger, trustProxy: true });
+  const assistantLimiter = createRateLimiter({ max: 20, windowMs: 60_000 });
+  const heavyVisionLimiter = createRateLimiter({ max: 10, windowMs: 60_000 });
+
+  // Headers de segurança HTTP (CSP compatível com o PWA e fontes locais).
+  app.addHook('onSend', async (_request, reply, payload) => {
+    const defaults: Record<string, string> = {
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
+      'Content-Security-Policy':
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    };
+    for (const [header, value] of Object.entries(defaults)) {
+      if (!reply.hasHeader(header)) reply.header(header, value);
+    }
+    return payload;
+  });
 
   // Troca de domínio: o endereço antigo continua no túnel e manda para o novo.
   if (redirectHosts.length) {
@@ -110,7 +132,7 @@ export function buildApp({
     });
   });
 
-  app.get('/api/health', async (): Promise<HealthResponse> => {
+  app.get('/api/health', { logLevel: 'silent' }, async (): Promise<HealthResponse> => {
     return { status: 'ok', time: new Date().toISOString() };
   });
 
@@ -135,6 +157,33 @@ export function buildApp({
     spaceRoutes(app, db, today);
     rachaRoutes(app, db, today);
     spaceScoped(app, db, (scoped) => {
+      if (rateLimitAi) {
+        scoped.addHook('preHandler', async (request, reply) => {
+          const user = request.user;
+          if (!user || request.method !== 'POST') return;
+          const path = request.url.split('?')[0] ?? '';
+          let limiter = null;
+          if (path.endsWith('/assistant/ask') || path.endsWith('/assistant/ask-stream')) {
+            limiter = assistantLimiter;
+          } else if (path.endsWith('/quick-entry/parse-image')) {
+            limiter = heavyVisionLimiter;
+          } else if (path.endsWith('/import/preview')) {
+            const fmt = (request.body as { format?: unknown } | undefined)?.format;
+            if (fmt === 'pdf' || fmt === 'image') limiter = heavyVisionLimiter;
+          }
+          if (!limiter) return;
+          const res = limiter.check(user.id);
+          if (!res.allowed) {
+            reply.header('Retry-After', String(res.retryAfterSeconds));
+            return reply.code(429).send({
+              error: {
+                code: 'rate_limited',
+                message: 'Muitas solicitações para o assistente. Aguarde alguns segundos.',
+              },
+            });
+          }
+        });
+      }
       const ctx = {
         db,
         today,
