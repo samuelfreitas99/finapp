@@ -489,6 +489,7 @@ export interface DebtInstallmentState {
   principalPart: Cents;
   interestPart: Cents;
   paidAmount: Cents;
+  discount?: Cents;
   /** Pago integralmente (inclusive com desconto). */
   paid: boolean;
 }
@@ -574,14 +575,15 @@ export function debtSummary(
       continue;
     }
     s.remainingCount++;
-    s.remainingAmount += Math.max(0, i.amount - i.paidAmount);
+    const open = Math.max(0, i.amount - i.paidAmount - (i.discount ?? 0));
+    s.remainingAmount += open;
     s.interestToPay += i.interestPart;
     if (s.expectedPayoffDate === null || compareDates(i.dueDate, s.expectedPayoffDate) > 0) {
       s.expectedPayoffDate = i.dueDate;
     }
     if (isPastDue(i.dueDate, today)) {
       s.lateCount++;
-      s.lateAmount += Math.max(0, i.amount - i.paidAmount);
+      s.lateAmount += open;
     }
   }
   const denom = s.paidAmount + s.remainingAmount;

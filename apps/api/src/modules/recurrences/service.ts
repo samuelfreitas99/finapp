@@ -111,6 +111,7 @@ export async function materialize(
   const card = row.cardId ? await findCard(db, row.spaceId, row.cardId) : null;
   const account = row.accountId ? await findAccount(db, row.spaceId, row.accountId) : null;
   const toAccount = row.toAccountId ? await findAccount(db, row.spaceId, row.toAccountId) : null;
+  if (card?.archivedAt || account?.archivedAt || toAccount?.archivedAt) return 0;
   const transferCatId =
     row.type === 'transfer' ? await systemCategoryId(db, row.spaceId, 'transfer') : null;
   let created = 0;
@@ -220,6 +221,29 @@ export async function removePlannedFrom(
         eq(transactions.detached, false),
         isNull(transactions.deletedAt),
         gte(transactions.recurrenceKey, fromKey),
+      ),
+    );
+}
+
+/**
+ * Apaga previstos não editados da recorrência com `date >= fromDate` (evita comparar
+ * `recurrenceKey` tipo `YYYY-MM#0` contra data ISO `'YYYY-MM-DD'`).
+ */
+export async function removePlannedFromDate(
+  db: DbExecutor,
+  recurrenceId: string,
+  fromDate: ISODate,
+) {
+  await db
+    .update(transactions)
+    .set({ deletedAt: new Date() })
+    .where(
+      and(
+        eq(transactions.recurrenceId, recurrenceId),
+        eq(transactions.status, 'planned'),
+        eq(transactions.detached, false),
+        isNull(transactions.deletedAt),
+        gte(transactions.date, fromDate),
       ),
     );
 }

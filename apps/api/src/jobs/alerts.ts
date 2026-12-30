@@ -4,6 +4,7 @@ import {
   buildBudgetAlerts,
   endOfMonth,
   inQuietHours,
+  projectCashFlow,
   yearMonthOf,
   REFERENCE_TIME_ZONE,
   type AlertSettings,
@@ -25,9 +26,8 @@ import {
   transactions,
 } from '../db/schema';
 import { budgetStatuses } from '../modules/budgets/service';
-import { balancesFor } from '../modules/accounts/service';
 import { cardLedger } from '../modules/cards/service';
-import { collectCoverageGaps } from '../modules/projection/service';
+import { collectCoverageGaps, collectProjectionEntries } from '../modules/projection/service';
 import type { PushSender } from '../modules/notifications/push';
 import { settingsOf } from '../modules/notifications/routes';
 
@@ -85,13 +85,20 @@ export async function generateAlerts(db: Db, today: ISODate): Promise<number> {
           )
       : [];
 
+    const monthEnd = endOfMonth(today);
     const included = accountRows.filter((a) => a.includeInTotals);
-    const forecast = included.length
-      ? [...(await balancesFor(db, spaceId, included, today, endOfMonth(today))).values()].reduce(
-          (s, b) => s + b.forecast,
-          0,
-        )
-      : null;
+    let forecastWithInvoices: number | null = null;
+    if (included.length) {
+      const collected = await collectProjectionEntries(db, spaceId, today, monthEnd);
+      const projected = projectCashFlow({
+        startingBalance: collected.startingBalance,
+        startMonth: yearMonthOf(today),
+        months: 1,
+        entries: collected.entries,
+        today,
+      });
+      forecastWithInvoices = projected[0]?.closingBalance ?? collected.startingBalance;
+    }
 
     const cardRows = await db
       .select()
@@ -128,13 +135,6 @@ export async function generateAlerts(db: Db, today: ISODate): Promise<number> {
         });
       }
     }
-
-    // Previsão do mês como no Planejamento: contas + o que falta pagar das faturas do mês.
-    const monthEnd = endOfMonth(today);
-    const invoiceDue = invoices
-      .filter((i) => i.remaining > 0 && i.dueDate <= monthEnd)
-      .reduce((s, i) => s + i.remaining, 0);
-    const forecastWithInvoices = forecast === null ? null : forecast - invoiceDue;
 
     // Orçamentos do mês: avisos de 80% e 100% (uma vez por categoria, mês e faixa).
     const month = yearMonthOf(today);

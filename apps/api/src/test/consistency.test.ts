@@ -213,4 +213,61 @@ describe.skipIf(!testDatabaseUrl)('consistency across screens (integration)', ()
     );
     expect(home.lowestBalance60d.balance).toBeLessThanOrEqual(home.forecastBalance);
   });
+
+  it('includes debt installments in commitments and dashboard planned totals, and shifts financing on propertyWorstCase', async () => {
+    const prop = (
+      await api('POST', '/debts', {
+        name: 'Apto Teste',
+        kind: 'property',
+        completionDate: '2026-11-30',
+        completionDeadline: '2027-01-31',
+        paymentAccountId: accountId,
+        phases: [
+          {
+            name: 'Juros',
+            system: 'variable',
+            firstDueDate: '2026-10-20',
+            endsAtCompletion: true,
+            values: [{ month: '2026-10', amount: 50000 }],
+          },
+          {
+            name: 'Financiamento',
+            system: 'fixed',
+            installments: 2,
+            installmentAmount: 200000,
+            firstDueDate: '2026-12-10',
+            startsAfterCompletion: true,
+          },
+        ],
+      })
+    ).json();
+
+    const commitments = (await api('GET', '/commitments?from=2026-10&to=2026-12')).json();
+    const allItems = commitments.months.flatMap(
+      (m: { items: { kind: string; debtId: string | null }[] }) => m.items,
+    );
+    expect(
+      allItems.some(
+        (i: { kind: string; debtId: string | null }) => i.kind === 'debt' && i.debtId === prop.id,
+      ),
+    ).toBe(true);
+
+    const home = (await api('GET', '/dashboard?month=2026-10')).json();
+    // Fixa (12000) + carnê (30000) + parcela de juros de obra (50000).
+    expect(home.expense.planned).toBe(12000 + 30000 + 50000);
+
+    // Pior caso: adia entrega de nov/26 para jan/27 -> financiamento sai de dez/26 e vai para fev/27.
+    const decBase = (await api('GET', '/projection/month/2026-12')).json();
+    const decWorst = (await api('GET', '/projection/month/2026-12?propertyWorstCase=true')).json();
+    const baseFin = decBase.items.filter(
+      (i: { debtId: string | null; description: string }) =>
+        i.debtId === prop.id && i.description.includes('Financiamento'),
+    );
+    const worstFin = decWorst.items.filter(
+      (i: { debtId: string | null; description: string }) =>
+        i.debtId === prop.id && i.description.includes('Financiamento'),
+    );
+    expect(baseFin.length).toBe(1);
+    expect(worstFin.length).toBe(0);
+  });
 });

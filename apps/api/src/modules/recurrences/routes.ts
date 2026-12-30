@@ -29,6 +29,7 @@ import {
   occurrenceDescription,
   occurrencesOf,
   removePlannedFrom,
+  removePlannedFromDate,
   toRule,
   windowEnd,
   windowStart,
@@ -496,7 +497,7 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
     const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
     const current = await findRecurrence(db, spaceId, id);
     await db.transaction(async (tx) => {
-      await removePlannedFrom(tx, current.id, today());
+      await removePlannedFromDate(tx, current.id, today());
       await tx
         .update(recurrences)
         .set({ deletedAt: new Date() })

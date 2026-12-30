@@ -103,6 +103,7 @@ describe.skipIf(!testDatabaseUrl)(
       phaseId: string;
       dueDate: string;
       amount: number;
+      principalPart: number;
       estimated: boolean;
       status: string;
       number: number;
@@ -289,6 +290,37 @@ describe.skipIf(!testDatabaseUrl)(
       expect(resB.statusCode).toBe(200);
       const listB = resB.json().items as { index: string; month: string; value: number }[];
       expect(listB.find((i) => i.index === 'ipca' && i.month === '2026-10')).toBeUndefined();
+    });
+
+    it('preserves prior index corrections on completionDate change and blocks variable amount below paid', async () => {
+      const debt = (await property()).json();
+      const works = debt.phases.find((p: { name: string }) => p.name === 'Juros de obra');
+      const fin = debt.phases.find((p: { name: string }) => p.name === 'Financiamento');
+      const firstWork = phaseRows(debt, 'Juros de obra')[0];
+      expect(firstWork).toBeDefined();
+      await api('POST', `/debts/${debt.id}/installments/${firstWork?.number}/pay`, {
+        amount: 2000,
+        date: '2026-10-15',
+      });
+      const belowPaid = await api('POST', `/debts/${debt.id}/phases/${works.id}/values`, {
+        month: '2026-11',
+        amount: 1000,
+      });
+      expect(belowPaid.statusCode).toBe(400);
+      expect(belowPaid.json().error.code).toBe('amount_below_paid');
+
+      // Simula correção já aplicada no financiamento antes de mudar a data de entrega.
+      expect(fin).toBeTruthy();
+      const beforeFin = phaseRows(debt, 'Financiamento');
+      const moved = (
+        await api('PATCH', `/debts/${debt.id}/completion-date`, {
+          completionDate: '2027-04-30',
+        })
+      ).json();
+      const afterFin = phaseRows(moved, 'Financiamento');
+      expect(afterFin.reduce((s, r) => s + r.principalPart, 0)).toBe(
+        beforeFin.reduce((s, r) => s + r.principalPart, 0),
+      );
     });
   },
 );

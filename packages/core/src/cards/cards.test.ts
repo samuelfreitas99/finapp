@@ -250,4 +250,39 @@ describe('invoiceLedger (RN 4)', () => {
     expect(unpaidInvoices(carried).map((r) => r.referenceMonth)).toEqual(['2026-12']);
     expect(invoiceToPay(carried, '2026-12-05')?.referenceMonth).toBe('2026-12');
   });
+
+  it('respects weekend grace for partial rollover and carries negative credit forward', () => {
+    // 2026-10-10 é sábado: em 2026-10-11 (domingo) ainda NÃO venceu (isPastDue=false).
+    const sunday = invoiceLedger(
+      [
+        inv('2026-10', '2026-10-03', '2026-10-10', 100000, 40000),
+        inv('2026-11', '2026-11-03', '2026-11-10', 50000),
+      ],
+      '2026-10-11',
+    );
+    expect(sunday[0]).toMatchObject({ status: 'partial', remaining: 60000 });
+    expect(sunday[1]?.carried).toBe(0);
+
+    // 2026-10-12 é feriado nacional (N. Sra. Aparecida), então só vence após 2026-10-13.
+    const afterHoliday = invoiceLedger(
+      [
+        inv('2026-10', '2026-10-03', '2026-10-10', 100000, 40000),
+        inv('2026-11', '2026-11-03', '2026-11-10', 50000),
+      ],
+      '2026-10-14',
+    );
+    expect(afterHoliday[0]).toMatchObject({ status: 'partial', remaining: 0 });
+    expect(afterHoliday[1]?.carried).toBe(60000);
+
+    // Fatura fechada com estorno maior que compras carrega crédito negativo para a próxima.
+    const credit = invoiceLedger(
+      [
+        inv('2026-10', '2026-10-03', '2026-10-10', -5000),
+        inv('2026-11', '2026-11-03', '2026-11-10', 12000),
+      ],
+      '2026-10-20',
+    );
+    expect(credit[0]).toMatchObject({ status: 'paid', total: -5000, remaining: 0 });
+    expect(credit[1]).toMatchObject({ carried: -5000, total: 7000, remaining: 7000 });
+  });
 });

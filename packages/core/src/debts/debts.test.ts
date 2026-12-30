@@ -410,4 +410,23 @@ describe('principalFromPayment (RN 6.1)', () => {
     expect(pricePayment(principal, 0.01, 12)).toBe(8885);
     expect(principalFromPayment(5000, 0, 10)).toBe(50000);
   });
+
+  it('subtracts partial installment discount from remainingAmount and lateAmount', () => {
+    const s = debtSummary(
+      [
+        {
+          dueDate: '2026-10-01',
+          amount: 10000,
+          principalPart: 10000,
+          interestPart: 0,
+          paidAmount: 4000,
+          discount: 1500,
+          paid: false,
+        },
+      ],
+      '2026-10-15',
+    );
+    expect(s.remainingAmount).toBe(4500);
+    expect(s.lateAmount).toBe(4500);
+  });
 });

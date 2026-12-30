@@ -13,7 +13,7 @@ import {
   type MonthlyReport,
   type NetWorthReport,
 } from '@finapp/shared';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { accounts, categories, creditCards, debts, transactions } from '../../db/schema';
 import { badRequest } from '../../http/errors';
@@ -124,13 +124,7 @@ export function reportRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
     const cardRows = await db
       .select()
       .from(creditCards)
-      .where(
-        and(
-          eq(creditCards.spaceId, spaceId),
-          isNull(creditCards.deletedAt),
-          isNull(creditCards.archivedAt),
-        ),
-      );
+      .where(and(eq(creditCards.spaceId, spaceId), isNull(creditCards.deletedAt)));
     let invoicesOpen = 0;
     for (const card of cardRows) {
       const ledger = await cardLedger(db, card, t);
@@ -167,6 +161,7 @@ export function reportRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
           eq(transactions.spaceId, spaceId),
           isNull(transactions.deletedAt),
           eq(transactions.status, 'settled'),
+          lte(transactions.date, t),
           eq(categories.systemKey, 'third_party'),
         ),
       );

@@ -20,6 +20,7 @@ import { and, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import {
   accounts,
+  categories,
   creditCards,
   debtInstallments,
   debtPhases,
@@ -245,15 +246,15 @@ export async function collectProjectionEntries(
       .select({
         cardId: transactions.cardId,
         month: invoices.referenceMonth,
-        total: sql<string>`sum(${transactions.amount})`,
+        total: sql<string>`sum(case when ${transactions.type} = 'expense' then ${transactions.amount} else -${transactions.amount} end)`,
       })
       .from(transactions)
       .innerJoin(invoices, eq(invoices.id, transactions.invoiceId))
+      .leftJoin(categories, eq(categories.id, transactions.categoryId))
       .where(
         and(
           eq(transactions.spaceId, spaceId),
           isNull(transactions.deletedAt),
-          eq(transactions.type, 'expense'),
           eq(transactions.status, 'settled'),
           inArray(
             transactions.cardId,
@@ -262,6 +263,7 @@ export async function collectProjectionEntries(
           isNull(transactions.installmentPlanId),
           isNull(transactions.recurrenceId),
           isNull(transactions.debtInstallmentId),
+          sql`(${categories.id} is null or ${categories.isSystem} = false)`,
           sql`${invoices.referenceMonth} between ${avgFrom} and ${avgTo}`,
         ),
       )
@@ -271,7 +273,7 @@ export async function collectProjectionEntries(
     for (const r of spotRows) {
       if (!r.cardId) continue;
       const list = byCard.get(r.cardId) ?? [];
-      list.push(Number(r.total));
+      list.push(Math.max(0, Number(r.total)));
       byCard.set(r.cardId, list);
     }
 
@@ -354,9 +356,23 @@ export async function collectProjectionEntries(
         .filter((i) => prePhases.has(i.phaseId))
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
       const lastPre = preInsts.at(-1);
-      const postTxIds = insts
-        .filter((i) => postPhases.has(i.phaseId) && i.transactionId && i.status !== 'paid')
-        .map((i) => i.transactionId as string);
+      const postInstIds = insts
+        .filter((i) => postPhases.has(i.phaseId) && i.status !== 'paid')
+        .map((i) => i.id);
+      const postTxRows = postInstIds.length
+        ? await db
+            .select({ id: transactions.id })
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.spaceId, spaceId),
+                inArray(transactions.debtInstallmentId, postInstIds),
+                eq(transactions.status, 'planned'),
+                isNull(transactions.deletedAt),
+              ),
+            )
+        : [];
+      const postTxIds = postTxRows.map((r) => r.id);
       specs.push({
         debtId: prop.id,
         debtName: prop.name,
@@ -450,7 +466,6 @@ export async function collectCoverageGaps(
         and(
           eq(creditCards.spaceId, spaceId),
           isNull(creditCards.deletedAt),
-          isNull(creditCards.archivedAt),
           isNotNull(creditCards.paymentAccountId),
         ),
       ),

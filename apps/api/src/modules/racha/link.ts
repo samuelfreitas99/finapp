@@ -1,3 +1,4 @@
+import { compareDates, todayIn } from '@finapp/core';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { Db } from '../../db/client';
 import { spaceRole } from '../spaces/access';
@@ -41,6 +42,8 @@ export async function syncGroupLink(db: Db, link: Link): Promise<SyncResult> {
         isNull(accounts.deletedAt),
       ),
     );
+  if (!group || !account || account.archivedAt) return result;
+  const today = todayIn();
   const [me] = await db
     .select()
     .from(splitParticipants)
@@ -103,28 +106,35 @@ export async function syncGroupLink(db: Db, link: Link): Promise<SyncResult> {
         .select()
         .from(transactions)
         .where(eq(transactions.id, existing.transactionId));
-      if (tx && (tx.amount !== amount || tx.date !== e.date)) {
+      if (tx && e.date >= account.initialDate && (tx.amount !== amount || tx.date !== e.date)) {
+        const settled = compareDates(e.date, today) <= 0;
         await db
           .update(transactions)
-          .set({ amount, date: e.date })
+          .set({
+            amount,
+            date: e.date,
+            status: settled ? 'settled' : 'planned',
+            settledAt: settled ? (tx.settledAt ?? new Date()) : null,
+          })
           .where(eq(transactions.id, tx.id));
         result.updated++;
       }
       continue;
     }
     if (amount <= 0 || e.date < account.initialDate) continue;
+    const isSettled = compareDates(e.date, today) <= 0;
     const [tx] = await db
       .insert(transactions)
       .values({
         spaceId: link.spaceId,
         type: 'expense',
-        status: 'settled',
+        status: isSettled ? 'settled' : 'planned',
         amount,
         date: e.date,
         description: `Racha ${group.name}: ${e.description}`.slice(0, 200),
         categoryId: link.categoryId,
         accountId: account.id,
-        settledAt: new Date(),
+        settledAt: isSettled ? new Date() : null,
         createdBy: link.userId,
       })
       .returning({ id: transactions.id });

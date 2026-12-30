@@ -28,7 +28,14 @@ import {
 } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { uuidv7 } from 'uuidv7';
-import { accounts, invoicePayments, transactions, transactionTags } from '../../db/schema';
+import {
+  accounts,
+  debtInstallments,
+  debts,
+  invoicePayments,
+  transactions,
+  transactionTags,
+} from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
@@ -42,7 +49,7 @@ import {
   payInvoice,
 } from '../cards/service';
 import { findCategory, categoryForEntry, systemCategoryId } from '../categories/routes';
-import { recordInstallmentPayment } from '../debts/service';
+import { recordInstallmentPayment, syncPlannedEntries } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import {
   assertContact,
@@ -167,7 +174,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       if (body.action === 'settle') {
         const doneTransfers = new Set<string>();
         for (const row of rows) {
-          if (row.status !== 'planned' || row.invoiceId) continue;
+          if (row.status !== 'planned' || row.invoiceId || compareDates(row.date, t) > 0) continue;
           if (row.transferId) {
             if (doneTransfers.has(row.transferId)) continue;
             doneTransfers.add(row.transferId);
@@ -207,7 +214,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         const doneTransfers = new Set<string>();
         const touchedCardIds = new Set<string>();
         for (const row of rows) {
-          if (row.invoicePaymentId) continue;
+          if (row.invoicePaymentId || row.installmentPlanId || row.debtInstallmentId) continue;
           if (row.transferId) {
             if (doneTransfers.has(row.transferId)) continue;
             doneTransfers.add(row.transferId);
@@ -242,7 +249,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
           if (row.type !== 'income' && row.type !== 'expense') continue;
           await tx
             .update(transactions)
-            .set({ categoryId: thirdPartyCatId })
+            .set({ categoryId: thirdPartyCatId, reimbursesTransactionId: null })
             .where(eq(transactions.id, row.id));
           affected++;
         }
@@ -272,7 +279,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         if (cat && row.type !== cat.kind) continue;
         await tx
           .update(transactions)
-          .set({ categoryId: cat?.id ?? null })
+          .set({ categoryId: cat?.id ?? null, reimbursesTransactionId: null })
           .where(eq(transactions.id, row.id));
         affected++;
       }
@@ -447,6 +454,14 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       } else if (specialKind === null) {
         categoryOverride = fields.categoryId ?? null;
       }
+      if (current.debtInstallmentId && current.status === 'settled' && body.status === 'planned') {
+        throw badRequest(
+          'debt_settled_locked',
+          'Para desfazer o pagamento de uma parcela de dívida, exclua o lançamento ou ajuste pela tela da dívida.',
+        );
+      }
+      const clearReimburses =
+        !fields.reimbursesTransactionId && (specialKind === null || specialKind === 'third_party');
       if (fields.linkedTransactionId) {
         const linked = await findTransaction(tx, spaceId, fields.linkedTransactionId);
         if (linked.id === current.id) {
@@ -457,6 +472,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         .update(transactions)
         .set({
           ...fields,
+          ...(clearReimburses ? { reimbursesTransactionId: null } : {}),
           ...(categoryOverride !== undefined ? { categoryId: categoryOverride } : {}),
           // Ocorrência de recorrência editada à mão: a geração não mexe mais nela (RN 3).
           ...(current.recurrenceId ? { detached: true } : {}),
@@ -468,6 +484,16 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         .where(eq(transactions.id, id))
         .returning();
       if (!row) throw new Error('falha ao atualizar lançamento');
+      if (current.debtInstallmentId && current.status === 'planned' && row.status === 'settled') {
+        await recordInstallmentPayment(tx, {
+          installmentId: current.debtInstallmentId,
+          amount: row.amount,
+          date: row.date,
+          transactionId: row.id,
+          today: today(),
+          userId: currentUser(request).id,
+        });
+      }
       if (tagIds) await setTags(tx, spaceId, id, tagIds);
       return row;
     });
@@ -647,6 +673,43 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
           .update(invoicePayments)
           .set({ deletedAt: now })
           .where(eq(invoicePayments.id, current.invoicePaymentId));
+      }
+      if (current.debtInstallmentId && current.status === 'settled') {
+        const [inst] = await tx
+          .select()
+          .from(debtInstallments)
+          .where(
+            and(
+              eq(debtInstallments.id, current.debtInstallmentId),
+              isNull(debtInstallments.deletedAt),
+            ),
+          );
+        if (inst) {
+          const nextPaid = Math.max(0, inst.paidAmount - current.amount);
+          await tx
+            .update(debtInstallments)
+            .set({
+              paidAmount: nextPaid,
+              paidDate: nextPaid > 0 ? inst.paidDate : null,
+              status: nextPaid > 0 ? 'partial' : 'pending',
+              transactionId: null,
+            })
+            .where(eq(debtInstallments.id, inst.id));
+          const [debt] = await tx.select().from(debts).where(eq(debts.id, inst.debtId));
+          if (debt) {
+            const reopened =
+              debt.status === 'paid_off'
+                ? ((
+                    await tx
+                      .update(debts)
+                      .set({ status: 'active' })
+                      .where(eq(debts.id, debt.id))
+                      .returning()
+                  )[0] ?? { ...debt, status: 'active' as const })
+                : debt;
+            await syncPlannedEntries(tx, reopened, today(), currentUser(request).id);
+          }
+        }
       }
     });
     return reply.code(204).send();

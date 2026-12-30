@@ -69,7 +69,11 @@ export async function buildDashboard(
           isNull(transactions.invoiceId),
           gte(transactions.date, from),
           lte(transactions.date, forecastDate),
-          or(isNull(categories.id), eq(categories.isSystem, false)),
+          or(
+            isNull(categories.id),
+            eq(categories.isSystem, false),
+            isNotNull(transactions.debtInstallmentId),
+          ),
           inArray(transactions.type, ['income', 'expense']),
         ),
       )
