@@ -1,4 +1,10 @@
-import { addYearMonths, suggestBudgets, yearMonthOf } from '@finapp/core';
+import {
+  addYearMonths,
+  daysInMonth,
+  parseYearMonth,
+  suggestBudgets,
+  yearMonthOf,
+} from '@finapp/core';
 import {
   budgetsQuerySchema,
   budgetSuggestionsSchema,
@@ -11,14 +17,17 @@ import {
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { budgets, categories } from '../../db/schema';
+import { createShortTtlCache, formatBrlForAi } from '../../ai';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
+import { sanitizeAssistantReply } from '../assistant/guardrails';
 import { findCategory } from '../categories/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { budgetStatuses, spentByMonth } from './service';
 
 /** Orçamentos por categoria de despesa. @see RN 8 */
-export function budgetRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function budgetRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
+  const reviewCache = createShortTtlCache<string>(5 * 60_000);
   app.get('/budgets', async (request): Promise<Budgets> => {
     const spaceId = spaceIdOf(request);
     const query = budgetsQuerySchema.parse(request.query);
@@ -96,6 +105,131 @@ export function budgetRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       existingCategoryIds: new Set(existingBudgets.map((b) => b.categoryId)),
     });
     return budgetSuggestionsSchema.parse({ month, items });
+  });
+
+  /** Análise sob demanda do ritmo dos orçamentos no mês. */
+  app.get('/budgets/ai-review', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const query = budgetsQuerySchema.parse(request.query);
+    const t = today();
+    const currentYm = yearMonthOf(t);
+    const month = query.month ?? currentYm;
+    const statuses = await budgetStatuses(db, spaceId, month);
+    const cats = statuses.length
+      ? await db
+          .select({ id: categories.id, name: categories.name })
+          .from(categories)
+          .where(
+            inArray(
+              categories.id,
+              statuses.map((s) => s.budget.categoryId),
+            ),
+          )
+      : [];
+    const catName = new Map(cats.map((c) => [c.id, c.name]));
+
+    let elapsedRatio = 1;
+    if (month > currentYm) elapsedRatio = 0;
+    else if (month === currentYm) {
+      const { year, month: m } = parseYearMonth(month);
+      const day = Number(t.slice(8, 10));
+      elapsedRatio = Math.min(1, Math.max(0, day / daysInMonth(year, m)));
+    }
+    const elapsedPct = Math.round(elapsedRatio * 100);
+    const totalAvailable = statuses.reduce((s, x) => s + x.progress.available, 0);
+    const totalSpent = statuses.reduce((s, x) => s + x.progress.spent, 0);
+    const spentPct = totalAvailable > 0 ? Math.round((totalSpent / totalAvailable) * 100) : 0;
+
+    const exceeded = statuses
+      .filter((x) => x.progress.spent > x.progress.available)
+      .map((x) => ({
+        categoryId: x.budget.categoryId,
+        categoryName: catName.get(x.budget.categoryId) ?? 'Categoria',
+        spent: x.progress.spent,
+        available: x.progress.available,
+        overBy: x.progress.spent - x.progress.available,
+      }));
+    const atRisk = statuses
+      .filter(
+        (x) => x.progress.spent <= x.progress.available && x.progress.ratio > elapsedRatio + 0.15,
+      )
+      .map((x) => ({
+        categoryId: x.budget.categoryId,
+        categoryName: catName.get(x.budget.categoryId) ?? 'Categoria',
+        spent: x.progress.spent,
+        available: x.progress.available,
+        pct: Math.round(x.progress.ratio * 100),
+      }));
+
+    const parts: string[] = [];
+    if (statuses.length === 0) {
+      parts.push('Ainda não há orçamentos cadastrados para este mês.');
+    } else {
+      parts.push(`Com ${elapsedPct}% do mês decorrido, você já usou ${spentPct}% do total orçado.`);
+      if (exceeded.length > 0) {
+        parts.push(
+          `${exceeded.length} categoria(s) já estouraram o limite (${exceeded.map((e) => e.categoryName).join(', ')}).`,
+        );
+      }
+      if (atRisk.length > 0) {
+        parts.push(
+          `${atRisk.length} categoria(s) estão acima do ritmo esperado (${atRisk.map((r) => r.categoryName).join(', ')}).`,
+        );
+      }
+      if (exceeded.length === 0 && atRisk.length === 0) {
+        parts.push('Todas as categorias seguem em ritmo saudável.');
+      }
+    }
+    const fallback = parts.join(' ');
+
+    if (!ai?.isEnabled() || statuses.length === 0) {
+      return {
+        source: 'deterministic' as const,
+        month,
+        summary: fallback,
+        elapsedPct,
+        spentPct,
+        exceeded,
+        atRisk,
+      };
+    }
+
+    const cacheKey = `${spaceId}:${month}:${elapsedPct}:${totalSpent}:${totalAvailable}:${exceeded.length}:${atRisk.length}`;
+    const cached = reviewCache.get(cacheKey);
+    if (cached) {
+      return {
+        source: 'ai' as const,
+        month,
+        summary: cached,
+        elapsedPct,
+        spentPct,
+        exceeded,
+        atRisk,
+      };
+    }
+
+    const rawAi = await ai.summarizeInsights({
+      context: 'Análise curta do ritmo de consumo dos orçamentos no mês',
+      mes: month,
+      mesDecorridoPct: elapsedPct,
+      totalConsumidoPct: spentPct,
+      totalGasto: formatBrlForAi(totalSpent),
+      totalDisponivel: formatBrlForAi(totalAvailable),
+      estouradas: exceeded.map((e) => e.categoryName),
+      emRiscoDeRitmo: atRisk.map((r) => r.categoryName),
+    });
+    const aiText = rawAi ? sanitizeAssistantReply(rawAi) : '';
+    if (aiText) reviewCache.set(cacheKey, aiText);
+
+    return {
+      source: aiText ? ('ai' as const) : ('deterministic' as const),
+      month,
+      summary: aiText || fallback,
+      elapsedPct,
+      spentPct,
+      exceeded,
+      atRisk,
+    };
   });
 
   /** Cria ou atualiza o orçamento da categoria (geral ou de um mês). */

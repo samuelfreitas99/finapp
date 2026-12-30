@@ -72,7 +72,31 @@ export function BudgetsPage() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [suggestions, setSuggestions] = useState<BudgetSuggestionItem[] | null>(null);
   const [suggestionsBusy, setSuggestionsBusy] = useState(false);
+  const [review, setReview] = useState<{
+    source: 'ai' | 'deterministic';
+    summary: string;
+    elapsedPct: number;
+    spentPct: number;
+  } | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const { hidden } = useHiddenValues();
+
+  const loadReview = async () => {
+    setReviewBusy(true);
+    try {
+      const res = await api<{
+        source: 'ai' | 'deterministic';
+        summary: string;
+        elapsedPct: number;
+        spentPct: number;
+      }>(spacePath(spaceId, `/budgets/ai-review?month=${month}`));
+      setReview(res);
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
 
   const loadSuggestions = async () => {
     setSuggestionsBusy(true);
@@ -184,6 +208,40 @@ export function BudgetsPage() {
           <ChevronRight size={20} aria-hidden="true" />
         </button>
       </div>
+
+      {items.length > 0 && !draft && (
+        <section className="card card--pad stack" aria-label="Ritmo do mês">
+          <div className="section-head">
+            <h2>Ritmo dos orçamentos</h2>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={reviewBusy}
+              onClick={() => void loadReview()}
+            >
+              <Sparkles size={15} aria-hidden="true" />
+              {reviewBusy ? 'Analisando…' : 'Analisar ritmo do mês'}
+            </button>
+          </div>
+          {reviewBusy && <AiLoadingBanner compact label="Analisando ritmo do mês…" />}
+          {review && !reviewBusy && (
+            <div className="stack" role="status">
+              <p>{review.summary}</p>
+              <span className="muted">
+                Mês decorrido: {review.elapsedPct}% · Orçamento usado: {review.spentPct}%
+              </span>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ justifySelf: 'start' }}
+                onClick={() => setReview(null)}
+              >
+                Fechar análise
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {suggestionsBusy && !draft && (
         <AiLoadingBanner compact label="Calculando sugestões de limites…" />
