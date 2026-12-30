@@ -101,6 +101,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
         icon: ChartPie,
       },
       {
+        to: '/fechamento',
+        label: 'Fechamento do mês',
+        hint: 'Checklist rápido de 3 minutos para encerrar o mês',
+        icon: ListChecks,
+      },
+      {
         to: '/analises',
         label: 'Análises e previsões',
         hint: 'Padrões recorrentes, alertas e simulador',
@@ -142,6 +148,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
         icon: Split,
       },
       {
+        to: '/terceiros',
+        label: 'Terceiros em trânsito',
+        hint: 'Compras para outras pessoas e devoluções pendentes',
+        icon: HandCoins,
+      },
+      {
         to: '/convites',
         label: 'Convidar pessoas',
         hint: 'Código para alguém criar conta no app',
@@ -153,6 +165,12 @@ const sections: { title: string; items: MenuItem[] }[] = [
     title: 'Dados e configurações',
     items: [
       { to: '/categorias', label: 'Categorias', hint: 'Criar, editar e organizar', icon: Tags },
+      {
+        to: '/faxina',
+        label: 'Faxina de categorias',
+        hint: 'Organize sem categoria e reembolsos em 1 clique',
+        icon: Sparkles,
+      },
       {
         to: '/importar',
         label: 'Importar extrato',

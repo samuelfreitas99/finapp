@@ -257,12 +257,12 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
   - Migração `0036`: índice parcial `transactions (space_id, date) WHERE deleted_at IS NULL AND status = 'planned'` e índice parcial em `transactions (invoice_payment_id) WHERE invoice_payment_id IS NOT NULL`.
   - Corrigir paginação de `GET /transactions?overdue=true` com data de corte exata (`pastDueCutoffDate`) em SQL.
   - Job/rotina de retenção para `ai_import_batches` antigos e paginação em `GET /assistant/conversations` / `:id`.
-- [ ] **22.2 Novas ideias propostas para priorização do Samuel**
-  1. **Painel "Terceiros em trânsito":** tela/aba consolidada mostrando quanto você pagou por cada pessoa, quanto já devolveu e o saldo líquido pendente — resolvendo de vez compras feitas no seu cartão para família/amigos.
-  2. **Assistente de "Faxina de Categorias" (em 1 clique):** tela/modal que agrupa os lançamentos **sem categoria** e os **reembolsos sem vínculo** (hoje `20` e `14` no banco), sugerindo categoria e despesa original para revisão rápida.
-  3. **Hero da Home com "Disponível vs. Guardado":** separar visualmente saldo livre em conta corrente do saldo guardado em caixinhas/cofrinhos (evitando sensação falsa de dinheiro sobrando).
-  4. **Simulador Conversacional completo:** permitir perguntar no chat *"E se eu comprar um sofá de R\$ 2.400 em 10x?"* ou *"E se eu amortizar R\$ 1.000 no imóvel?"* usando a extração determinística da Tarefa `20.1` com gráfico/resumo antes e depois.
-  5. **Ritual "Fechamento do Mês":** checklist guiado de 3 minutos (todo dia 1º–5) reunindo faturas fechadas, saldo real vs app, pendências de terceiros e sobra/estouro de orçamentos.
+- [x] **22.2 Novas ideias propostas para priorização do Samuel**
+  1. [x] **Painel "Terceiros em trânsito"** (`/terceiros`, `GET /reports/third-party`, `summarizeThirdParty` no core): quanto você pagou por cada pessoa, quanto já devolveu e o saldo líquido pendente.
+  2. [x] **Assistente de "Faxina de Categorias" (em 1 clique)** (`/faxina`, `GET /transactions/cleanup`): lançamentos sem categoria (com sugestão por regra/histórico) e reembolsos sem vínculo (±45 dias) para revisão em 1 toque.
+  3. [x] **Hero da Home com "Disponível vs. Guardado"** (`accounts.is_reserve` + migração `0037`, `splitAvailableAndReserved`): separa saldo livre de caixinhas, poupança, investimentos e contas correntes marcadas como reserva/rendimento.
+  4. [x] **Simulador Conversacional completo** (`simulate` fast-path determinístico): compras parceladas (*"E se eu comprar um sofá de R\$ 2.400 em 10x?"*) e amortização extra de dívidas SAC/Price (*"E se eu amortizar R\$ 1.000 no imóvel?"*) comparando antes e depois.
+  5. [x] **Ritual "Fechamento do Mês"** (`/fechamento`, `GET /month-close`, `evaluateMonthClose` no core): checklist guiado em 4 passos + convite na Home nos dias 1–5.
   6. ~~**Indicador de saúde do Backup local e externo**~~ — *descartado da UI a pedido do Samuel (monitoramento mantido apenas no servidor/logs).*
 
 ---

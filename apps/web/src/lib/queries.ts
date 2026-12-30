@@ -48,8 +48,10 @@ import type {
   ImportResult,
   Budgets,
   ByCategoryReport,
+  MonthCloseReport,
   MonthlyReport,
   NetWorthReport,
+  ThirdPartySummary,
   Goal,
   CreateGoalBody,
   UpdateGoalBody,
@@ -79,6 +81,7 @@ import type {
   createTransferBodySchema,
   SettleTransactionBody,
   Transaction,
+  TransactionCleanup,
   TransactionList,
   UpdateAccountBody,
   UpdateTransactionBody,
@@ -1388,5 +1391,41 @@ export function useSimulateDebt() {
         method: 'POST',
         body: { ...(amount ? { amount } : {}), ...(phaseId ? { phaseId } : {}) },
       }),
+  });
+}
+
+export function useThirdPartySummary() {
+  const spaceId = useSpaceId();
+  return useQuery({
+    queryKey: ['reports', spaceId, 'third-party'],
+    queryFn: () => api<ThirdPartySummary>(spacePath(spaceId, '/reports/third-party')),
+  });
+}
+
+export function useMonthClose(month?: string, enabled = true) {
+  const spaceId = useSpaceId();
+  const qs = month ? `?month=${encodeURIComponent(month)}` : '';
+  return useQuery({
+    queryKey: ['reports', spaceId, 'month-close', month ?? 'auto'],
+    queryFn: () => api<MonthCloseReport>(spacePath(spaceId, `/month-close${qs}`)),
+    enabled,
+  });
+}
+
+export function useTransactionCleanup() {
+  const spaceId = useSpaceId();
+  return useQuery({
+    queryKey: ['transactions', spaceId, 'cleanup'],
+    queryFn: () => api<TransactionCleanup>(spacePath(spaceId, '/transactions/cleanup')),
+  });
+}
+
+export function useQuickPatchTransaction() {
+  const spaceId = useSpaceId();
+  const invalidate = useInvalidateMoney();
+  return useMutation({
+    mutationFn: ({ id, ...body }: UpdateTransactionBody & { id: string }) =>
+      api<Transaction>(spacePath(spaceId, `/transactions/${id}`), { method: 'PATCH', body }),
+    onSuccess: invalidate,
   });
 }

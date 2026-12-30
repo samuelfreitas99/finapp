@@ -82,3 +82,65 @@ export const auditItemSchema = z.object({
   after: z.record(z.string(), z.unknown()).nullable(),
 });
 export type AuditItem = z.infer<typeof auditItemSchema>;
+
+export const thirdPartyEntrySchema = z.object({
+  id: z.uuid(),
+  date: z.string(),
+  description: z.string(),
+  type: z.enum(['income', 'expense']),
+  amount: z.int(),
+  contactName: z.string().nullable(),
+  pixCounterparty: z.string().nullable(),
+  accountName: z.string().nullable(),
+  cardName: z.string().nullable(),
+  invoiceMonth: z.string().nullable(),
+});
+
+export const thirdPartyGroupSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  paid: z.int(),
+  received: z.int(),
+  net: z.int(),
+  entries: z.array(thirdPartyEntrySchema),
+});
+
+export const thirdPartySummarySchema = z.object({
+  totalPaid: z.int(),
+  totalReceived: z.int(),
+  netBalance: z.int(),
+  pendingReceivable: z.int(),
+  pendingPayable: z.int(),
+  openGroupsCount: z.int(),
+  groups: z.array(thirdPartyGroupSchema),
+});
+export type ThirdPartySummary = z.infer<typeof thirdPartySummarySchema>;
+
+export const monthCloseQuerySchema = z.object({
+  month: monthSchema.optional(),
+});
+
+export const monthCloseStepSchema = z.object({
+  id: z.enum(['invoices', 'accounts', 'cleanup', 'review']),
+  title: z.string(),
+  status: z.enum(['done', 'attention']),
+  summary: z.string(),
+  actionLabel: z.string(),
+  actionHref: z.string(),
+});
+
+export const monthCloseSchema = z.object({
+  month: z.string(),
+  completedCount: z.int(),
+  totalCount: z.int(),
+  readyToClose: z.boolean(),
+  steps: z.array(monthCloseStepSchema),
+  summary: z.object({
+    income: z.int(),
+    expense: z.int(),
+    balance: z.int(),
+    savingsRate: z.number().nullable(),
+    exceededBudgets: z.int(),
+  }),
+});
+export type MonthCloseReport = z.infer<typeof monthCloseSchema>;
