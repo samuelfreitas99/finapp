@@ -235,6 +235,33 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         return;
       }
 
+      if (body.action === 'mark_third_party') {
+        const thirdPartyCatId = await systemCategoryId(tx, spaceId, 'third_party');
+        for (const row of rows) {
+          if (row.transferId || row.invoicePaymentId || row.type === 'adjustment') continue;
+          if (row.type !== 'income' && row.type !== 'expense') continue;
+          await tx
+            .update(transactions)
+            .set({ categoryId: thirdPartyCatId })
+            .where(eq(transactions.id, row.id));
+          affected++;
+        }
+        return;
+      }
+
+      if (body.action === 'mark_reimbursement') {
+        const reimbCatId = await systemCategoryId(tx, spaceId, 'reimbursement');
+        for (const row of rows) {
+          if (row.transferId || row.invoicePaymentId || row.type !== 'income') continue;
+          await tx
+            .update(transactions)
+            .set({ categoryId: reimbCatId })
+            .where(eq(transactions.id, row.id));
+          affected++;
+        }
+        return;
+      }
+
       // action === 'categorize'
       const cat = body.categoryId ? await findCategory(tx, spaceId, body.categoryId) : null;
       if (cat && (cat.isSystem || cat.archivedAt)) {

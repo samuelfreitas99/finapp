@@ -16,6 +16,7 @@ import { BalanceCheckCard } from '../../components/BalanceCheckCard';
 import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { monthLabel } from '../../lib/dates';
 import { formatDate, money } from '../../lib/format';
@@ -135,6 +136,18 @@ function InvoiceCatchUpItem({
             disabled={accounts.length === 0}
             onClick={() => {
               setAmount(inv.remaining);
+              setManualReflected(true);
+              setMode('full');
+            }}
+          >
+            Já está paga (só baixar)
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={accounts.length === 0}
+            onClick={() => {
+              setAmount(inv.remaining);
               setManualReflected(null);
               setMode('partial');
             }}
@@ -166,21 +179,16 @@ function InvoiceCatchUpItem({
           <div className="field-row">
             <div className="field">
               <label htmlFor={`pay-acc-${inv.cardId}-${inv.referenceMonth}`}>Conta</label>
-              <select
+              <SelectMenu
                 id={`pay-acc-${inv.cardId}-${inv.referenceMonth}`}
-                className="input"
+                ariaLabel="Conta"
                 value={accountId}
-                onChange={(e) => {
-                  setAccountId(e.target.value);
+                onChange={(val) => {
+                  setAccountId(val);
                   setManualReflected(null);
                 }}
-              >
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+                options={accounts.map((a) => ({ value: a.id, label: a.name }))}
+              />
             </div>
             <div className="field">
               <label htmlFor={`pay-date-${inv.cardId}-${inv.referenceMonth}`}>Data</label>
@@ -209,17 +217,17 @@ function InvoiceCatchUpItem({
               />
             </div>
           )}
-          {isBeforeAccountStart && (
-            <label className="check" htmlFor={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}>
-              <input
-                id={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}
-                type="checkbox"
-                checked={alreadyReflectedInBalance}
-                onChange={(e) => setManualReflected(e.target.checked)}
-              />
-              <span>Já estava paga antes do início do app (não mexer no saldo)</span>
-            </label>
-          )}
+          <label className="check" htmlFor={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}>
+            <input
+              id={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}
+              type="checkbox"
+              checked={alreadyReflectedInBalance}
+              onChange={(e) => setManualReflected(e.target.checked)}
+            />
+            <span>
+              Já foi paga / já está refletida no saldo (só dar baixa na fatura, sem mexer no saldo)
+            </span>
+          </label>
           <div className="form-actions">
             <button
               type="button"
@@ -574,16 +582,73 @@ export function CatchUpPage() {
         </section>
       ) : (
         <section className="card card--pad stack">
-          <p>
-            {data.appStaleDays >= 15 ? (
+          {(() => {
+            const reasons: { label: string; step: number }[] = [];
+            if (data.unpaidInvoices.length > 0) {
+              reasons.push({
+                label: `${data.unpaidInvoices.length} ${
+                  data.unpaidInvoices.length === 1
+                    ? 'fatura de cartão em aberto'
+                    : 'faturas de cartão em aberto'
+                }`,
+                step: 2,
+              });
+            }
+            if (data.cardsWithoutPaymentAccount.length > 0) {
+              reasons.push({
+                label: `${data.cardsWithoutPaymentAccount.length} ${
+                  data.cardsWithoutPaymentAccount.length === 1
+                    ? 'cartão sem conta padrão'
+                    : 'cartões sem conta padrão'
+                }`,
+                step: 2,
+              });
+            }
+            if (data.overdueCount > 0) {
+              reasons.push({
+                label: `${data.overdueCount} ${
+                  data.overdueCount === 1 ? 'previsto vencido' : 'previstos vencidos'
+                }`,
+                step: 4,
+              });
+            }
+            const staleCount = data.accounts.filter((a) => a.stale).length;
+            if (data.appStaleDays >= 15 && staleCount > 0) {
+              reasons.push({
+                label: `${staleCount} ${
+                  staleCount === 1 ? 'conta sem atualizar' : 'contas sem atualizar'
+                } há mais de 15 dias`,
+                step: 3,
+              });
+            }
+            const nextAction = reasons[0];
+            return (
               <>
-                Seu app está há <strong>{data.appStaleDays} dias</strong> sem atualização.{' '}
+                <p>
+                  {data.appStaleDays >= 15 ? (
+                    <>
+                      Seu app está há <strong>{data.appStaleDays} dias</strong> sem
+                      atualização.{' '}
+                    </>
+                  ) : null}
+                  Este botão continua aparecendo porque ainda{' '}
+                  {reasons.length === 1 ? 'falta' : 'faltam'}:{' '}
+                  <strong>{reasons.map((r) => r.label).join(' · ')}</strong>.
+                </p>
+                {nextAction && (
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      onClick={() => setStep(nextAction.step)}
+                    >
+                      Resolver: {nextAction.label}
+                    </button>
+                  </div>
+                )}
               </>
-            ) : null}
-            Encontramos <strong>{data.totalPending}</strong>{' '}
-            {data.totalPending === 1 ? 'pendência' : 'pendências'}. Você pode seguir a ordem ou
-            pular qualquer passo e voltar depois.
-          </p>
+            );
+          })()}
           <div className="stat-row">
             <button type="button" className="stat" onClick={() => setStep(2)}>
               <span className="muted">Faturas</span>

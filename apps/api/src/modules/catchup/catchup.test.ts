@@ -182,6 +182,8 @@ describe.skipIf(!testDatabaseUrl)('catch-up API (integration)', () => {
       remaining: 40000,
       importedItemsCount: 1,
     });
+    const aiSummary = (await api('GET', '/catch-up/summary-ai')).json();
+    expect(aiSummary.summary).toContain('Mercado Pago (2026-12)');
     expect(status1.unpaidInvoices[0].lastImportedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     const nuStatus = status1.accounts.find((a: { id: string }) => a.id === nubank.id);
     expect(nuStatus.lastImportedDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);

@@ -14,6 +14,7 @@ import {
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu, type SelectMenuOption } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { categoryIcon } from '../../lib/category-icons';
 import { currentMonth, dayLabel, monthLabel, monthRange, today } from '../../lib/dates';
@@ -140,6 +141,37 @@ export function TransactionsPage() {
     [items, selectedSet],
   );
   const hasPlannedSelected = selectedItems.some((t) => t.status === 'planned' && !t.invoiceId);
+  const hasIncomeSelected = selectedItems.some(
+    (t) => t.type === 'income' && !t.transferId && !t.invoicePaymentId,
+  );
+  const bulkCategoryOptions = useMemo<SelectMenuOption[]>(() => {
+    const all = (categories.data ?? []).filter((c) => !c.isSystem && !c.archived);
+    const opts: SelectMenuOption[] = [
+      { value: '', label: 'Trocar categoria para…' },
+      { value: '__none__', label: 'Sem categoria' },
+    ];
+    for (const kind of ['expense', 'income'] as const) {
+      const group = kind === 'expense' ? 'Despesas' : 'Receitas';
+      const byKind = all.filter((c) => c.kind === kind);
+      const parents = byKind
+        .filter((c) => !c.parentId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      const parentIds = new Set(parents.map((p) => p.id));
+      for (const p of parents) {
+        opts.push({ value: p.id, label: p.name, group });
+        const children = byKind
+          .filter((c) => c.parentId === p.id)
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+        for (const ch of children) {
+          opts.push({ value: ch.id, label: ch.name, group, indent: true, subtitle: p.name });
+        }
+      }
+      for (const o of byKind.filter((c) => c.parentId && !parentIds.has(c.parentId))) {
+        opts.push({ value: o.id, label: o.name, group });
+      }
+    }
+    return opts;
+  }, [categories.data]);
 
   const toggleId = (id: string) =>
     setSelectedIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
@@ -154,6 +186,8 @@ export function TransactionsPage() {
     body:
       | { action: 'settle'; ids: string[] }
       | { action: 'delete'; ids: string[] }
+      | { action: 'mark_third_party'; ids: string[] }
+      | { action: 'mark_reimbursement'; ids: string[] }
       | { action: 'categorize'; ids: string[]; categoryId: string | null },
     msg: (n: number) => string,
   ) => {
@@ -344,6 +378,34 @@ export function TransactionsPage() {
                 )}
                 <button
                   type="button"
+                  className="btn"
+                  disabled={batch.isPending}
+                  onClick={() =>
+                    runBatch(
+                      { action: 'mark_third_party', ids: selectedIds },
+                      (n) => `${n} lançamentos marcados como Terceiros (fora dos relatórios).`,
+                    )
+                  }
+                >
+                  Marcar como Terceiros
+                </button>
+                {hasIncomeSelected && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={batch.isPending}
+                    onClick={() =>
+                      runBatch(
+                        { action: 'mark_reimbursement', ids: selectedIds },
+                        (n) => `${n} entradas marcadas como Reembolso.`,
+                      )
+                    }
+                  >
+                    Marcar como Reembolso
+                  </button>
+                )}
+                <button
+                  type="button"
                   className="btn btn--danger"
                   disabled={batch.isPending}
                   onClick={() => {
@@ -360,22 +422,15 @@ export function TransactionsPage() {
                 </button>
               </div>
               <div className="field-row">
-                <select
-                  className="input"
-                  aria-label="Nova categoria em lote"
+                <SelectMenu
+                  compact
+                  searchable
+                  ariaLabel="Nova categoria em lote"
+                  title="Trocar categoria em lote"
                   value={bulkCategory}
-                  onChange={(e) => setBulkCategory(e.target.value)}
-                >
-                  <option value="">Trocar categoria para…</option>
-                  <option value="__none__">Sem categoria</option>
-                  {(categories.data ?? [])
-                    .filter((c) => !c.isSystem && !c.archived)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.kind === 'income' ? 'receita' : 'despesa'})
-                      </option>
-                    ))}
-                </select>
+                  onChange={setBulkCategory}
+                  options={bulkCategoryOptions}
+                />
                 <button
                   type="button"
                   className="btn"

@@ -230,23 +230,30 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
 
     return catchUpStatus({
       today: t,
-      accounts: activeAccounts.map((a) => {
-        const st = statsMap.get(a.id);
-        const imp = accountImportMap.get(a.id);
-        return {
-          id: a.id,
-          name: a.name,
-          type: a.type,
-          balance: balances.get(a.id)?.current ?? 0,
-          initialDate: a.initialDate,
-          lastReconciledAt: a.lastReconciledAt,
-          lastActivityDate: st?.lastDate ?? null,
-          lastImportedDate: imp?.lastImportedDate ?? null,
-          lastImportedAt: imp?.lastImportedAt ?? null,
-          activityCount: st?.count ?? 0,
-          includeInTotals: a.includeInTotals,
-        };
-      }),
+      accounts: activeAccounts
+        .filter((a) => {
+          const bal = balances.get(a.id)?.current ?? 0;
+          const cnt = statsMap.get(a.id)?.count ?? 0;
+          // Esconde caixinhas recém-criadas e ainda vazias para não poluir o checklist.
+          return !(a.parentAccountId !== null && bal === 0 && cnt === 0);
+        })
+        .map((a) => {
+          const st = statsMap.get(a.id);
+          const imp = accountImportMap.get(a.id);
+          return {
+            id: a.id,
+            name: a.name,
+            type: a.type,
+            balance: balances.get(a.id)?.current ?? 0,
+            initialDate: a.initialDate,
+            lastReconciledAt: a.lastReconciledAt,
+            lastActivityDate: st?.lastDate ?? null,
+            lastImportedDate: imp?.lastImportedDate ?? null,
+            lastImportedAt: imp?.lastImportedAt ?? null,
+            activityCount: st?.count ?? 0,
+            includeInTotals: a.includeInTotals,
+          };
+        }),
       unpaidInvoices,
       cardsWithoutPaymentAccount,
       overduePlanned: overdueRows.map(mapPlanned),
@@ -322,7 +329,7 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
   app.get('/catch-up/summary-ai', async (request) => {
     const spaceId = spaceIdOf(request);
     const t = today();
-    const [pendingCountRow, overdueRow, cardsNoAcc] = await Promise.all([
+    const [pendingCountRow, overdueRow, activeCards] = await Promise.all([
       db
         .select({ count: sql<string>`count(*)` })
         .from(transactions)
@@ -348,12 +355,11 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
           ),
         ),
       db
-        .select({ name: creditCards.name })
+        .select()
         .from(creditCards)
         .where(
           and(
             eq(creditCards.spaceId, spaceId),
-            isNull(creditCards.paymentAccountId),
             isNull(creditCards.deletedAt),
             isNull(creditCards.archivedAt),
           ),
@@ -361,18 +367,50 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
     ]);
     const overdue = Number(pendingCountRow[0]?.count ?? 0);
     const variable = Number(overdueRow[0]?.count ?? 0);
-    const missingCards = cardsNoAcc.map((c) => c.name);
+    const missingCards = activeCards.filter((c) => !c.paymentAccountId).map((c) => c.name);
+    const unpaidInvoiceLabels: string[] = [];
+    for (const c of activeCards) {
+      const ledger = await cardLedger(db, c, t);
+      for (const row of ledger.rows) {
+        if (
+          row.remaining > 0 &&
+          (row.status === 'closed' || row.status === 'overdue' || row.status === 'partial')
+        ) {
+          unpaidInvoiceLabels.push(`${c.name} (${row.referenceMonth})`);
+        }
+      }
+    }
+
+    const parts: string[] = [];
+    if (missingCards.length > 0) {
+      parts.push(`definir a conta de pagamento de ${missingCards.join(', ')}`);
+    }
+    if (unpaidInvoiceLabels.length > 0) {
+      parts.push(
+        `dar baixa em ${unpaidInvoiceLabels.length} ${
+          unpaidInvoiceLabels.length === 1 ? 'fatura pendente' : 'faturas pendentes'
+        } (${unpaidInvoiceLabels.join(', ')})`,
+      );
+    }
+    if (overdue > 0) {
+      parts.push(`confirmar ${overdue} previstos vencidos`);
+    }
+    if (variable > 0) {
+      parts.push(`revisar ${variable} valores variáveis`);
+    }
 
     const fallback =
-      overdue === 0 && variable === 0 && missingCards.length === 0
-        ? 'Você não tem pendências vencidas. Vale apenas conferir o saldo final de cada conta.'
-        : `Priorize ${missingCards.length ? `definir a conta de pagamento de ${missingCards.join(', ')}, ` : ''}conferir faturas abertas, depois os ${overdue} previstos vencidos e ${variable} valores variáveis.`;
+      parts.length === 0
+        ? 'Você não tem pendências vencidas nem faturas fechadas em aberto. Vale apenas conferir o saldo final de cada conta.'
+        : `Priorize: ${parts.join('; ')}.`;
 
     if (!ai?.isEnabled()) {
       return { source: 'deterministic' as const, summary: fallback };
     }
     const aiText = await ai.summarizeInsights({
       context: 'Orientação para colocar as finanças em dia',
+      unpaidInvoicesCount: unpaidInvoiceLabels.length,
+      unpaidInvoices: unpaidInvoiceLabels,
       overduePlannedCount: overdue,
       variableEstimatedCount: variable,
       cardsWithoutPaymentAccount: missingCards,
