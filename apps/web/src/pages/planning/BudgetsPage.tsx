@@ -290,7 +290,7 @@ export function BudgetsPage() {
               <span className="muted">O que não gastar soma no limite do mês seguinte.</span>
             </span>
           </label>
-          <div className="form__actions">
+          <div className="form-actions">
             {draft.id && (
               <button
                 type="button"

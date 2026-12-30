@@ -106,7 +106,7 @@ function GoalCard({
           Falta {money(goal.remaining, hidden)}. Defina um prazo para ver o aporte mensal.
         </span>
       )}
-      <div className="form__actions">
+      <div className="form-actions">
         {!goal.archived &&
           (goal.trackAccountBalance ? (
             <Link to="/contas" className="btn">
@@ -347,7 +347,7 @@ export function GoalsPage() {
               />
             </div>
           )}
-          <div className="form__actions">
+          <div className="form-actions">
             {draft.id && (
               <>
                 <button
@@ -431,7 +431,7 @@ export function GoalsPage() {
               onChange={(amount) => setDep({ ...dep, amount })}
             />
           </div>
-          <div className="form__actions">
+          <div className="form-actions">
             <button type="button" className="btn" onClick={() => setDep(null)}>
               Cancelar
             </button>

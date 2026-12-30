@@ -225,15 +225,16 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
 
 ### Fase 21 — Polimento de UX/UI, cache reativo, mobile e consistência (P1/P2)
 
-- [ ] **21.1 Cache reativo unificado (`apps/web/src/lib/queries.ts`)**
+- [x] **21.1 Cache reativo unificado (`apps/web/src/lib/queries.ts`)**
   - Expandir `useInvalidateMoney()` (ou `useInvalidateFinance()`) para invalidar `cards`, `budgets`, `reports`, `commitments`, `goals`, `insights`, `couple` e `consolidated`; invalidar `debts` ao confirmar/editar/excluir lançamento; incluir `transactions` em `balanceCheck`.
-- [ ] **21.2 Correções CSS, z-index e responsividade**
+- [x] **21.2 Correções CSS, z-index e responsividade**
   - Trocar as 17 ocorrências de `.form__actions` por `.form-actions` e `.check` por `.toggle`.
   - Renderizar painel/backdrop do `SelectMenu` em React Portal (`document.body`) para eliminar aprisionamento de z-index.
   - Alinhar breakpoint desktop do `.assistant-fab` para `@media (min-width: 1024px)` e ajustar `padding-bottom` mobile em `.app__main` e posição de `.toast`.
   - Trocar `--danger` por `--expense` em `.chat-clear-btn:hover`, deduplicar `.swatches`/`.swatch`, ajustar ARIA em abas e melhorar layout de caixinhas em `360px`.
   - Reduzir redundância de botões do Assistente na Home e atualizar dica de importação em `More.tsx` (incluindo PDF/imagem).
 - [ ] **21.3 Navegação, filtros e fluxos principais**
+  - **Faturas com itens de terceiros:** exibir claramente **Total da fatura (banco)**, **Terceiros** e **Sua parte** (total descontando terceiros) em Cartões, Compromissos e Início (pedido do Samuel em 30/12/2026).
   - `TransactionsPage`: sincronia bidirecional com URL; filtros **Sem categoria**, **Terceiros** e **Reembolsos**; filtro `transfer` no servidor; totais coerentes com Início/Relatórios; corrigir `categoryReportHref` para `'none'`/`Outras`.
   - `CardsPage`: `CardTile` usando `referenceMonth`; resetar `alreadyReflectedInBalance` ao voltar data; corrigir corrida de `accountId`; `PlanPage` com linhas clicáveis, status por parcela, `back` respeitando origem e clamp de antecipação.
   - `ImportPage`: ocultar/desabilitar categoria quando `specialKind` ativo; botão rápido inline para criar caixinha sem perder prévia; filtros rápidos na lista.

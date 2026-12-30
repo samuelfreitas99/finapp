@@ -156,7 +156,7 @@ const sections: { title: string; items: MenuItem[] }[] = [
       {
         to: '/importar',
         label: 'Importar extrato',
-        hint: 'Arquivo OFX ou CSV do banco',
+        hint: 'OFX, CSV, PDF ou print do banco',
         icon: FileUp,
       },
       {

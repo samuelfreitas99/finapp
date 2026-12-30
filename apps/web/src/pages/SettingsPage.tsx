@@ -261,7 +261,7 @@ function PinCard() {
         </p>
       )}
       {mode === 'idle' ? (
-        <div className="form__actions">
+        <div className="form-actions">
           {enabled && (
             <button type="button" className="btn" onClick={() => setMode('remove')}>
               Desligar
@@ -326,7 +326,7 @@ function PinCard() {
               </div>
             </>
           )}
-          <div className="form__actions">
+          <div className="form-actions">
             <button type="button" className="btn" onClick={close}>
               Cancelar
             </button>
@@ -415,7 +415,7 @@ function SelfIdentifiersCard() {
             Basta informar os 6 dígitos do meio que os bancos mostram como •••.123.456-••.
           </span>
         </div>
-        <div className="form__actions">
+        <div className="form-actions">
           <button type="submit" className="btn btn--primary" disabled={save.isPending}>
             {save.isPending ? 'Salvando…' : 'Salvar'}
           </button>

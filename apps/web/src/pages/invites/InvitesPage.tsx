@@ -127,7 +127,7 @@ export function InvitesPage() {
         <section className="card card--pad stack" role="status" aria-labelledby="inv-fresh">
           <h2 id="inv-fresh">Convite pronto</h2>
           <p className="invite-code num">{fresh.code}</p>
-          <div className="form__actions">
+          <div className="form-actions">
             <button
               type="button"
               className="btn"

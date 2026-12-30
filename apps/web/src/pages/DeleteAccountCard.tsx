@@ -28,7 +28,7 @@ export function DeleteAccountCard() {
         metas...). Não dá para desfazer. Faça uma exportação antes, se quiser guardar uma cópia.
       </p>
       {!open ? (
-        <div className="form__actions">
+        <div className="form-actions">
           <button type="button" className="btn btn--danger" onClick={() => setOpen(true)}>
             <Trash2 size={18} aria-hidden="true" />
             Excluir minha conta
@@ -74,7 +74,7 @@ export function DeleteAccountCard() {
               onChange={(e) => setConfirm(e.target.value)}
             />
           </div>
-          <div className="form__actions">
+          <div className="form-actions">
             <button
               type="button"
               className="btn"

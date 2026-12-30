@@ -102,7 +102,7 @@ export function TwoFactorCard() {
               </li>
             ))}
           </ul>
-          <div className="form__actions">
+          <div className="form-actions">
             <button
               type="button"
               className="btn"
@@ -167,7 +167,7 @@ export function TwoFactorCard() {
               onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
             />
           </div>
-          <div className="form__actions">
+          <div className="form-actions">
             <button type="button" className="btn" onClick={reset}>
               Cancelar
             </button>
@@ -202,7 +202,7 @@ export function TwoFactorCard() {
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
-          <div className="form__actions">
+          <div className="form-actions">
             <button type="button" className="btn" onClick={reset}>
               Cancelar
             </button>
@@ -218,7 +218,7 @@ export function TwoFactorCard() {
       )}
 
       {mode === 'idle' && !setup && (
-        <div className="form__actions">
+        <div className="form-actions">
           {enabled ? (
             <button type="button" className="btn" onClick={() => setMode('disable')}>
               Desligar

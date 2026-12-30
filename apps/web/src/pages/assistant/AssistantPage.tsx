@@ -95,6 +95,7 @@ export function AssistantPage() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === 'chat'}
           aria-pressed={tab === 'chat'}
           onClick={() => setTab('chat')}
         >
@@ -103,6 +104,7 @@ export function AssistantPage() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === 'memory'}
           aria-pressed={tab === 'memory'}
           onClick={() => setTab('memory')}
         >
