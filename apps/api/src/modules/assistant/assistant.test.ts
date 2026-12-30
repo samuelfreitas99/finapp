@@ -41,7 +41,14 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
       extractPdfRows: async () => [],
       summarizeInsights: async () => null,
     };
-    app = buildApp({ db: temp.db, auth, appUrl, today: () => '2026-12-20', ai: fakeAi });
+    app = buildApp({
+      db: temp.db,
+      auth,
+      appUrl,
+      today: () => '2026-12-20',
+      ai: fakeAi,
+      rateLimitAi: false,
+    });
 
     const signup = async (email: string) => {
       const res = await app.inject({
@@ -448,6 +455,42 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(r2.proposedAction?.title.toLowerCase()).toContain('pagar a internet');
     // today é 2026-12-20, então "dia 10" rola para 2027-01-10.
     expect(r2.proposedAction?.dueAt).toBe('2027-01-10T09:00:00-03:00');
+
+    // Confirma que proposedAction foi persistido no histórico (migração 0035).
+    const detail = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations/${r1.conversationId}`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    const lastAssistant = detail.messages.at(-1);
+    expect(lastAssistant?.proposedAction?.type).toBe('create_reminder');
+    expect(lastAssistant?.proposedAction?.dueAt).toBe('2027-01-10T09:00:00-03:00');
+
+    // Mesclagem multi-turno de lembrete: 1º turno sem data, 2º turno só com data.
+    const remNoDate = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'Me lembre de pagar o IPVA' },
+      })
+    ).json();
+    expect(remNoDate.proposedAction?.title.toLowerCase()).toContain('pagar o ipva');
+    expect(remNoDate.proposedAction?.dueAt).toBeNull();
+
+    const remWithDate = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { conversationId: remNoDate.conversationId, message: '05/01' },
+      })
+    ).json();
+    expect(remWithDate.proposedAction?.type).toBe('create_reminder');
+    expect(remWithDate.proposedAction?.title.toLowerCase()).toContain('pagar o ipva');
+    expect(remWithDate.proposedAction?.dueAt).toBe('2027-01-05T09:00:00-03:00');
   });
 
   it('clears old conversations while keeping the active conversation', async () => {

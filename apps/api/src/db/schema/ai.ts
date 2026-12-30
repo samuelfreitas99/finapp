@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, index, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
-import type { AiImportSuggestion } from '@finapp/shared';
+import type { AiImportSuggestion, AssistantProposedAction } from '@finapp/shared';
 import { createdAt, deletedAt, id, updatedAt } from './_helpers';
 import { users } from './auth';
 import { spaces } from './spaces';
@@ -95,6 +95,7 @@ export const aiMessages = pgTable(
     content: text('content').notNull(),
     toolsUsed: jsonb('tools_used').$type<string[]>().notNull().default([]),
     mode: text('mode'),
+    proposedAction: jsonb('proposed_action').$type<AssistantProposedAction | null>(),
     createdAt: createdAt(),
   },
   (t) => [

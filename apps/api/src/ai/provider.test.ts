@@ -15,9 +15,9 @@ import { parseRawImportSuggestions, parseRawPdfRows } from './schemas';
 const appUrl = 'http://localhost:5174';
 
 describe('AI provider layer (15.2)', () => {
-  it('masks CPF, CNPJ, email, phone, long numeric IDs and titular names', () => {
+  it('masks CPF, CNPJ, card, random Pix UUID, email, phone, long numeric IDs and titular names', () => {
     const raw =
-      'PIX ENVIADO SAMUEL FREITAS 123.456.789-01 12.345.678/0001-99 user@exemplo.com (11) 98765-4321 987654321';
+      'PIX ENVIADO SAMUEL FREITAS 123.456.789-01 12.345.678/0001-99 1234-5678-9012-3456 550e8400-e29b-41d4-a716-446655440000 user@exemplo.com (11) 98765-4321 987654321';
     const masked = maskSensitiveText(raw, {
       selfNames: ['Samuel Freitas'],
       cpfFragments: ['123456'],
@@ -25,11 +25,15 @@ describe('AI provider layer (15.2)', () => {
     expect(masked).not.toContain('SAMUEL FREITAS');
     expect(masked).not.toContain('123.456.789-01');
     expect(masked).not.toContain('12.345.678/0001-99');
+    expect(masked).not.toContain('1234-5678-9012-3456');
+    expect(masked).not.toContain('550e8400-e29b-41d4-a716-446655440000');
     expect(masked).not.toContain('user@exemplo.com');
     expect(masked).not.toContain('98765-4321');
     expect(masked).not.toContain('987654321');
     expect(masked).toContain('[TITULAR]');
     expect(masked).toContain('[CNPJ]');
+    expect(masked).toContain('[CARTAO]');
+    expect(masked).toContain('[CHAVE_PIX]');
     expect(masked).toContain('[EMAIL]');
   });
 
@@ -478,6 +482,40 @@ describe('AI provider layer (15.2)', () => {
     expect(suggestions.find((s) => s.importKey === 'inc-1')?.categoryId).toBe('cat-sal');
   });
 
+  it('injects userMemories in dedicated section even with more than 30 examples (20.3)', async () => {
+    let systemPrompt = '';
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: { role: string; content: string }[];
+      };
+      systemPrompt = body.messages[0]?.content ?? '';
+      return new Response(JSON.stringify({ message: { content: JSON.stringify({ items: [] }) } }), {
+        status: 200,
+      });
+    });
+    const ai = createOllamaAiProvider({
+      url: 'http://ollama.local:11434',
+      model: 'qwen3.5:4b',
+      timeoutMs: 5000,
+      fetchImpl: fetchMock,
+    });
+    const manyExamples = Array.from({ length: 35 }, (_, idx) => ({
+      description: `LOJA ${idx}`,
+      type: 'expense' as const,
+      categoryName: 'Outros',
+    }));
+    await ai.suggestImportLines(
+      [{ id: 'l1', description: 'MERCADO Z', amount: 1000, type: 'expense', date: '2026-12-10' }],
+      [{ id: 'c1', name: 'Mercado', kind: 'expense' }],
+      manyExamples,
+      { userMemories: ['Pix para oficina costuma ser manutenção da moto.'] },
+    );
+    expect(systemPrompt).toContain('<preferencias_do_usuario>');
+    expect(systemPrompt).toContain('manutenção da moto');
+    expect(systemPrompt).toContain('</preferencias_do_usuario>');
+    expect(systemPrompt).not.toContain('LOJA 34');
+  });
+
   it.skipIf(!testDatabaseUrl)(
     'GET /api/ai/status requires auth and reports disabled status cleanly',
     async () => {
@@ -516,8 +554,6 @@ describe('AI provider layer (15.2)', () => {
         expect(res.statusCode).toBe(200);
         expect(res.json()).toEqual({
           enabled: false,
-          provider: 'none',
-          model: null,
           available: false,
         });
       } finally {

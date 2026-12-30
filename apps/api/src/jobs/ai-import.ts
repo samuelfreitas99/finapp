@@ -76,6 +76,7 @@ export async function processAiImportBatch(
             isNull(transactions.deletedAt),
             isNotNull(transactions.categoryId),
             eq(categories.isSystem, false),
+            isNull(categories.archivedAt),
             eq(transactions.status, 'settled'),
           ),
         )
@@ -101,25 +102,19 @@ export async function processAiImportBatch(
       selfNames: settingsRows[0]?.selfIdentifiers?.names ?? [],
       cpfFragments: settingsRows[0]?.selfIdentifiers?.cpfFragments ?? [],
     };
-    const examples = [
-      ...exampleRows
-        .filter((e) => e.type === 'income' || e.type === 'expense')
-        .map((e) => {
-          const parentName = e.categoryParentId
-            ? parentNameById.get(e.categoryParentId)
-            : undefined;
-          return {
-            description: maskSensitiveText(e.description, redactOpts),
-            type: e.type as 'income' | 'expense',
-            categoryName: parentName ? `${parentName} › ${e.categoryName}` : e.categoryName,
-          };
-        }),
-      ...userMemories.map((m) => ({
-        description: `[Nota do perfil] ${maskSensitiveText(m, redactOpts)}`,
-        type: 'expense' as const,
-        categoryName: 'Preferência pessoal',
-      })),
-    ];
+    const examples = exampleRows
+      .filter((e) => e.type === 'income' || e.type === 'expense')
+      .map((e) => {
+        const parentName = e.categoryParentId ? parentNameById.get(e.categoryParentId) : undefined;
+        return {
+          description: maskSensitiveText(e.description, redactOpts),
+          type: e.type as 'income' | 'expense',
+          categoryName: parentName ? `${parentName} › ${e.categoryName}` : e.categoryName,
+        };
+      });
+    const maskedMemories = userMemories
+      .map((m) => maskSensitiveText(m, redactOpts))
+      .filter((m) => m.length >= 3);
 
     const maskedLines = payload.lines.slice(0, AI_IMPORT_MAX_LINES).map((l) => ({
       ...l,
@@ -139,6 +134,7 @@ export async function processAiImportBatch(
         const chunk = maskedLines.slice(i, i + AI_IMPORT_CHUNK_SIZE);
         const chunkSuggestions = await ai.suggestImportLines(chunk, catOptions, examples, {
           signal: controller.signal,
+          ...(maskedMemories.length ? { userMemories: maskedMemories } : {}),
         });
         if (controller.signal.aborted) break;
         suggestions.push(...chunkSuggestions);

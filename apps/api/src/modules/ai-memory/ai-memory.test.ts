@@ -145,4 +145,29 @@ describe.skipIf(!testDatabaseUrl)('AI individual memory API (18.1)', () => {
     expect(mems).toHaveLength(1);
     expect(mems[0]).not.toContain('123.456.789-01');
   });
+
+  it('rotates oldest learned memory (LRU) at 50 cap without removing user memories (20.3)', async () => {
+    const userMemRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${sharedSpaceId}/ai/memories`,
+      headers: { cookie: cookieB, origin: appUrl },
+      payload: { kind: 'preference', content: 'Preferência manual permanente do usuário.' },
+    });
+    expect(userMemRes.statusCode).toBe(201);
+
+    for (let i = 0; i < 50; i++) {
+      await recordLearnedMemory(
+        db,
+        sharedSpaceId,
+        userBId,
+        `Hábito automático aprendido número ${i}.`,
+        'habit',
+      );
+    }
+
+    const mems = await loadUserMemories(db, sharedSpaceId, userBId, 60);
+    expect(mems).toHaveLength(50);
+    expect(mems).toContain('Preferência manual permanente do usuário.');
+    expect(mems).toContain('Hábito automático aprendido número 49.');
+  });
 });

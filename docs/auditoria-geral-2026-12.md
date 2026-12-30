@@ -211,9 +211,9 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
   - Criar fila de prioridade em processo (concorrência `1`): **Alta** (chat, comprovante, quick-entry) antes de **Baixa** (importação em lote, resumos), com abort entre chunks ao cancelar/reenviar importação.
   - Validar `rawImportSuggestionsSchema` item a item (não descartar lote de 10 por 1 campo longo) e checar `matchedCat.kind === line.type` em `suggestImportLines` e `quick-entry`.
   - Adicionar `{ timeout }` em `renderPdfPagesToJpegBase64` (`pdftoppm`), corrigir `BALANCE_DESC_RE` (acento) e limitar polling de `ImportPage.tsx` + fallback real quando `RUN_JOBS=false`.
-- [ ] **20.3 Memória individual real, ações multi-turno e guardrails**
+- [x] **20.3 Memória individual real, ações multi-turno e guardrails**
   - Injetar `userMemories` em seção dedicada em `suggestImportLines` (nunca cortadas pelo `slice(0, 30)`); filtrar categorias ativas em `ai-import` e `quick-entry`; parar de duplicar `rule_note` de `categoryRules`; corrigir TOCTOU/teto de 50 (rotação LRU para `learned`), mascaramento PII completo e adicionar editar/ativar memória na UI.
-  - Migração `0034`: coluna `proposed_action jsonb` em `ai_messages`; mesclar turnos seguintes em `buildProposedActionReply` e alinhar `LAST_ASKED_REMINDER_RE`.
+  - Migração `0035`: coluna `proposed_action jsonb` em `ai_messages`; mesclar turnos seguintes em `buildProposedActionReply` e alinhar `LAST_ASKED_REMINDER_RE`.
   - `ActionConfirmCard`: exibir/editar `installments` (valor total vs parcela), corrigir `status: 'settled'` em data futura, bloquear transferência para mesma conta com aviso, e links pós-salvar com `?cartao=`/`?mes=`.
   - Refinar `parseQuickEntry`/`parseReminderFromText` (priorizar `R$`/`reais`, não tratar pagamento a terceiro como transferência própria, preservar preposições no meio, não sobrescrever data determinística, `"05/01"` em dezembro → próximo ano, `installments > 1` escolhe cartão, alinhar teto `420` vs `48`).
   - Refinar guardrails (falso positivo *"Como excluo..."*, perguntas com números), ampliar `INTERNAL_LEAK_PATTERNS`, evitar concatenar fallback sobre streaming parcial, adicionar `try/catch` interno no streaming, `AbortController` no `AssistantContext`, e remover `provider`/`model` de `GET /api/ai/status` (com `staleTime`).

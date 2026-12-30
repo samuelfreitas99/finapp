@@ -166,7 +166,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
       lines: readonly AiImportLineInput[],
       categories: readonly AiCategoryOption[],
       examples: readonly AiImportExample[],
-      callOpts?: { signal?: AbortSignal },
+      callOpts?: { signal?: AbortSignal; userMemories?: readonly string[] },
     ): Promise<AiImportSuggestion[]> {
       if (!lines.length || !opts.model.trim()) return [];
       const labelOf = (c: AiCategoryOption) =>
@@ -234,6 +234,13 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
             .join('\n')}`
         : '';
 
+      const memoriesBlock = callOpts?.userMemories?.length
+        ? `\n<preferencias_do_usuario>\n${callOpts.userMemories
+            .slice(0, 15)
+            .map((m) => `- ${m}`)
+            .join('\n')}\n</preferencias_do_usuario>`
+        : '';
+
       const res = await requestChat(
         {
           format,
@@ -254,7 +261,7 @@ export function createOllamaAiProvider(opts: OllamaProviderOptions): AiProvider 
                 `loan_repayment_paid (pagamento de empréstimo), reimbursement (reembolso de gasto), ` +
                 `refund (estorno de compra), third_party_transit (dinheiro de terceiro em trânsito para pagar conta dele), ` +
                 `income (receita real) ou expense (despesa real). ` +
-                `Preencha reason com 1 frase curta em português do Brasil. Retorne apenas JSON.${examplesBlock}`,
+                `Preencha reason com 1 frase curta em português do Brasil. Retorne apenas JSON.${examplesBlock}${memoriesBlock}`,
             },
             {
               role: 'user',

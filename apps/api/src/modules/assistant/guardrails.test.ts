@@ -126,9 +126,28 @@ describe('assistant guardrails and fast-paths', () => {
   it('selects only relevant tools and sanitizes leaked internal names', () => {
     expect(selectToolsForMessage('Minhas faturas do Nubank')).toContain('get_cards_and_invoices');
     expect(selectToolsForMessage('Minhas faturas do Nubank').length).toBeLessThanOrEqual(4);
-    const cleaned = sanitizeAssistantReply('Usando Qwen via Ollama e get_dashboard_summary.');
+    const cleaned = sanitizeAssistantReply(
+      'Usando Qwen via Ollama, Drizzle, Fastify, PostgreSQL e get_dashboard_summary.',
+    );
     expect(cleaned.toLowerCase()).not.toContain('qwen');
     expect(cleaned.toLowerCase()).not.toContain('ollama');
+    expect(cleaned.toLowerCase()).not.toContain('drizzle');
+    expect(cleaned.toLowerCase()).not.toContain('fastify');
+    expect(cleaned.toLowerCase()).not.toContain('postgresql');
     expect(cleaned).not.toContain('get_dashboard_summary');
+  });
+
+  it('avoids false positives on innocent delete questions and evaluative questions with numbers (20.3)', () => {
+    expect(classifyAssistantInput('Como excluo um lançamento?').kind).not.toBe('security_blocked');
+    expect(classifyAssistantInput('Paguei 500 de luz, isso é muito?').kind).toBe('llm');
+    expect(
+      classifyAssistantInput(
+        'dia 15',
+        'Preparei o lembrete **“Pagar IPVA”**. Se quiser, informe a **data** no card abaixo:',
+      ),
+    ).toEqual({
+      kind: 'propose_action',
+      actionType: 'reminder',
+    });
   });
 });

@@ -72,4 +72,25 @@ describe('parseQuickEntry (15.6)', () => {
     const afterTomorrow = parseQuickEntry('Paguei 80 de mercado depois de amanhã no nubank', ctx);
     expect(afterTomorrow.date).toBe('2026-12-31');
   });
+
+  it('handles informal Brazilian Portuguese edge cases (20.3)', () => {
+    const qtyAndPrice = parseQuickEntry('Comprei 2 camisas por R$ 150', ctx);
+    expect(qtyAndPrice.amount).toBe(15000);
+
+    const innerPrep = parseQuickEntry('Gastei 18 no pão de queijo', ctx);
+    expect(innerPrep.amount).toBe(1800);
+    expect(innerPrep.description).toBe('Pão de queijo');
+
+    const thirdPartySend = parseQuickEntry('Mandei 100 para João', ctx);
+    expect(thirdPartySend.kind).toBe('expense');
+    expect(thirdPartySend.contactId).toBe('c-joao');
+
+    const nextYear = parseQuickEntry('Paguei 90 de internet dia 05/01', ctx);
+    expect(nextYear.date).toBe('2027-01-05');
+
+    const instCard = parseQuickEntry('Comprei 600 em 3x no Nubank', ctx);
+    expect(instCard.installments).toBe(3);
+    expect(instCard.cardId).toBe('card-nu');
+    expect(instCard.accountId).toBeNull();
+  });
 });

@@ -104,6 +104,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const messagesRef = useRef(messages);
   const startedNewRef = useRef(false);
   const autoLoadedRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const abortInflight = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  useEffect(() => () => abortInflight(), [abortInflight]);
 
   const setWidgetOpen = useCallback((open: boolean) => {
     setWidgetOpenRaw(open);
@@ -129,6 +137,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   // Limpa o estado ao trocar de espaço.
   useEffect(() => {
     if (prevSpaceRef.current !== spaceId) {
+      abortInflight();
       prevSpaceRef.current = spaceId;
       startedNewRef.current = false;
       autoLoadedRef.current = null;
@@ -138,7 +147,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       setIsPending(false);
       setUnreadCount(0);
     }
-  }, [spaceId]);
+  }, [spaceId, abortInflight]);
 
   // Cronômetro ao vivo enquanto aguarda resposta.
   useEffect(() => {
@@ -153,6 +162,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const status = useQuery({
     queryKey: ['ai-status'],
     queryFn: () => api<AiStatus>('/api/ai/status'),
+    staleTime: 60_000,
   });
 
   const conversations = useQuery({
@@ -196,11 +206,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const clearUnread = useCallback(() => setUnreadCount(0), []);
 
   const newConversation = useCallback(() => {
+    abortInflight();
     startedNewRef.current = true;
     setActiveConvId(null);
     setMessages([]);
     setStreamingText('');
-  }, []);
+    setIsPending(false);
+  }, [abortInflight]);
 
   const updateActionStatus = useCallback((idx: number, next: 'saved' | 'cancelled') => {
     setMessages((cur) => cur.map((m, i) => (i === idx ? { ...m, actionStatus: next } : m)));
@@ -212,7 +224,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         newConversation();
         return;
       }
+      abortInflight();
       startedNewRef.current = false;
+      setIsPending(false);
+      setStreamingText('');
       try {
         const detail = await api<AiConversationDetail>(
           spacePath(spaceId, `/assistant/conversations/${id}`),
@@ -225,13 +240,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             toolsUsed: m.toolsUsed,
             mode: m.mode,
             createdAt: m.createdAt,
+            ...(m.proposedAction
+              ? { proposedAction: m.proposedAction, actionStatus: 'pending' as const }
+              : {}),
           })),
         );
       } catch {
         toast({ text: 'Não foi possível abrir essa conversa.' });
       }
     },
-    [spaceId, newConversation, toast],
+    [spaceId, newConversation, abortInflight, toast],
   );
 
   // Continuidade estilo WhatsApp: retoma automaticamente a conversa mais recente.
@@ -278,6 +296,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       setStatusLabel('Consultando seus dados…');
 
       const run = async () => {
+        const controller = new AbortController();
+        abortRef.current = controller;
         let receivedAnyEvent = false;
         let finalReceived = false;
         let accumulated = '';
@@ -286,6 +306,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             credentials: 'include',
+            signal: controller.signal,
             body: JSON.stringify({
               message: clean,
               ...(convId ? { conversationId: convId } : {}),
@@ -376,7 +397,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             setStreamingText('');
             notifyIfBackground();
           }
-        } catch {
+        } catch (err) {
+          if (
+            controller.signal.aborted ||
+            (err as { name?: string } | null)?.name === 'AbortError'
+          ) {
+            return;
+          }
           if (!receivedAnyEvent) {
             // Fallback transparente para rota JSON padrão se SSE falhar antes de iniciar.
             try {
@@ -442,7 +469,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             setStreamingText('');
           }
         } finally {
-          if (prevSpaceRef.current === targetSpace) {
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+          }
+          if (prevSpaceRef.current === targetSpace && !controller.signal.aborted) {
             setIsPending(false);
             setElapsedSeconds(0);
             setStreamingText('');

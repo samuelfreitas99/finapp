@@ -4,6 +4,7 @@ import { CheckCircle2, X } from 'lucide-react';
 import { useId, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
+import { IntegerInput } from '../../components/NumberInputs';
 import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import {
@@ -17,6 +18,14 @@ import {
 import { errorText } from '../transactions/EntryForm';
 
 const CARD_PREFIX = 'card:';
+
+function todayIso(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+}
+
+function brlSimple(cents: number): string {
+  return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
 
 interface ActionConfirmCardProps {
   action: AssistantProposedAction;
@@ -178,6 +187,7 @@ function EntryConfirmCard({
   const targetId = useId();
   const toAccId = useId();
   const catId = useId();
+  const instId = useId();
 
   const accList = accounts.data ?? [];
   const cardList = cards.data ?? [];
@@ -191,25 +201,48 @@ function EntryConfirmCard({
   const [target, setTarget] = useState(defaultTarget);
   const [toAccountId, setToAccountId] = useState(action.toAccountId ?? '');
   const [categoryId, setCategoryId] = useState(action.categoryId ?? '');
+  const [installments, setInstallments] = useState(
+    action.installments && action.installments > 1 ? action.installments : 1,
+  );
+  const [amountMode, setAmountMode] = useState<'total' | 'installment'>('total');
 
   const isTransfer = action.kind === 'transfer';
   const isSpecial = action.kind === 'reimbursement' || action.kind === 'third_party';
   const effectiveTarget = target || accList[0]?.id || '';
   const isCardTarget = effectiveTarget.startsWith(CARD_PREFIX);
+  const selectedCardId = isCardTarget ? effectiveTarget.slice(CARD_PREFIX.length) : '';
   const effectiveToAccountId =
     toAccountId || accList.find((a) => a.id !== effectiveTarget)?.id || accList[1]?.id || '';
+  const sameAccountTransfer =
+    isTransfer && Boolean(effectiveTarget) && effectiveTarget === effectiveToAccountId;
   const txType: 'income' | 'expense' =
     action.kind === 'income' || action.kind === 'reimbursement' ? 'income' : 'expense';
+  const isInstallmentPlan = !isTransfer && !isSpecial && txType === 'expense' && installments > 1;
+  const isFutureDate = date > todayIso();
+  const entryStatus: 'settled' | 'planned' = isFutureDate ? 'planned' : 'settled';
+  const totalAmountCents =
+    isInstallmentPlan && amountMode === 'installment' ? amount * installments : amount;
   const catOptions = catList.filter((c) => c.kind === txType && !c.isSystem && !c.archived);
 
   if (status === 'saved') {
-    const dest = isCardTarget ? '/cartoes' : '/lancamentos';
+    const dest =
+      isInstallmentPlan && !isCardTarget
+        ? '/parcelamentos'
+        : isCardTarget
+          ? `/cartoes?cartao=${encodeURIComponent(selectedCardId)}`
+          : `/lancamentos?mes=${encodeURIComponent(date.slice(0, 7))}`;
+    const label =
+      isInstallmentPlan && !isCardTarget
+        ? 'Ver parcelamentos'
+        : isCardTarget
+          ? 'Ver cartões'
+          : 'Ver lançamentos';
     return (
       <div className="chat-action-done">
         <CheckCircle2 size={16} aria-hidden="true" />
         <span>Salvo no FinApp!</span>
         <Link to={dest} onClick={onNavigate}>
-          {isCardTarget ? 'Ver cartões' : 'Ver lançamentos'}
+          {label}
         </Link>
       </div>
     );
@@ -235,7 +268,7 @@ function EntryConfirmCard({
           toAccountId: toAcc,
           amount,
           date,
-          status: 'settled',
+          status: entryStatus,
           description: description.trim() || 'Transferência',
         },
         {
@@ -249,7 +282,7 @@ function EntryConfirmCard({
     }
 
     const cardId = isCardTarget ? effectiveTarget.slice(CARD_PREFIX.length) : null;
-    if (txType === 'expense' && (action.installments ?? 1) > 1) {
+    if (isInstallmentPlan) {
       createPlan.mutate(
         {
           description: description.trim() || 'Compra parcelada',
@@ -257,8 +290,8 @@ function EntryConfirmCard({
             ? { cardId, firstDate: date }
             : { accountId: effectiveTarget, firstDueDate: date }),
           categoryId: categoryId || null,
-          totalAmount: amount,
-          installments: action.installments ?? 2,
+          totalAmount: totalAmountCents,
+          installments,
           startInstallment: 1,
         },
         {
@@ -274,7 +307,7 @@ function EntryConfirmCard({
     createTx.mutate(
       {
         type: txType,
-        status: 'settled',
+        status: entryStatus,
         amount,
         date,
         description: description.trim() || (txType === 'income' ? 'Receita' : 'Despesa'),
@@ -317,7 +350,9 @@ function EntryConfirmCard({
       </div>
       <div className="chat-action-card__grid">
         <div className="field">
-          <label htmlFor={amountId}>Valor</label>
+          <label htmlFor={amountId}>
+            {isInstallmentPlan && amountMode === 'installment' ? 'Valor da parcela' : 'Valor'}
+          </label>
           <MoneyInput id={amountId} value={amount} onChange={setAmount} />
         </div>
         <div className="field">
@@ -331,6 +366,51 @@ function EntryConfirmCard({
           />
         </div>
       </div>
+      {isFutureDate && !isInstallmentPlan && (
+        <p className="muted">Será salvo como previsto (data futura).</p>
+      )}
+      {!isTransfer && !isSpecial && txType === 'expense' && (
+        <div className="chat-action-card__grid">
+          <div className="field">
+            <label htmlFor={instId}>Parcelas (1 = à vista)</label>
+            <IntegerInput
+              id={instId}
+              className="input"
+              min={1}
+              max={48}
+              value={installments}
+              onChange={setInstallments}
+            />
+          </div>
+          {isInstallmentPlan && (
+            <div className="field">
+              <span>Valor informado é</span>
+              <div className="segmented" role="group" aria-label="Tipo do valor">
+                <button
+                  type="button"
+                  aria-pressed={amountMode === 'total'}
+                  onClick={() => setAmountMode('total')}
+                >
+                  Total
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={amountMode === 'installment'}
+                  onClick={() => setAmountMode('installment')}
+                >
+                  Parcela
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {isInstallmentPlan && amount > 0 && (
+        <p className="muted">
+          Total: <strong>{brlSimple(totalAmountCents)}</strong> ({installments}x de{' '}
+          {brlSimple(Math.round(totalAmountCents / installments))})
+        </p>
+      )}
       <div className="field">
         <label htmlFor={targetId}>{isTransfer ? 'De qual conta' : 'Conta ou cartão'}</label>
         <select
@@ -392,6 +472,11 @@ function EntryConfirmCard({
           </select>
         </div>
       )}
+      {sameAccountTransfer && (
+        <p className="alert alert--error" role="alert">
+          Escolha contas de origem e destino diferentes.
+        </p>
+      )}
       <div className="chat-action-card__actions">
         <button
           type="button"
@@ -403,7 +488,7 @@ function EntryConfirmCard({
         <button
           type="submit"
           className="btn btn--primary"
-          disabled={busy || amount <= 0 || !effectiveTarget}
+          disabled={busy || amount <= 0 || !effectiveTarget || sameAccountTransfer}
         >
           {busy ? 'Salvando…' : 'Confirmar e salvar'}
         </button>

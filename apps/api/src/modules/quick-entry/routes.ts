@@ -144,11 +144,15 @@ export async function parseQuickEntryForSpace(
       if ((nextKind === 'expense' || nextKind === 'income') && !catId) {
         nextMissing.push('category');
       }
+      const hasExplicitDate =
+        /\b(hoje|ontem|anteontem|amanha|depois de amanha|\d{1,2}\/\d{1,2}|dia\s+\d{1,2})\b/.test(
+          normalizeText(text),
+        );
       parsed = {
         kind: nextKind,
         amount: nextAmount,
         description: aiRes.description?.trim() || parsed.description,
-        date: aiRes.date ?? parsed.date,
+        date: hasExplicitDate ? parsed.date : (aiRes.date ?? parsed.date),
         accountId: accId,
         toAccountId: toAccId,
         cardId: cId,
