@@ -191,20 +191,88 @@ export function rachaRoutes(app: FastifyInstance, db: Db, today: () => string = 
       .innerJoin(splitGroups, eq(splitGroups.id, splitParticipants.groupId))
       .where(eq(splitParticipants.userId, user.id))
       .orderBy(desc(splitGroups.createdAt));
-    const items: GroupSummary[] = [];
-    for (const { group, me } of mine) {
-      const [people, b] = await Promise.all([
-        participantsOf(db, group.id),
-        computeBalances(db, group.id, false),
-      ]);
-      items.push({
+    if (mine.length === 0) return { items: [] };
+
+    const groupIds = mine.map((m) => m.group.id);
+    const [allPeople, allExpenses, allSettlements] = await Promise.all([
+      db.select().from(splitParticipants).where(inArray(splitParticipants.groupId, groupIds)),
+      db
+        .select()
+        .from(splitExpenses)
+        .where(and(inArray(splitExpenses.groupId, groupIds), isNull(splitExpenses.deletedAt))),
+      db
+        .select()
+        .from(splitSettlements)
+        .where(
+          and(inArray(splitSettlements.groupId, groupIds), isNull(splitSettlements.deletedAt)),
+        ),
+    ]);
+    const expenseIds = allExpenses.map((e) => e.id);
+    const [allPayers, allShares] = expenseIds.length
+      ? await Promise.all([
+          db
+            .select()
+            .from(splitExpensePayers)
+            .where(inArray(splitExpensePayers.expenseId, expenseIds)),
+          db
+            .select()
+            .from(splitExpenseShares)
+            .where(inArray(splitExpenseShares.expenseId, expenseIds)),
+        ])
+      : [[], []];
+
+    const peopleCount = new Map<string, number>();
+    for (const p of allPeople) peopleCount.set(p.groupId, (peopleCount.get(p.groupId) ?? 0) + 1);
+
+    const payersByExp = new Map<string, { id: string; amount: number }[]>();
+    for (const p of allPayers) {
+      const list = payersByExp.get(p.expenseId);
+      const item = { id: p.participantId, amount: p.amount };
+      if (list) list.push(item);
+      else payersByExp.set(p.expenseId, [item]);
+    }
+    const sharesByExp = new Map<string, { id: string; amount: number }[]>();
+    for (const s of allShares) {
+      const list = sharesByExp.get(s.expenseId);
+      const item = { id: s.participantId, amount: s.amount };
+      if (list) list.push(item);
+      else sharesByExp.set(s.expenseId, [item]);
+    }
+    const expensesByGroup = new Map<string, (typeof allExpenses)[number][]>();
+    for (const e of allExpenses) {
+      const list = expensesByGroup.get(e.groupId);
+      if (list) list.push(e);
+      else expensesByGroup.set(e.groupId, [e]);
+    }
+    const settlementsByGroup = new Map<string, (typeof allSettlements)[number][]>();
+    for (const s of allSettlements) {
+      const list = settlementsByGroup.get(s.groupId);
+      if (list) list.push(s);
+      else settlementsByGroup.set(s.groupId, [s]);
+    }
+
+    const items: GroupSummary[] = mine.map(({ group, me }) => {
+      const gExpenses = expensesByGroup.get(group.id) ?? [];
+      const gSettlements = settlementsByGroup.get(group.id) ?? [];
+      const balances = groupBalances(
+        gExpenses.map((e) => ({
+          payers: payersByExp.get(e.id) ?? [],
+          shares: sharesByExp.get(e.id) ?? [],
+        })),
+        gSettlements.map((s) => ({
+          from: s.fromParticipantId,
+          to: s.toParticipantId,
+          amount: s.amount,
+        })),
+      );
+      return {
         id: group.id,
         name: group.name,
         archived: group.archivedAt !== null,
-        participantCount: people.length,
-        myBalance: b.balances.find((x) => x.participantId === me)?.balance ?? 0,
-      });
-    }
+        participantCount: peopleCount.get(group.id) ?? 0,
+        myBalance: balances.get(me) ?? 0,
+      };
+    });
     return { items };
   });
 

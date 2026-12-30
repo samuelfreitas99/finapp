@@ -10,6 +10,8 @@ const TODAY = '2026-10-15';
 describe.skipIf(!testDatabaseUrl)('accounts, categories and transactions API (integration)', () => {
   let drop: () => Promise<void>;
   let url: string;
+  let dbRef: Awaited<ReturnType<typeof createTempDb>>['db'];
+  let authRef: ReturnType<typeof createAuth>;
   let app: ReturnType<typeof buildApp>;
   let cookie: string;
   let spaceId: string;
@@ -44,12 +46,14 @@ describe.skipIf(!testDatabaseUrl)('accounts, categories and transactions API (in
     const temp = await createTempDb();
     drop = temp.drop;
     url = temp.url;
+    dbRef = temp.db;
     const auth = createAuth({
       db: temp.db,
       secret: 'test-secret-test-secret-test-secret-00',
       appUrl,
       production: false,
     });
+    authRef = auth;
     app = buildApp({ db: temp.db, auth, appUrl, today: () => TODAY });
     ({ cookie, spaceId } = await signUp('Samuel', 'samuel@ex.com'));
     ({ cookie: otherCookie, spaceId: otherSpaceId } = await signUp('Outra', 'outra@ex.com'));
@@ -537,5 +541,58 @@ describe.skipIf(!testDatabaseUrl)('accounts, categories and transactions API (in
       })
     ).json();
     expect(delRes.affected).toBe(1);
+  });
+
+  it('paginates GET /transactions?overdue=true accurately on Mondays using SQL cutoff (22.1)', async () => {
+    const mondayApp = buildApp({ db: dbRef, auth: authRef, appUrl, today: () => '2026-10-19' });
+    try {
+      const acc = await createAccount('Conta Segunda', 100000, '2026-10-01');
+      const addPlanned = (date: string, description: string) =>
+        mondayApp.inject({
+          method: 'POST',
+          url: `/api/spaces/${spaceId}/transactions`,
+          headers: { cookie, origin: appUrl },
+          payload: {
+            accountId: acc.id,
+            type: 'expense',
+            status: 'planned',
+            amount: 1000,
+            date,
+            description,
+          },
+        });
+      // Sábado 17/10 e domingo 18/10 vencem na segunda 19/10 — NÃO estão atrasados.
+      await addPlanned('2026-10-18', 'Domingo');
+      await addPlanned('2026-10-17', 'Sábado');
+      // Sexta 16/10, quinta 15/10 e quarta 14/10 ESTÃO atrasados.
+      await addPlanned('2026-10-16', 'Sexta');
+      await addPlanned('2026-10-15', 'Quinta');
+      await addPlanned('2026-10-14', 'Quarta');
+
+      const p1 = (
+        await mondayApp.inject({
+          method: 'GET',
+          url: `/api/spaces/${spaceId}/transactions?overdue=true&accountId=${acc.id}&limit=2`,
+          headers: { cookie },
+        })
+      ).json();
+      expect(p1.items.map((i: { description: string }) => i.description)).toEqual([
+        'Sexta',
+        'Quinta',
+      ]);
+      expect(p1.nextCursor).toBeTruthy();
+
+      const p2 = (
+        await mondayApp.inject({
+          method: 'GET',
+          url: `/api/spaces/${spaceId}/transactions?overdue=true&accountId=${acc.id}&limit=2&cursor=${encodeURIComponent(p1.nextCursor)}`,
+          headers: { cookie },
+        })
+      ).json();
+      expect(p2.items.map((i: { description: string }) => i.description)).toEqual(['Quarta']);
+      expect(p2.nextCursor).toBeNull();
+    } finally {
+      await mondayApp.close();
+    }
   });
 });

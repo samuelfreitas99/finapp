@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { easterSunday, isPastDue, nationalHolidayDates, nationalHolidays } from './index';
+import { addDays } from '../dates';
+import {
+  easterSunday,
+  isPastDue,
+  nationalHolidayDates,
+  nationalHolidays,
+  pastDueCutoffDate,
+} from './index';
 
 describe('easterSunday (Meeus/Butcher)', () => {
   it.each([
@@ -75,5 +82,23 @@ describe('isPastDue (RN 2)', () => {
     // Vencimento no feriado de 01/01/2027 (sexta): paga até segunda 04/01.
     expect(isPastDue('2027-01-01', '2027-01-04')).toBe(false);
     expect(isPastDue('2027-01-01', '2027-01-05')).toBe(true);
+  });
+});
+
+describe('pastDueCutoffDate (RN 2)', () => {
+  it.each([
+    ['2026-10-15', '2026-10-14'], // quinta comum -> quarta
+    ['2026-10-19', '2026-10-16'], // segunda -> sexta (pula sáb/dom)
+    ['2026-10-18', '2026-10-16'], // domingo -> sexta (17/10 sáb vence seg 19; 16/10 sex já venceu)
+    ['2026-10-14', '2026-10-13'], // quarta pós-feriado 12/10 (10, 11, 12 e 13 vencem até 13/10)
+    ['2027-01-01', '2026-12-31'], // sexta feriado -> quinta 31/12 já venceu
+    ['2027-01-02', '2026-12-31'], // sábado pós-feriado 01/01 -> 01/01 vence seg 04/01
+  ])('on %s returns %s and matches isPastDue for 15 preceding days', (today, expected) => {
+    const cutoff = pastDueCutoffDate(today);
+    expect(cutoff).toBe(expected);
+    for (let i = 1; i <= 15; i++) {
+      const d = addDays(today, -i);
+      expect(d <= cutoff, `${d} <= ${cutoff} (today=${today})`).toBe(isPastDue(d, today));
+    }
   });
 });

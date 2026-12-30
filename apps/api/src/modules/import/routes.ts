@@ -631,6 +631,24 @@ export function importRoutes(
         const pockets = spaceAccounts.filter((a) => a.parentAccountId === target.account.id);
         if (pockets.length > 0) {
           const pocketIds = new Set(pockets.map((p) => p.id));
+          const histRows = await db.execute(sql`
+            SELECT t1.description AS "description", t2.account_id AS "pocketId"
+            FROM transactions t1
+            INNER JOIN transactions t2
+              ON t2.transfer_id = t1.transfer_id AND t2.id <> t1.id
+            WHERE t1.space_id = ${spaceId}
+              AND t1.account_id = ${target.account.id}
+              AND t1.transfer_id IS NOT NULL
+              AND t1.deleted_at IS NULL
+              AND t2.deleted_at IS NULL
+              AND t2.account_id IN (${sql.join(
+                pockets.map((p) => sql`${p.id}`),
+                sql`, `,
+              )})
+            ORDER BY t1.date DESC
+            LIMIT 200
+          `);
+          const histList = histRows.rows as { description: string; pocketId: string | null }[];
           for (let i = 0; i < classifications.length; i++) {
             const c = classifications[i];
             const entry = parsed.entries[i];
@@ -647,26 +665,19 @@ export function importRoutes(
               c.hints.targetAccountId = byName.id;
               continue;
             }
-            // Histórico: transferência anterior semelhante desta conta para uma de suas caixinhas.
-            const hist = await db.execute(sql`
-              SELECT t2.account_id AS "pocketId"
-              FROM transactions t1
-              INNER JOIN transactions t2
-                ON t2.transfer_id = t1.transfer_id AND t2.id <> t1.id
-              WHERE t1.space_id = ${spaceId}
-                AND t1.account_id = ${target.account.id}
-                AND t1.transfer_id IS NOT NULL
-                AND t1.deleted_at IS NULL
-                AND t2.deleted_at IS NULL
-                AND similarity(lower(t1.description), lower(${entry.description})) >= 0.5
-              ORDER BY similarity(lower(t1.description), lower(${entry.description})) DESC, t1.date DESC
-              LIMIT 5
-            `);
-            const remembered = (hist.rows as { pocketId: string | null }[]).find(
-              (r) => r.pocketId && pocketIds.has(r.pocketId),
-            );
-            if (remembered?.pocketId) {
-              c.hints.targetAccountId = remembered.pocketId;
+            // Histórico em memória: transferência anterior semelhante desta conta para uma caixinha.
+            let bestPocket: string | null = null;
+            let bestScore = 0;
+            for (const h of histList) {
+              if (!h.pocketId || !pocketIds.has(h.pocketId)) continue;
+              const score = trigramSimilarity(h.description, entry.description);
+              if (score >= 0.5 && score > bestScore) {
+                bestScore = score;
+                bestPocket = h.pocketId;
+              }
+            }
+            if (bestPocket) {
+              c.hints.targetAccountId = bestPocket;
             } else if (pockets.length === 1 && pockets[0]) {
               c.hints.targetAccountId = pockets[0].id;
             }
@@ -678,8 +689,10 @@ export function importRoutes(
       const invoiceCandidates: InvoiceCandidate[] = [];
       if (!card && classifications.some((c) => c.kind === 'invoice_payment')) {
         const t = today();
-        for (const c of spaceCards) {
-          const ledger = await cardLedger(db, c, t);
+        const ledgers = await Promise.all(spaceCards.map((c) => cardLedger(db, c, t)));
+        spaceCards.forEach((c, idx) => {
+          const ledger = ledgers[idx];
+          if (!ledger) return;
           for (const row of ledger.rows) {
             if (row.remaining > 0) {
               invoiceCandidates.push({
@@ -693,7 +706,7 @@ export function importRoutes(
               });
             }
           }
-        }
+        });
       }
 
       // Carrega parcelamentos ativos do cartão se houver linhas `card_installment` na fatura (12.4).

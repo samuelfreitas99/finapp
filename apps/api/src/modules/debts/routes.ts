@@ -23,6 +23,7 @@ import { debtPropertyRoutes, indexValueRoutes } from './property';
 import {
   findDebt,
   insertDebt,
+  installmentsByDebtIds,
   installmentsOf,
   phasesOf,
   scheduleOf,
@@ -31,6 +32,7 @@ import {
   toCorePhase,
   toInstallmentDtos,
   type DebtRow,
+  type InstallmentRow,
 } from './service';
 
 /**
@@ -39,9 +41,9 @@ import {
  * @see docs/api.md › Dívidas, RN 6
  */
 export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
-  const toDebt = async (debt: DebtRow): Promise<Debt> => {
+  const toDebt = async (debt: DebtRow, preloadedRows?: InstallmentRow[]): Promise<Debt> => {
     const t = today();
-    const rows = await installmentsOf(db, debt.id);
+    const rows = preloadedRows ?? (await installmentsOf(db, debt.id));
     const summary = summaryOf(rows, t);
     const dtos = toInstallmentDtos(rows, t);
     return {
@@ -69,11 +71,8 @@ export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext
   const detail = async (spaceId: string, id: string): Promise<DebtDetail> => {
     const debt = await findDebt(db, spaceId, id);
     const t = today();
-    const [base, phases, rows] = await Promise.all([
-      toDebt(debt),
-      phasesOf(db, debt.id),
-      installmentsOf(db, debt.id),
-    ]);
+    const [phases, rows] = await Promise.all([phasesOf(db, debt.id), installmentsOf(db, debt.id)]);
+    const base = await toDebt(debt, rows);
     return {
       ...base,
       phases: phases.map((p) => ({
@@ -184,7 +183,11 @@ export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext
       .from(debts)
       .where(and(eq(debts.spaceId, spaceId), isNull(debts.deletedAt)))
       .orderBy(desc(debts.createdAt));
-    return { items: await Promise.all(rows.map(toDebt)) };
+    const byDebt = await installmentsByDebtIds(
+      db,
+      rows.map((r) => r.id),
+    );
+    return { items: await Promise.all(rows.map((r) => toDebt(r, byDebt.get(r.id) ?? []))) };
   });
 
   app.get('/debts/:id', async (request) => {

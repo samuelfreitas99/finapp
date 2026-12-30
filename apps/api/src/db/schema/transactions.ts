@@ -95,10 +95,16 @@ export const transactions = pgTable(
   },
   (t) => [
     index('transactions_space_date_idx').on(t.spaceId, t.date),
+    index('transactions_space_planned_date_idx')
+      .on(t.spaceId, t.date)
+      .where(sql`${t.deletedAt} is null and ${t.status} = 'planned'`),
     index('transactions_space_deleted_idx').on(t.spaceId, t.deletedAt),
     index('transactions_account_idx').on(t.accountId),
     index('transactions_category_idx').on(t.categoryId),
     index('transactions_invoice_idx').on(t.invoiceId),
+    index('transactions_invoice_payment_idx')
+      .on(t.invoicePaymentId)
+      .where(sql`${t.invoicePaymentId} is not null`),
     index('transactions_transfer_idx').on(t.transferId),
     index('transactions_card_idx').on(t.cardId),
     uniqueIndex('transactions_recurrence_key_uq').on(t.recurrenceId, t.recurrenceKey),

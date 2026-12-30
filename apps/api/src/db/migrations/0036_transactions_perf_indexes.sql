@@ -1,0 +1,2 @@
+CREATE INDEX "transactions_space_planned_date_idx" ON "transactions" USING btree ("space_id","date") WHERE "transactions"."deleted_at" is null and "transactions"."status" = 'planned';--> statement-breakpoint
+CREATE INDEX "transactions_invoice_payment_idx" ON "transactions" USING btree ("invoice_payment_id") WHERE "transactions"."invoice_payment_id" is not null;

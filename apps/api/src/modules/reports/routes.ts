@@ -20,7 +20,7 @@ import { badRequest } from '../../http/errors';
 import { balancesFor } from '../accounts/service';
 import { NO_CATEGORY, totalsByMonth } from '../budgets/service';
 import { cardLedger } from '../cards/service';
-import { installmentsOf, summaryOf } from '../debts/service';
+import { installmentsByDebtIds, summaryOf } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 
 /** Relatórios: por categoria, mensal e patrimônio. Só lançamentos efetivados. */
@@ -125,21 +125,25 @@ export function reportRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       .select()
       .from(creditCards)
       .where(and(eq(creditCards.spaceId, spaceId), isNull(creditCards.deletedAt)));
-    let invoicesOpen = 0;
-    for (const card of cardRows) {
-      const ledger = await cardLedger(db, card, t);
-      invoicesOpen += ledger.rows.reduce((s, r) => s + r.remaining, 0);
-    }
+    const ledgers = await Promise.all(cardRows.map((card) => cardLedger(db, card, t)));
+    const invoicesOpen = ledgers.reduce(
+      (total, ledger) => total + ledger.rows.reduce((s, r) => s + r.remaining, 0),
+      0,
+    );
 
     const debtRows = await db
       .select()
       .from(debts)
       .where(and(eq(debts.spaceId, spaceId), isNull(debts.deletedAt), eq(debts.status, 'active')));
+    const installmentsMap = await installmentsByDebtIds(
+      db,
+      debtRows.map((d) => d.id),
+    );
     let owe = 0;
     let owed = 0;
     let property = 0;
     for (const d of debtRows) {
-      const outstanding = summaryOf(await installmentsOf(db, d.id), t).outstandingPrincipal;
+      const outstanding = summaryOf(installmentsMap.get(d.id) ?? [], t).outstandingPrincipal;
       if (d.direction === 'i_owe') {
         owe += outstanding;
         if (d.assetValue !== null && d.completionConfirmed) property += d.assetValue;

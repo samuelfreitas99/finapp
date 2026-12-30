@@ -15,7 +15,7 @@ import { categories, creditCards, debts, transactions } from '../../db/schema';
 import { NO_CATEGORY, totalsByMonth } from '../budgets/service';
 import { cardLedger } from '../cards/service';
 import { buildDashboard } from '../dashboard/routes';
-import { installmentsOf, summaryOf } from '../debts/service';
+import { installmentsByDebtIds, summaryOf } from '../debts/service';
 import { computeSpaceInsights, runSpaceSimulation } from '../insights/service';
 import { collectProjectionEntries } from '../projection/service';
 
@@ -271,10 +271,10 @@ export async function executeAssistantTool(
             isNull(creditCards.archivedAt),
           ),
         );
-      const result = [];
-      for (const c of cards) {
-        const ledger = await cardLedger(db, c, today);
-        const open = ledger.rows
+      const ledgers = await Promise.all(cards.map((c) => cardLedger(db, c, today)));
+      const result = cards.map((c, idx) => {
+        const ledger = ledgers[idx];
+        const open = (ledger?.rows ?? [])
           .filter((r) => r.remaining > 0)
           .map((r) => ({
             month: r.referenceMonth,
@@ -282,12 +282,12 @@ export async function executeAssistantTool(
             status: r.status,
             remaining: brl(r.remaining),
           }));
-        result.push({
+        return {
           card: c.name,
-          totalOpen: brl(ledger.rows.reduce((s, r) => s + r.remaining, 0)),
+          totalOpen: brl((ledger?.rows ?? []).reduce((s, r) => s + r.remaining, 0)),
           invoices: open,
-        });
-      }
+        };
+      });
       return { cards: result };
     }
     case 'get_projection': {
@@ -339,16 +339,19 @@ export async function executeAssistantTool(
         .where(
           and(eq(debts.spaceId, spaceId), isNull(debts.deletedAt), eq(debts.status, 'active')),
         );
-      const items = [];
-      for (const d of rows) {
-        const s = summaryOf(await installmentsOf(db, d.id), today);
-        items.push({
+      const installmentsMap = await installmentsByDebtIds(
+        db,
+        rows.map((d) => d.id),
+      );
+      const items = rows.map((d) => {
+        const s = summaryOf(installmentsMap.get(d.id) ?? [], today);
+        return {
           name: d.name,
           direction: d.direction === 'owed_to_me' ? 'a_receber' : 'a_pagar',
           outstandingPrincipal: brl(s.outstandingPrincipal),
           remainingCount: s.remainingCount,
-        });
-      }
+        };
+      });
       return { debts: items };
     }
     case 'get_insights': {

@@ -10,6 +10,7 @@ import { generateSummaries } from './summaries';
 import { syncIndexValues } from './indexes';
 import { settleDueCardItems } from './card-items';
 import { generateAllRecurrences } from './recurrences';
+import { purgeOldAiImportBatches } from './retention';
 
 export const RECURRENCES_JOB = 'recurrences-generate';
 export const ALERTS_JOB = 'alerts-daily';
@@ -65,7 +66,9 @@ export async function startJobs({
   await boss.work(RECURRENCES_JOB, async () => {
     const created = await generateAllRecurrences(db, todayIn());
     const cardItems = await settleDueCardItems(db, todayIn());
+    const purgedAiBatches = await purgeOldAiImportBatches(db);
     if (cardItems) log.info({ cardItems }, 'itens de cartão efetivados');
+    if (purgedAiBatches) log.info({ purgedAiBatches }, 'lotes antigos de ai-import removidos');
     log.info({ created }, 'recorrências geradas');
   });
 
