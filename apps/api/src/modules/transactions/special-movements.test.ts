@@ -247,4 +247,93 @@ describe.skipIf(!testDatabaseUrl)('special financial movements (15.3)', () => {
     expect(byCat.items[0].name).toBe('Compras');
     expect(byCat.items[0].amount).toBe(12000);
   });
+
+  it('supports bulk mark_third_party and mark_reimbursement actions, skipping transfers', async () => {
+    const acc1 = (
+      await api('POST', '/accounts', {
+        name: 'Conta Lote 1',
+        type: 'checking',
+        initialBalance: 100000,
+        initialDate: '2026-12-01',
+      })
+    ).json();
+    const acc2 = (
+      await api('POST', '/accounts', {
+        name: 'Conta Lote 2',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-12-01',
+      })
+    ).json();
+
+    const exp = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        status: 'settled',
+        amount: 5000,
+        date: '2026-12-10',
+        description: 'Compra para amigo',
+        accountId: acc1.id,
+      })
+    ).json();
+    const inc1 = (
+      await api('POST', '/transactions', {
+        type: 'income',
+        status: 'settled',
+        amount: 5000,
+        date: '2026-12-11',
+        description: 'Pix amigo devolvendo',
+        accountId: acc1.id,
+      })
+    ).json();
+    const inc2 = (
+      await api('POST', '/transactions', {
+        type: 'income',
+        status: 'settled',
+        amount: 3000,
+        date: '2026-12-12',
+        description: 'Reembolso loja',
+        accountId: acc1.id,
+      })
+    ).json();
+    const trf = (
+      await api('POST', '/transfers', {
+        fromAccountId: acc1.id,
+        toAccountId: acc2.id,
+        amount: 1000,
+        date: '2026-12-12',
+        description: 'Transferência própria',
+      })
+    ).json();
+    const trfLegId = trf.items[0].id as string;
+
+    // mark_third_party marca despesa + receita e ignora transferência.
+    const thirdRes = (
+      await api('POST', '/transactions/batch', {
+        action: 'mark_third_party',
+        ids: [exp.id, inc1.id, trfLegId],
+      })
+    ).json();
+    expect(thirdRes.affected).toBe(2);
+
+    const cats = (await api('GET', '/categories?includeSystem=true')).json().items as {
+      id: string;
+      systemKey: string | null;
+    }[];
+    const thirdPartyCatId = cats.find((c) => c.systemKey === 'third_party')?.id;
+    const reimbCatId = cats.find((c) => c.systemKey === 'reimbursement')?.id;
+    expect((await api('GET', `/transactions/${exp.id}`)).json().categoryId).toBe(thirdPartyCatId);
+    expect((await api('GET', `/transactions/${inc1.id}`)).json().categoryId).toBe(thirdPartyCatId);
+
+    // mark_reimbursement marca apenas receitas e ignora despesas/transferências.
+    const reimbRes = (
+      await api('POST', '/transactions/batch', {
+        action: 'mark_reimbursement',
+        ids: [inc2.id, exp.id, trfLegId],
+      })
+    ).json();
+    expect(reimbRes.affected).toBe(1);
+    expect((await api('GET', `/transactions/${inc2.id}`)).json().categoryId).toBe(reimbCatId);
+    expect((await api('GET', `/transactions/${exp.id}`)).json().categoryId).toBe(thirdPartyCatId);
+  });
 });

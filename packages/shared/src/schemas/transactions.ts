@@ -131,6 +131,8 @@ export const batchTransactionsBodySchema = z.discriminatedUnion('action', [
     ids: z.array(z.uuid()).min(1).max(200),
     categoryId: z.uuid().nullable(),
   }),
+  z.object({ action: z.literal('mark_third_party'), ids: z.array(z.uuid()).min(1).max(200) }),
+  z.object({ action: z.literal('mark_reimbursement'), ids: z.array(z.uuid()).min(1).max(200) }),
 ]);
 export type BatchTransactionsBody = z.infer<typeof batchTransactionsBodySchema>;
 
