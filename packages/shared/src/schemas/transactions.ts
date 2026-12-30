@@ -186,6 +186,8 @@ export const transactionSchema = z.object({
   /** Cartão da fatura paga (quando for pagamento de fatura em conta). */
   invoiceCardId: z.uuid().nullable(),
   invoicePaymentId: z.uuid().nullable(),
+  /** Natureza especial derivada da categoria técnica (`reimbursement` ou `third_party`). */
+  specialKind: z.enum(['reimbursement', 'third_party']).nullable().optional(),
   reimbursesTransactionId: z.uuid().nullable().optional(),
   linkedTransactionId: z.uuid().nullable().optional(),
   installmentPlanId: z.uuid().nullable(),

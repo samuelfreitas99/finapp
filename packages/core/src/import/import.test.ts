@@ -481,6 +481,16 @@ describe('reconcileStatement', () => {
       ['Pix recebido - JOAO SOUZA', 30000],
     ]);
   });
+
+  it('disambiguates repeated FITIDs within the same OFX statement', () => {
+    expect(
+      importKeys([
+        { date: '2026-10-01', description: 'A', amount: -100, fitId: 'DUP1' },
+        { date: '2026-10-01', description: 'B', amount: -200, fitId: 'DUP1' },
+        { date: '2026-10-01', description: 'C', amount: -300, fitId: 'DUP1' },
+      ]),
+    ).toEqual(['fit:DUP1', 'fit:DUP1#2', 'fit:DUP1#3']);
+  });
 });
 
 describe('card invoice helpers', () => {

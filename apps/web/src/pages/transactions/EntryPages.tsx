@@ -739,7 +739,10 @@ export function EditEntryPage() {
         initial={{
           kind,
           amount: t.amount,
-          categoryId: t.categoryId,
+          categoryId:
+            (t.specialKind ?? (t.reimbursesTransactionId ? 'reimbursement' : null))
+              ? null
+              : t.categoryId,
           description: t.description,
           accountId: t.cardId ? `${CARD_PREFIX}${t.cardId}` : (t.accountId ?? ''),
           toAccountId: '',
@@ -752,7 +755,7 @@ export function EditEntryPage() {
           firstDueDate: '',
           adjust: 'none',
           reimbursesTransactionId: t.reimbursesTransactionId ?? null,
-          specialKind: t.reimbursesTransactionId ? 'reimbursement' : null,
+          specialKind: t.specialKind ?? (t.reimbursesTransactionId ? 'reimbursement' : null),
         }}
         accounts={accounts.data ?? []}
         categories={categories.data ?? []}
@@ -774,7 +777,15 @@ export function EditEntryPage() {
             isTransfer
               ? common
               : isCardItem
-                ? { ...common, categoryId: s.categoryId }
+                ? {
+                    ...common,
+                    categoryId: s.specialKind ? null : s.categoryId,
+                    ...(s.specialKind !== undefined ? { specialKind: s.specialKind } : {}),
+                    reimbursesTransactionId:
+                      s.specialKind === 'reimbursement'
+                        ? (s.reimbursesTransactionId ?? null)
+                        : null,
+                  }
                 : {
                     ...common,
                     accountId: s.accountId,

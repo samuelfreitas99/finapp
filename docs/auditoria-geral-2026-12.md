@@ -174,7 +174,7 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
   - `POST /import/commit` (`loanItems`): validar `contactId` com `assertContact`.
   - `POST /api/invites`: retornar `404` se `!role` antes de inspecionar `spaces` (`deletedAt IS NULL`).
   - `POST /index-values`: restringir escrita global ou escopar override manual por `space_id`.
-- [ ] **19.3 Importação atômica/idempotente, edição e fila offline**
+- [x] **19.3 Importação atômica/idempotente, edição e fila offline**
   - Envolver `POST /import/commit` em transação única; excluir `importKey`s já existentes no cálculo de `extendStart`; desambiguar `FITID` duplicado no mesmo arquivo; tratar conflito `23505` em `matchId`; trocar `onConflictDoNothing` por `onConflictDoUpdate` em `saveRule`.
   - Retornar `specialKind` no DTO `Transaction` e corrigir edição de transferências (`toAccountId` bloqueado) e de `third_party`/`reimbursement` em `EntryPages.tsx` + `EntryForm.tsx`.
   - Adicionar mutex em `flushQueue()` (`offline-queue.ts`) e permitir acesso offline a `/lancar` quando houver sessão prévia em cache (`auth/guards.tsx`).

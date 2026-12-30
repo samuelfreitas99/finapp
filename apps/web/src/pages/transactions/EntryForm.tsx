@@ -178,9 +178,11 @@ export function EntryForm({
       : null,
   );
   const previewItems = preview.data?.items ?? [];
-  const sameAccounts = isTransfer && form.accountId === form.toAccountId;
+  const sameAccounts = isTransfer && !transferAccountsLocked && form.accountId === form.toAccountId;
   const ready =
-    form.amount > 0 && form.accountId && (!isTransfer || (form.toAccountId && !sameAccounts));
+    form.amount > 0 &&
+    form.accountId &&
+    (!isTransfer || transferAccountsLocked || (form.toAccountId && !sameAccounts));
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -560,7 +562,7 @@ export function EntryForm({
             {targetOptions}
           </select>
         </div>
-        {isTransfer && (
+        {isTransfer && !transferAccountsLocked && (
           <div className="entry__row">
             <label htmlFor="toAccount">Para</label>
             <select
@@ -660,7 +662,7 @@ export function EntryForm({
 
       <details className="entry__more">
         <summary>Observações e opções especiais</summary>
-        {!isTransfer && !onCard && !splitting && (
+        {!isTransfer && !splitting && (
           <div className="entry__row" style={{ marginBottom: 12 }}>
             <label htmlFor="specialKind">Natureza</label>
             <select
@@ -686,7 +688,6 @@ export function EntryForm({
           </div>
         )}
         {!isTransfer &&
-          !onCard &&
           !splitting &&
           form.kind === 'income' &&
           form.specialKind === 'reimbursement' &&

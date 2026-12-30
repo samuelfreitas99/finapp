@@ -418,5 +418,9 @@ describe.skipIf(!testDatabaseUrl)('special financial movements (15.3)', () => {
     }[];
     const thirdPartyCatId = cats.find((c) => c.systemKey === 'third_party')?.id;
     expect(markThird.json().categoryId).toBe(thirdPartyCatId);
+    expect(markThird.json().specialKind).toBe('third_party');
+    expect((await api('GET', `/transactions/${cardRefund.id}`)).json().specialKind).toBe(
+      'third_party',
+    );
   });
 });
