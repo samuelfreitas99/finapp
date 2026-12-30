@@ -267,6 +267,13 @@
       "when": 1798599275015,
       "tag": "0037_accounts_is_reserve",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798640679444,
+      "tag": "0038_card_import_key_per_invoice",
+      "breakpoints": true
     }
   ]
 }

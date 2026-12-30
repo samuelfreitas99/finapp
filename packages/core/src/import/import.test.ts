@@ -482,14 +482,14 @@ describe('reconcileStatement', () => {
     ]);
   });
 
-  it('disambiguates repeated FITIDs within the same OFX statement', () => {
+  it('disambiguates repeated FITIDs within the same OFX statement deterministically', () => {
     expect(
       importKeys([
         { date: '2026-10-01', description: 'A', amount: -100, fitId: 'DUP1' },
         { date: '2026-10-01', description: 'B', amount: -200, fitId: 'DUP1' },
         { date: '2026-10-01', description: 'C', amount: -300, fitId: 'DUP1' },
       ]),
-    ).toEqual(['fit:DUP1', 'fit:DUP1#2', 'fit:DUP1#3']);
+    ).toEqual(['fit:DUP1|2026-10-01|-100', 'fit:DUP1|2026-10-01|-200', 'fit:DUP1']);
   });
 
   it('does not reconcile unrelated settled card purchases far apart with same amount', () => {
@@ -648,5 +648,64 @@ describe('explainBalanceGap', () => {
     // Zero gap or unmatched gap returns empty
     expect(explainBalanceGap(0, candidates)).toEqual([]);
     expect(explainBalanceGap(-99999, candidates)).toEqual([]);
+  });
+});
+
+describe('importKeys (deterministic repeated FITIDs)', () => {
+  it('assigns identical keys regardless of file order for purchase + partial refunds', () => {
+    const debit = {
+      date: '2026-12-24',
+      amount: -5455,
+      description: 'Shopee *Wnshop',
+      fitId: 'same-fitid',
+    };
+    const r1 = {
+      date: '2026-12-25',
+      amount: 2242,
+      description: 'Crédito Shopee',
+      fitId: 'same-fitid',
+    };
+    const r2 = {
+      date: '2026-12-26',
+      amount: 1707,
+      description: 'Crédito Shopee',
+      fitId: 'same-fitid',
+    };
+    const r3 = {
+      date: '2026-12-27',
+      amount: 1506,
+      description: 'Crédito Shopee',
+      fitId: 'same-fitid',
+    };
+    const keysA = importKeys([r3, r2, r1, debit]);
+    const keysB = importKeys([debit, r1, r2, r3]);
+    expect(keysA[3]).toBe('fit:same-fitid');
+    expect(keysB[0]).toBe('fit:same-fitid');
+    expect([...keysA].sort()).toEqual([...keysB].sort());
+    expect(keysA).toContain('fit:same-fitid|2026-12-25|2242');
+    expect(keysA).toContain('fit:same-fitid|2026-12-26|1707');
+    expect(keysA).toContain('fit:same-fitid|2026-12-27|1506');
+  });
+});
+
+describe('reconcileStatement (card installment rounding)', () => {
+  it('reconciles auto-settled card installments with a few cents difference', () => {
+    const [match] = reconcileStatement(
+      [{ date: '2026-12-21', amount: -1798, description: 'Havan - Parcela 2/5' }],
+      [
+        {
+          id: 'inst-2',
+          date: '2027-01-20',
+          amount: -1802,
+          status: 'settled',
+          description: 'Havan (2/5)',
+          estimated: true,
+          isInstallment: true,
+          imported: false,
+        },
+      ],
+      { plannedDays: Infinity, settledDays: Infinity },
+    );
+    expect(match).toEqual({ id: 'inst-2', kind: 'settled' });
   });
 });
