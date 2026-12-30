@@ -136,3 +136,38 @@ export function aggregateAccountBalances(
   }
   return out;
 }
+
+export interface AvailableReservedSplit {
+  /** Soma das contas incluídas nos totais (`available + reserved`). */
+  total: Cents;
+  /** Saldo livre em contas incluídas nos totais que NÃO são reserva. */
+  available: Cents;
+  /** Saldo em caixinhas, poupança, investimentos ou contas marcadas como reserva. */
+  reserved: Cents;
+}
+
+/**
+ * Separa o saldo total das contas incluídas nos totais entre Disponível e Guardado.
+ * Contas com `includeInTotals === false` ficam de fora.
+ */
+export function splitAvailableAndReserved(
+  accounts: readonly {
+    balance: Cents;
+    includeInTotals: boolean;
+    isReserve: boolean;
+  }[],
+): AvailableReservedSplit {
+  let available = 0;
+  let reserved = 0;
+  for (const a of accounts) {
+    if (!a.includeInTotals) continue;
+    assertCents(a.balance, 'saldo da conta');
+    if (a.isReserve) reserved += a.balance;
+    else available += a.balance;
+  }
+  return {
+    total: available + reserved,
+    available,
+    reserved,
+  };
+}

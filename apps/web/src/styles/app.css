@@ -1195,6 +1195,30 @@ select.entry__input {
   line-height: 1.1;
 }
 
+.hero__reserve {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgb(255 255 255 / 0.14);
+  color: inherit;
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.hero__reserve:hover {
+  background: rgb(255 255 255 / 0.2);
+}
+
+.hero__reserve strong {
+  font-size: 14px;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
 .hero__split {
   display: flex;
   justify-content: space-between;

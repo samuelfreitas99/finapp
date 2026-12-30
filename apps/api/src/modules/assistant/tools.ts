@@ -1,17 +1,19 @@
 import {
   addDays,
   addYearMonths,
+  amortizeExtra,
   endOfMonth,
   lowestProjectedBalance,
+  normalizeText,
   projectCashFlow,
   yearMonthOf,
   type ISODate,
 } from '@finapp/core';
-import { and, desc, eq, gte, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AiToolDefinition } from '../../ai';
 import type { Db } from '../../db/client';
-import { categories, creditCards, debts, transactions } from '../../db/schema';
+import { categories, creditCards, debtPhases, debts, transactions } from '../../db/schema';
 import { NO_CATEGORY, totalsByMonth } from '../budgets/service';
 import { cardLedger } from '../cards/service';
 import { buildDashboard } from '../dashboard/routes';
@@ -410,4 +412,152 @@ export async function executeAssistantTool(
     default:
       return { error: `Ferramenta desconhecida: ${toolName}` };
   }
+}
+
+export interface DebtAmortizationSimulationResult {
+  debtName: string;
+  system: 'sac' | 'price';
+  balanceBefore: number;
+  extraAmount: number;
+  balanceAfter: number;
+  remainingInstallments: number;
+  reduceTermInterestSaved: number;
+  reduceTermMonthsSaved: number;
+  reduceInstallmentInterestSaved: number;
+  nextInstallmentBefore: number;
+  nextInstallmentAfterReduceInstallment: number;
+}
+
+/**
+ * Simula amortização extra determinística em dívida ativa SAC/Price do espaço (22.2 #4).
+ */
+export async function simulateDebtAmortization(
+  db: Db,
+  spaceId: string,
+  today: ISODate,
+  extraAmountCents: number,
+  debtQuery: string | null,
+): Promise<DebtAmortizationSimulationResult | null> {
+  if (extraAmountCents <= 0) return null;
+  const debtRows = await db
+    .select()
+    .from(debts)
+    .where(
+      and(
+        eq(debts.spaceId, spaceId),
+        eq(debts.direction, 'i_owe'),
+        eq(debts.status, 'active'),
+        isNull(debts.deletedAt),
+      ),
+    );
+  if (debtRows.length === 0) return null;
+
+  const debtIds = debtRows.map((d) => d.id);
+  const [installmentsMap, allPhases] = await Promise.all([
+    installmentsByDebtIds(db, debtIds),
+    db
+      .select()
+      .from(debtPhases)
+      .where(and(inArray(debtPhases.debtId, debtIds), isNull(debtPhases.deletedAt))),
+  ]);
+
+  const queryNorm = debtQuery ? normalizeText(debtQuery) : '';
+  const candidates: {
+    debt: (typeof debtRows)[number];
+    phase: (typeof allPhases)[number];
+    pendingRows: Awaited<ReturnType<typeof installmentsByDebtIds>> extends Map<string, infer V>
+      ? V
+      : never;
+    phaseBalance: number;
+    score: number;
+  }[] = [];
+
+  for (const debt of debtRows) {
+    const rows = (installmentsMap.get(debt.id) ?? [])
+      .filter((r) => r.status !== 'paid')
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    if (rows.length < 2) continue;
+    const firstPending = rows[0];
+    if (!firstPending) continue;
+    const phase = allPhases.find(
+      (p) =>
+        p.id === firstPending.phaseId &&
+        (p.system === 'sac' || p.system === 'price') &&
+        p.rateMonthly !== null &&
+        Number(p.rateMonthly) > 0,
+    );
+    if (!phase) continue;
+    const pendingRows = rows.filter((r) => r.phaseId === phase.id);
+    if (pendingRows.length < 2) continue;
+    const phaseBalance = pendingRows.reduce(
+      (s, r) => s + Math.max(0, r.principalPart - Math.min(r.paidAmount, r.principalPart)),
+      0,
+    );
+    if (phaseBalance <= 0) continue;
+
+    let score = 0;
+    if (queryNorm) {
+      const hay = normalizeText(`${debt.name} ${debt.kind} ${debt.institution ?? ''}`);
+      if (hay.includes(queryNorm)) score += 10;
+      else if (
+        /(imovel|apartamento|apto|casa|financiamento)/.test(queryNorm) &&
+        /(imovel|property|financiamento|apartamento|casa)/.test(hay)
+      ) {
+        score += 8;
+      } else if (
+        /(carro|veiculo|moto)/.test(queryNorm) &&
+        /(carro|veiculo|moto|vehicle)/.test(hay)
+      ) {
+        score += 8;
+      }
+    }
+    candidates.push({ debt, phase, pendingRows, phaseBalance, score });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score || b.phaseBalance - a.phaseBalance);
+  const picked = candidates[0];
+  if (!picked || extraAmountCents >= picked.phaseBalance) return null;
+
+  const firstPending = picked.pendingRows[0];
+  if (!firstPending) return null;
+  const rate = Number(picked.phase.rateMonthly);
+  const system = picked.phase.system as 'sac' | 'price';
+  const baseInterest = picked.pendingRows.reduce((s, r) => s + r.interestPart, 0);
+
+  const byTerm = amortizeExtra({
+    system,
+    balance: picked.phaseBalance,
+    monthlyRate: rate,
+    remainingInstallments: picked.pendingRows.length,
+    extra: extraAmountCents,
+    mode: 'reduce_term',
+    nextDueDate: firstPending.dueDate > today ? firstPending.dueDate : today,
+  });
+  const byInst = amortizeExtra({
+    system,
+    balance: picked.phaseBalance,
+    monthlyRate: rate,
+    remainingInstallments: picked.pendingRows.length,
+    extra: extraAmountCents,
+    mode: 'reduce_installment',
+    nextDueDate: firstPending.dueDate > today ? firstPending.dueDate : today,
+  });
+
+  const termInterest = byTerm.reduce((s, r) => s + r.interestPart, 0);
+  const instInterest = byInst.reduce((s, r) => s + r.interestPart, 0);
+
+  return {
+    debtName: picked.debt.name,
+    system,
+    balanceBefore: picked.phaseBalance,
+    extraAmount: extraAmountCents,
+    balanceAfter: picked.phaseBalance - extraAmountCents,
+    remainingInstallments: picked.pendingRows.length,
+    reduceTermInterestSaved: Math.max(0, baseInterest - termInterest),
+    reduceTermMonthsSaved: Math.max(0, picked.pendingRows.length - byTerm.length),
+    reduceInstallmentInterestSaved: Math.max(0, baseInterest - instInterest),
+    nextInstallmentBefore: firstPending.amount,
+    nextInstallmentAfterReduceInstallment: byInst[0]?.amount ?? firstPending.amount,
+  };
 }

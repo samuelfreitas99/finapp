@@ -260,6 +260,13 @@
       "when": 1798598520157,
       "tag": "0036_transactions_perf_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798599275015,
+      "tag": "0037_accounts_is_reserve",
+      "breakpoints": true
     }
   ]
 }

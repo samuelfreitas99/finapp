@@ -150,4 +150,24 @@ describe('assistant guardrails and fast-paths', () => {
       actionType: 'reminder',
     });
   });
+
+  it('routes hypothetical scenarios and debt amortization to simulate fast-path (22.2 #4)', () => {
+    expect(classifyAssistantInput('E se eu comprar um sofá de R$ 2.400 em 10x?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
+    expect(classifyAssistantInput('E se eu amortizar R$ 1.000 no imóvel?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
+    expect(classifyAssistantInput('Se eu economizar R$ 300 por mês?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
+    // Compra real (sem "se eu") continua indo para criação de lançamento.
+    expect(classifyAssistantInput('Comprei um sofá de R$ 2.400 em 10x')).toEqual({
+      kind: 'propose_action',
+      actionType: 'entry',
+    });
+  });
 });

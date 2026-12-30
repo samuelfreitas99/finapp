@@ -5,6 +5,15 @@ export interface PrefetchParams {
   toMonth: string;
   kind: 'expense' | 'income';
   projectionMonths: number;
+  installmentPurchase: {
+    totalCents: number;
+    installments: number;
+    installmentCents: number;
+  } | null;
+  debtAmortization: {
+    extraAmountCents: number;
+    debtQuery: string | null;
+  } | null;
   simulation: {
     months: number;
     monthlyExpenseDeltaCents: number;
@@ -153,7 +162,13 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
   let monthlyExpenseDeltaCents = 0;
   let monthlyIncomeDeltaCents = 0;
   let oneTimeExpenseCents = 0;
+  let installmentPurchase: PrefetchParams['installmentPurchase'] = null;
+  let debtAmortization: PrefetchParams['debtAmortization'] = null;
 
+  const isAmortize =
+    /\b(amortiz\w*|abat\w*\s+(?:o\s+|a\s+|no\s+|na\s+)?(?:sald|divid|financ|imovel|apart|parcel)|adiant\w*\s+parcel|quitar\s+parte)\b/.test(
+      norm,
+    );
   const timesOfAmount =
     /\b(\d{1,2})\s*(?:x|vezes)\s+de\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/.exec(
       norm,
@@ -163,19 +178,43 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
       norm,
     );
 
-  if (timesOfAmount?.[1] && timesOfAmount[2]) {
+  if (isAmortize) {
+    const extraAmt = extractFirstAmountCents(norm);
+    if (extraAmt > 0) {
+      const targetMatch =
+        /\b(?:no|na|do|da)\s+(?:meu\s+|minha\s+)?(imovel|apartamento|apto|casa|financiamento|carro|veiculo|moto|emprestimo|[a-z0-9]{3,}(?:\s+[a-z0-9]{3,})?)/.exec(
+          norm,
+        );
+      debtAmortization = {
+        extraAmountCents: extraAmt,
+        debtQuery: targetMatch?.[1]?.trim() ?? null,
+      };
+      oneTimeExpenseCents = extraAmt;
+    }
+  } else if (timesOfAmount?.[1] && timesOfAmount[2]) {
     const n = clamp(Number(timesOfAmount[1]), 1, 24);
     const installmentCents = parsePtAmountCents(timesOfAmount[2]);
     if (installmentCents > 0) {
       monthlyExpenseDeltaCents = installmentCents;
       simMonths = clamp(n, 6, 12);
+      installmentPurchase = {
+        totalCents: installmentCents * n,
+        installments: n,
+        installmentCents,
+      };
     }
   } else if (amountInTimes?.[1] && amountInTimes[2]) {
     const totalCents = parsePtAmountCents(amountInTimes[1]);
     const n = clamp(Number(amountInTimes[2]), 1, 24);
     if (totalCents > 0 && n > 0) {
-      monthlyExpenseDeltaCents = Math.round(totalCents / n);
+      const installmentCents = Math.round(totalCents / n);
+      monthlyExpenseDeltaCents = installmentCents;
       simMonths = clamp(n, 6, 12);
+      installmentPurchase = {
+        totalCents,
+        installments: n,
+        installmentCents,
+      };
     }
   } else {
     const amt = extractFirstAmountCents(norm);
@@ -202,6 +241,8 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
     toMonth,
     kind,
     projectionMonths,
+    installmentPurchase,
+    debtAmortization,
     simulation: {
       months: simMonths,
       monthlyExpenseDeltaCents,

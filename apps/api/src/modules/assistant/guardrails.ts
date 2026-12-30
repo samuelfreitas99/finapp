@@ -8,7 +8,8 @@ export type FastToolIntent =
   | 'compare_prev_month'
   | 'projection'
   | 'debts'
-  | 'insights';
+  | 'insights'
+  | 'simulate';
 
 export type AssistantClassification =
   | { kind: 'security_blocked'; reply: string }
@@ -35,6 +36,7 @@ const HELP_REPLY =
   '- **Faturas de cartão** abertas, fechadas e vencidas\n' +
   '- **Dívidas e empréstimos** ativos\n' +
   '- **Projeções e simulações** para os próximos meses\n' +
+  '- **Simular cenários:** ex.: *"E se eu comprar um sofá de R$ 2.400 em 10x?"* ou *"E se eu amortizar R$ 1.000 no imóvel?"*\n' +
   '- **Criar lançamentos:** ex.: *"Gastei 52,90 no mercado hoje pelo Nubank"*\n' +
   '- **Criar lembretes:** ex.: *"Me lembre de pagar o aluguel amanhã"*\n\n' +
   'Escolha uma sugestão ou escreva o que precisa.';
@@ -182,6 +184,9 @@ export function selectToolsForMessage(message: string): string[] {
   return [...selected].slice(0, 4);
 }
 
+const SIMULATION_INTENT_RE =
+  /\b(e se\b|simula\w*|se eu (?:comprar|parcelar|amortizar|abater|gastar|economizar|cortar|reduzir|poupar|ganhar|receber|pagar)|quanto economizo se amortizar|vale a pena amortizar)\b/;
+
 const REMINDER_INTENT_RE =
   /\b(me lembre|me lembra|lembrar de|cri(?:a|ar|e) (um )?lembrete|adicion(?:a|ar|e) (um )?lembrete|anot(?:a|ar|e) (um )?lembrete|novo lembrete|preciso lembrar)\b/;
 
@@ -218,6 +223,12 @@ export function classifyAssistantInput(
   const isHelp = /^(ajuda|help|o que voce faz|como funciona|o que posso perguntar)$/.test(stripped);
   const startsLikeQuestion =
     /^(quanto|quais|qual|como|quando|onde|estou|posso|tenho|por que|porque)\b/.test(stripped);
+
+  // Simulações hipotéticas ("E se eu comprar...", "E se eu amortizar...") têm prioridade
+  // sobre criação de lançamento real.
+  if (SIMULATION_INTENT_RE.test(norm) && /\d/.test(norm)) {
+    return { kind: 'fast_tool', intent: 'simulate' };
+  }
 
   // Intenções explícitas de ação (sempre têm prioridade sobre continuação multi-turno).
   if (REMINDER_INTENT_RE.test(norm)) {

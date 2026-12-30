@@ -6,6 +6,7 @@ import {
   isPastDue,
   lowestProjectedBalance,
   projectCashFlow,
+  splitAvailableAndReserved,
   yearMonthOf,
   type ISODate,
 } from '@finapp/core';
@@ -162,6 +163,17 @@ export async function buildDashboard(
   const currentMonth = yearMonthOf(t);
   const monthDiff = diffYearMonths(currentMonth, month);
   const balance = collected.startingBalance;
+  const includedAccounts = rows.filter((r) => r.includeInTotals);
+  const currentBalances = includedAccounts.length
+    ? await balancesFor(db, spaceId, includedAccounts, t, forecastDate)
+    : new Map<string, { current: number; forecast: number }>();
+  const split = splitAvailableAndReserved(
+    includedAccounts.map((r) => ({
+      balance: currentBalances.get(r.id)?.current ?? 0,
+      includeInTotals: r.includeInTotals,
+      isReserve: r.isReserve || r.parentAccountId !== null,
+    })),
+  );
   let forecastBalance: number;
   let toPay: number;
   if (monthDiff >= 0 && monthDiff < 36) {
@@ -175,9 +187,7 @@ export async function buildDashboard(
     forecastBalance = projected ? projected.closingBalance : balance;
     toPay = projected ? projected.committed + projected.otherExpenses : 0;
   } else {
-    const included = rows.filter((r) => r.includeInTotals);
-    const balances = await balancesFor(db, spaceId, included, t, forecastDate);
-    forecastBalance = [...balances.values()].reduce((s, b) => s + b.forecast, 0);
+    forecastBalance = [...currentBalances.values()].reduce((s, b) => s + b.forecast, 0);
     toPay = expensePlanned;
   }
 
@@ -196,6 +206,8 @@ export async function buildDashboard(
     today: t,
     month,
     balance,
+    availableBalance: split.available,
+    reservedBalance: split.reserved,
     forecastBalance,
     forecastDate,
     toPay,
