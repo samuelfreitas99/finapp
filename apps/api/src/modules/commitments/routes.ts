@@ -114,6 +114,7 @@ export function commitmentRoutes(app: FastifyInstance, { db, today }: SpaceConte
             description: `Fatura ${card.name}`,
             amount: row.total,
             remaining: Math.max(0, row.remaining),
+            thirdPartyAmount: row.thirdPartyAmount,
             accountId: card.paymentAccountId,
             accountName: card.paymentAccountId
               ? (accountName.get(card.paymentAccountId) ?? null)
@@ -186,6 +187,7 @@ export function commitmentRoutes(app: FastifyInstance, { db, today }: SpaceConte
         description: r.description,
         amount: r.amount,
         remaining: r.status === 'settled' ? 0 : r.amount,
+        thirdPartyAmount: 0,
         accountId: r.accountId,
         accountName: r.accountId ? (accountName.get(r.accountId) ?? null) : null,
         cardId: null,

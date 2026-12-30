@@ -14,9 +14,15 @@ function CardRow({ card }: { card: Card }) {
   const { hidden } = useHiddenValues();
   const inv = card.invoiceToPay;
   const toPay = inv.status !== 'open' && inv.status !== 'paid' && inv.remaining > 0;
-  const text = toPay
+  const thirdParty = inv.thirdPartyAmount ?? 0;
+  const myPart = Math.max(0, inv.total - thirdParty);
+  const baseText = toPay
     ? `Fatura de ${monthLabel(inv.referenceMonth)}: ${inv.status === 'overdue' ? 'venceu' : 'vence'} ${formatDate(inv.dueDate)}`
     : `Fatura de ${monthLabel(inv.referenceMonth)} aberta, fecha ${formatDate(inv.closingDate)}`;
+  const text =
+    thirdParty > 0
+      ? `${baseText} · sua parte ${money(myPart, hidden)} + ${money(thirdParty, hidden)} de terceiros`
+      : baseText;
   return (
     <li>
       <Link to={`/cartoes?cartao=${card.id}&mes=${inv.referenceMonth}`} className="row-link">

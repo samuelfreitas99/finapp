@@ -489,4 +489,98 @@ describe.skipIf(!testDatabaseUrl)('special financial movements (15.3)', () => {
     expect(after.categoryId).toBe(incCat.id);
     expect(after.reimbursesTransactionId).toBeNull();
   });
+
+  it('exposes invoice thirdPartyAmount in cards/invoices/commitments and filters transactions server-side (21.3A)', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Filtro 21',
+        type: 'checking',
+        initialBalance: 200000,
+        initialDate: '2026-12-01',
+      })
+    ).json();
+    const acc2 = (
+      await api('POST', '/accounts', {
+        name: 'Conta Destino 21',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-12-01',
+      })
+    ).json();
+    const card = (
+      await api('POST', '/cards', {
+        name: 'Cartão Terceiros 21',
+        limitAmount: 500000,
+        closingDay: 25,
+        dueDay: 5,
+        paymentAccountId: acc.id,
+      })
+    ).json();
+
+    await api('POST', '/transactions', {
+      type: 'expense',
+      status: 'settled',
+      amount: 32000,
+      date: '2026-12-10',
+      description: 'Compra Minha',
+      cardId: card.id,
+    });
+    const thirdPartyTx = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        status: 'settled',
+        amount: 18000,
+        date: '2026-12-11',
+        description: 'Compra Amigo',
+        cardId: card.id,
+        specialKind: 'third_party',
+      })
+    ).json();
+    expect(thirdPartyTx.specialKind).toBe('third_party');
+
+    await api('POST', '/transfers', {
+      fromAccountId: acc.id,
+      toAccountId: acc2.id,
+      amount: 5000,
+      date: '2026-12-12',
+      description: 'Transf 21',
+    });
+
+    const cardsList = (await api('GET', '/cards')).json().items as {
+      id: string;
+      invoiceToPay: { referenceMonth: string; total: number; thirdPartyAmount: number };
+    }[];
+    const targetCard = cardsList.find((c) => c.id === card.id);
+    expect(targetCard?.invoiceToPay.total).toBe(50000);
+    expect(targetCard?.invoiceToPay.thirdPartyAmount).toBe(18000);
+
+    const invDetail = (
+      await api('GET', `/cards/${card.id}/invoices/${targetCard?.invoiceToPay.referenceMonth}`)
+    ).json();
+    expect(invDetail.total).toBe(50000);
+    expect(invDetail.thirdPartyAmount).toBe(18000);
+
+    const commitments = (await api('GET', '/commitments?from=2026-12&to=2027-02')).json() as {
+      months: { items: { kind: string; cardId: string | null; thirdPartyAmount: number }[] }[];
+    };
+    const invCommitment = commitments.months
+      .flatMap((m) => m.items)
+      .find((i) => i.kind === 'invoice' && i.cardId === card.id);
+    expect(invCommitment?.thirdPartyAmount).toBe(18000);
+
+    const transfers = (await api('GET', `/transactions?accountId=${acc.id}&transfer=true`)).json()
+      .items as { transferId: string | null }[];
+    expect(transfers.length).toBeGreaterThanOrEqual(1);
+    expect(transfers.every((t) => Boolean(t.transferId))).toBe(true);
+
+    const thirdPartyList = (
+      await api('GET', `/transactions?cardId=${card.id}&specialKind=third_party`)
+    ).json().items as { id: string }[];
+    expect(thirdPartyList.map((t) => t.id)).toEqual([thirdPartyTx.id]);
+
+    const uncategorizedList = (
+      await api('GET', `/transactions?cardId=${card.id}&uncategorized=true`)
+    ).json().items as { description: string }[];
+    expect(uncategorizedList.map((t) => t.description)).toEqual(['Compra Minha']);
+  });
 });

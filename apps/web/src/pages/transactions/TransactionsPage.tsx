@@ -32,11 +32,24 @@ import {
 import { ConfirmPlanned } from './ConfirmPlanned';
 import { errorText } from './EntryForm';
 
-type Filter = 'all' | 'overdue' | 'expense' | 'income' | 'transfer' | 'planned' | 'receivable';
+type Filter =
+  | 'all'
+  | 'overdue'
+  | 'uncategorized'
+  | 'third_party'
+  | 'reimbursement'
+  | 'expense'
+  | 'income'
+  | 'transfer'
+  | 'planned'
+  | 'receivable';
 
 const FILTERS: { value: Filter; label: string }[] = [
   { value: 'all', label: 'Todos' },
   { value: 'overdue', label: 'Atrasados' },
+  { value: 'uncategorized', label: 'Sem categoria' },
+  { value: 'third_party', label: 'Terceiros' },
+  { value: 'reimbursement', label: 'Reembolsos' },
   { value: 'expense', label: 'Despesas' },
   { value: 'income', label: 'Receitas' },
   { value: 'transfer', label: 'Transferências' },
@@ -58,29 +71,65 @@ function toneOf(t: Transaction) {
 
 export function TransactionsPage() {
   const toast = useToast();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const paramMonth = params.get('mes');
+  const month =
+    paramMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(paramMonth) ? paramMonth : currentMonth();
   const paramTipo = params.get('tipo');
-  const paramOverdue = params.get('atrasados') === '1';
-  const initialFilter: Filter = paramOverdue
-    ? 'overdue'
-    : paramTipo === 'expense' ||
-        paramTipo === 'income' ||
-        paramTipo === 'transfer' ||
-        paramTipo === 'planned' ||
-        paramTipo === 'receivable'
-      ? paramTipo
-      : 'all';
-  const [month, setMonth] = useState(
-    paramMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(paramMonth) ? paramMonth : currentMonth,
-  );
-  const [filter, setFilter] = useState<Filter>(initialFilter);
-  // Conta ou cartão (`card:<id>`) e categoria.
-  const [source, setSource] = useState(params.get('conta') ?? '');
-  const [categoryId, setCategoryId] = useState(params.get('categoria') ?? '');
+  const paramEspecial = params.get('especial');
+  const filter: Filter =
+    params.get('atrasados') === '1'
+      ? 'overdue'
+      : params.get('sem_categoria') === '1'
+        ? 'uncategorized'
+        : paramEspecial === 'third_party'
+          ? 'third_party'
+          : paramEspecial === 'reimbursement'
+            ? 'reimbursement'
+            : paramTipo === 'expense' ||
+                paramTipo === 'income' ||
+                paramTipo === 'transfer' ||
+                paramTipo === 'planned' ||
+                paramTipo === 'receivable'
+              ? paramTipo
+              : 'all';
+  // Conta ou cartão (`card:<id>`) e categoria sincronizados com a URL.
+  const source = params.get('conta') ?? '';
+  const categoryId = params.get('categoria') ?? '';
   const [search, setSearch] = useState('');
   const q = useDeferredValue(search.trim());
   const { hidden } = useHiddenValues();
+
+  const updateParams = (patch: Record<string, string | null>) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        for (const [k, v] of Object.entries(patch)) {
+          if (v) next.set(k, v);
+          else next.delete(k);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+
+  const setMonth = (nextMonth: string) => updateParams({ mes: nextMonth });
+  const setSource = (nextSource: string) => updateParams({ conta: nextSource || null });
+  const setCategoryId = (nextCat: string) => updateParams({ categoria: nextCat || null });
+  const setFilter = (nextFilter: Filter) =>
+    updateParams({
+      atrasados: nextFilter === 'overdue' ? '1' : null,
+      sem_categoria: nextFilter === 'uncategorized' ? '1' : null,
+      especial: nextFilter === 'third_party' || nextFilter === 'reimbursement' ? nextFilter : null,
+      tipo:
+        nextFilter === 'expense' ||
+        nextFilter === 'income' ||
+        nextFilter === 'transfer' ||
+        nextFilter === 'planned' ||
+        nextFilter === 'receivable'
+          ? nextFilter
+          : null,
+    });
 
   // Modo de seleção múltipla (14.4).
   const [selecting, setSelecting] = useState(false);
@@ -95,6 +144,9 @@ export function TransactionsPage() {
       : { accountId: source }),
     categoryId,
     q: q.length >= 2 ? q : '',
+    transfer: filter === 'transfer' ? 'true' : '',
+    uncategorized: filter === 'uncategorized' ? 'true' : '',
+    specialKind: filter === 'third_party' || filter === 'reimbursement' ? filter : '',
     status: filter === 'planned' || filter === 'receivable' ? 'planned' : '',
     type:
       filter === 'expense' || filter === 'income'
@@ -121,19 +173,68 @@ export function TransactionsPage() {
     [categories.data],
   );
 
-  const items = useMemo(
-    () =>
-      (list.data?.pages.flatMap((p) => p.items) ?? []).filter(
-        (t) => filter !== 'transfer' || t.transferId,
-      ),
-    [list.data, filter],
-  );
+  const items = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
   const days = new Map<string, Transaction[]>();
   for (const t of items) days.set(t.date, [...(days.get(t.date) ?? []), t]);
   const ref = today();
 
-  const income = items.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const expense = items.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  let income = 0;
+  let expense = 0;
+  let hasExcludedFromTotals = false;
+  for (const t of items) {
+    const cat = t.categoryId ? categoryById.get(t.categoryId) : undefined;
+    if (
+      t.transferId ||
+      t.type === 'adjustment' ||
+      t.invoicePaymentId ||
+      cat?.isSystem ||
+      t.specialKind === 'third_party' ||
+      t.specialKind === 'reimbursement' ||
+      t.reimbursesTransactionId
+    ) {
+      hasExcludedFromTotals = true;
+      continue;
+    }
+    if (t.type === 'income' && t.invoiceId) {
+      expense -= t.amount;
+    } else if (t.type === 'income') {
+      income += t.amount;
+    } else if (t.type === 'expense') {
+      expense += t.amount;
+    }
+  }
+  const sourceFilterOptions = useMemo<SelectMenuOption[]>(
+    () => [
+      { value: '', label: 'Todas as contas' },
+      ...(accounts.data ?? []).map((a) => ({ value: a.id, label: a.name, group: 'Contas' })),
+      ...(cards.data ?? []).map((c) => ({
+        value: `card:${c.id}`,
+        label: c.name,
+        group: 'Cartões',
+      })),
+    ],
+    [accounts.data, cards.data],
+  );
+  const categoryFilterOptions = useMemo<SelectMenuOption[]>(() => {
+    const all = (categories.data ?? []).filter((c) => !c.isSystem);
+    const opts: SelectMenuOption[] = [{ value: '', label: 'Todas as categorias' }];
+    for (const c of all.filter((x) => !x.parentId)) {
+      opts.push({
+        value: c.id,
+        label: c.name,
+        group: c.kind === 'income' ? 'Receitas' : 'Despesas',
+      });
+      for (const sub of all.filter((x) => x.parentId === c.id)) {
+        opts.push({
+          value: sub.id,
+          label: sub.name,
+          group: c.kind === 'income' ? 'Receitas' : 'Despesas',
+          indent: true,
+        });
+      }
+    }
+    return opts;
+  }, [categories.data]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedItems = useMemo(
@@ -231,7 +332,7 @@ export function TransactionsPage() {
             type="button"
             className="icon-btn"
             aria-label="Mês anterior"
-            onClick={() => setMonth((m) => addYearMonths(m, -1))}
+            onClick={() => setMonth(addYearMonths(month, -1))}
           >
             <ChevronLeft size={20} aria-hidden="true" />
           </button>
@@ -242,7 +343,7 @@ export function TransactionsPage() {
             type="button"
             className="icon-btn"
             aria-label="Próximo mês"
-            onClick={() => setMonth((m) => addYearMonths(m, 1))}
+            onClick={() => setMonth(addYearMonths(month, 1))}
           >
             <ChevronRight size={20} aria-hidden="true" />
           </button>
@@ -276,52 +377,23 @@ export function TransactionsPage() {
             {f.label}
           </button>
         ))}
-        <select
-          className="chip chip--select"
-          aria-label="Conta ou cartão"
+        <SelectMenu
+          compact
+          ariaLabel="Conta ou cartão"
+          title="Conta ou cartão"
           value={source}
-          onChange={(e) => setSource(e.target.value)}
-        >
-          <option value="">Todas as contas</option>
-          <optgroup label="Contas">
-            {(accounts.data ?? []).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </optgroup>
-          {(cards.data ?? []).length > 0 && (
-            <optgroup label="Cartões">
-              {(cards.data ?? []).map((c) => (
-                <option key={c.id} value={`card:${c.id}`}>
-                  {c.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
-        <select
-          className="chip chip--select"
-          aria-label="Categoria"
+          onChange={setSource}
+          options={sourceFilterOptions}
+        />
+        <SelectMenu
+          compact
+          searchable
+          ariaLabel="Categoria"
+          title="Categoria"
           value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value)}
-        >
-          <option value="">Todas as categorias</option>
-          {(categories.data ?? [])
-            .filter((c) => !c.isSystem && !c.parentId)
-            .flatMap((c) => [
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>,
-              ...(categories.data ?? [])
-                .filter((sub) => sub.parentId === c.id)
-                .map((sub) => (
-                  <option key={sub.id} value={sub.id}>
-                    {'  '}↳ {sub.name}
-                  </option>
-                )),
-            ])}
-        </select>
+          onChange={setCategoryId}
+          options={categoryFilterOptions}
+        />
       </div>
 
       {selecting && (
@@ -455,15 +527,22 @@ export function TransactionsPage() {
       )}
 
       {list.isSuccess && items.length > 0 && filter === 'all' && (
-        <div className="month-summary">
-          <div className="card card--pad">
-            <span className="muted">Entradas</span>
-            <strong className="num income">{money(income, hidden, true)}</strong>
+        <div className="stack">
+          <div className="month-summary">
+            <div className="card card--pad">
+              <span className="muted">Entradas</span>
+              <strong className="num income">{money(income, hidden, true)}</strong>
+            </div>
+            <div className="card card--pad">
+              <span className="muted">Saídas</span>
+              <strong className="num expense">{money(-expense, hidden, true)}</strong>
+            </div>
           </div>
-          <div className="card card--pad">
-            <span className="muted">Saídas</span>
-            <strong className="num expense">{money(-expense, hidden, true)}</strong>
-          </div>
+          {hasExcludedFromTotals && (
+            <p className="muted" style={{ fontSize: 12 }}>
+              Totais excluem transferências, pagamentos de fatura, ajustes, terceiros e reembolsos.
+            </p>
+          )}
         </div>
       )}
 

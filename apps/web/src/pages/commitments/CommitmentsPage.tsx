@@ -3,6 +3,7 @@ import { AlertTriangle, CalendarCheck, ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { monthLabel } from '../../lib/dates';
 import { formatDate, money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
@@ -40,6 +41,8 @@ function CommitmentRow({ item }: { item: CommitmentItem }) {
   const statusTag =
     item.status === 'overdue' ? 'Atrasado' : item.status === 'paid' ? 'Pago' : 'A vencer';
   const origin = item.cardName ?? item.accountName ?? '';
+  const thirdParty = item.kind === 'invoice' ? (item.thirdPartyAmount ?? 0) : 0;
+  const myPart = Math.max(0, item.amount - thirdParty);
   return (
     <li style={{ display: 'flex', flexDirection: 'column' }}>
       <Link to={commitmentHref(item)} className="row-link">
@@ -49,6 +52,9 @@ function CommitmentRow({ item }: { item: CommitmentItem }) {
             {formatDate(item.date)} · {KIND_LABELS[item.kind]}
             {origin ? ` · ${origin}` : ''} ·{' '}
             <span className={item.status === 'overdue' ? 'expense' : ''}>{statusTag}</span>
+            {thirdParty > 0
+              ? ` · sua parte ${money(myPart, hidden)} + ${money(thirdParty, hidden)} de terceiros`
+              : ''}
           </span>
         </span>
         <span className="row-link__value">
@@ -176,48 +182,43 @@ export function CommitmentsPage() {
             <div className="field-row">
               <div className="field">
                 <label htmlFor="cm-month">Mês</label>
-                <select
+                <SelectMenu
                   id="cm-month"
-                  className="input"
+                  ariaLabel="Filtrar por mês"
+                  title="Mês"
                   value={monthFilter}
-                  onChange={(e) => setMonthFilter(e.target.value)}
-                >
-                  <option value="all">Todos os meses</option>
-                  {(data.data.months ?? []).map((m) => (
-                    <option key={m.month} value={m.month}>
-                      {monthLabel(m.month)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setMonthFilter}
+                  options={[
+                    { value: 'all', label: 'Todos os meses' },
+                    ...(data.data.months ?? []).map((m) => ({
+                      value: m.month,
+                      label: monthLabel(m.month),
+                    })),
+                  ]}
+                />
               </div>
               <div className="field">
                 <label htmlFor="cm-source">Conta ou cartão</label>
-                <select
+                <SelectMenu
                   id="cm-source"
-                  className="input"
+                  ariaLabel="Filtrar por conta ou cartão"
+                  title="Conta ou cartão"
                   value={sourceFilter}
-                  onChange={(e) => setSourceFilter(e.target.value)}
-                >
-                  <option value="all">Todas as contas e cartões</option>
-                  {(cards.data ?? []).length > 0 && (
-                    <optgroup label="Cartões">
-                      {(cards.data ?? []).map((c) => (
-                        <option key={c.id} value={`card:${c.id}`}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {(accounts.data ?? []).length > 0 && (
-                    <optgroup label="Contas">
-                      {(accounts.data ?? []).map((a) => (
-                        <option key={a.id} value={`acc:${a.id}`}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                  onChange={setSourceFilter}
+                  options={[
+                    { value: 'all', label: 'Todas as contas e cartões' },
+                    ...(cards.data ?? []).map((c) => ({
+                      value: `card:${c.id}`,
+                      label: c.name,
+                      group: 'Cartões',
+                    })),
+                    ...(accounts.data ?? []).map((a) => ({
+                      value: `acc:${a.id}`,
+                      label: a.name,
+                      group: 'Contas',
+                    })),
+                  ]}
+                />
               </div>
             </div>
           </section>

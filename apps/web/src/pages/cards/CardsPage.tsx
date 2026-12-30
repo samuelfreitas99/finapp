@@ -1,4 +1,4 @@
-import { addYearMonths, parseISODate, parseYearMonth } from '@finapp/core';
+import { addYearMonths, parseYearMonth } from '@finapp/core';
 import type { Card, InvoiceDetail } from '@finapp/shared';
 import {
   AlertTriangle,
@@ -13,6 +13,7 @@ import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { categoryIcon } from '../../lib/category-icons';
 import { monthLabel, today } from '../../lib/dates';
@@ -53,8 +54,10 @@ function CardTile({
   const used = Math.max(0, card.limitAmount - card.availableLimit);
   const pct = card.limitAmount > 0 ? Math.min(100, (used / card.limitAmount) * 100) : 0;
   const inv = card.invoiceToPay;
-  const { month } = parseISODate(inv.dueDate);
+  const { month } = parseYearMonth(inv.referenceMonth);
   const hasUnpaid = card.unpaidCount > 0;
+  const thirdParty = inv.thirdPartyAmount ?? 0;
+  const myPart = Math.max(0, inv.total - thirdParty);
   return (
     <button
       type="button"
@@ -73,6 +76,11 @@ function CardTile({
       <strong className="card-tile__value num">
         {money(hasUnpaid ? inv.remaining : inv.total, hidden)}
       </strong>
+      {thirdParty > 0 && (
+        <span className="card-tile__label num">
+          Sua parte {money(myPart, hidden)} · terceiros {money(thirdParty, hidden)}
+        </span>
+      )}
       <span className="card-tile__bar" aria-hidden="true">
         <span style={{ width: `${pct}%` }} />
       </span>
@@ -101,9 +109,10 @@ function PayForm({
   const defaultDate =
     mode === 'already_paid' && invoice.dueDate <= refToday ? invoice.dueDate : refToday;
   const [amount, setAmount] = useState(invoice.remaining);
-  const [accountId, setAccountId] = useState(card.paymentAccountId ?? accounts.data?.[0]?.id ?? '');
+  const [accountId, setAccountId] = useState('');
   const [date, setDate] = useState(defaultDate);
-  const selectedAccount = accounts.data?.find((a) => a.id === accountId);
+  const effectiveAccountId = accountId || card.paymentAccountId || accounts.data?.[0]?.id || '';
+  const selectedAccount = accounts.data?.find((a) => a.id === effectiveAccountId);
   const isBeforeAccountStart = Boolean(selectedAccount && date < selectedAccount.initialDate);
   const [alreadyReflectedInBalance, setAlreadyReflectedInBalance] = useState(isBeforeAccountStart);
   const partial = amount > 0 && amount < invoice.remaining;
@@ -117,7 +126,7 @@ function PayForm({
       onSubmit={(e) => {
         e.preventDefault();
         pay.mutate(
-          { amount, accountId, date, alreadyReflectedInBalance },
+          { amount, accountId: effectiveAccountId, date, alreadyReflectedInBalance },
           {
             onSuccess: () => {
               toast({
@@ -179,25 +188,23 @@ function PayForm({
       </div>
       <div className="field">
         <label htmlFor="pay-account">Sai da conta</label>
-        <select
+        <SelectMenu
           id="pay-account"
-          className="input"
-          value={accountId}
-          onChange={(e) => {
-            const nextId = e.target.value;
+          ariaLabel="Sai da conta"
+          title="Sai da conta"
+          value={effectiveAccountId}
+          onChange={(nextId) => {
             setAccountId(nextId);
             const nextAcc = accounts.data?.find((a) => a.id === nextId);
             if (nextAcc && date < nextAcc.initialDate) {
               setAlreadyReflectedInBalance(true);
+            } else if (mode === 'pay') {
+              setAlreadyReflectedInBalance(false);
             }
           }}
-        >
-          {(accounts.data ?? []).map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-        </select>
+          options={(accounts.data ?? []).map((a) => ({ value: a.id, label: a.name }))}
+          placeholder="Escolha a conta"
+        />
       </div>
       <div className="field">
         <label htmlFor="pay-date">Data</label>
@@ -213,6 +220,8 @@ function PayForm({
             setDate(nextDate);
             if (selectedAccount && nextDate < selectedAccount.initialDate) {
               setAlreadyReflectedInBalance(true);
+            } else if (mode === 'pay') {
+              setAlreadyReflectedInBalance(false);
             }
           }}
         />
@@ -239,7 +248,7 @@ function PayForm({
         <button
           type="submit"
           className="btn btn--primary"
-          disabled={pay.isPending || amount <= 0 || !accountId}
+          disabled={pay.isPending || amount <= 0 || !effectiveAccountId}
         >
           {pay.isPending ? 'Pagando…' : `Pagar ${money(amount)}`}
         </button>
@@ -274,6 +283,8 @@ function InvoiceView({
     );
   }
   const inv = invoice.data;
+  const thirdParty = inv.thirdPartyAmount ?? 0;
+  const myPart = Math.max(0, inv.total - thirdParty);
   const catById = new Map((categories.data ?? []).map((c) => [c.id, c]));
   const accName = new Map((accounts.data ?? []).map((a) => [a.id, a.name]));
 
@@ -288,6 +299,18 @@ function InvoiceView({
         </div>
         <strong className="invoice-head__total num">{money(inv.total, hidden)}</strong>
         <dl className="invoice-head__rows">
+          {thirdParty > 0 && (
+            <>
+              <div>
+                <dt>Sua parte (sem terceiros)</dt>
+                <dd className="num">{money(myPart, hidden)}</dd>
+              </div>
+              <div>
+                <dt>De terceiros</dt>
+                <dd className="num">{money(thirdParty, hidden)}</dd>
+              </div>
+            </>
+          )}
           {inv.carried > 0 && (
             <div>
               <dt>Saldo anterior</dt>
@@ -398,7 +421,15 @@ function InvoiceView({
                       <Icon size={18} />
                     </span>
                     <span className="row-link__main">
-                      <span className="row-link__title">{t.description}</span>
+                      <span className="row-link__title">
+                        {t.description}
+                        {t.specialKind === 'third_party' && (
+                          <span className="badge"> · Terceiro</span>
+                        )}
+                        {t.specialKind === 'reimbursement' && (
+                          <span className="badge"> · Reembolso</span>
+                        )}
+                      </span>
                       <span className="row-link__meta">
                         {formatDate(t.date)}
                         {cat ? `, ${cat.name}` : ''}

@@ -616,9 +616,11 @@ export function EditEntryPage() {
   const update = useUpdateTransaction(id);
   const remove = useDeleteTransaction();
   const navigate = useNavigate();
+  const location = useLocation();
   const toast = useToast();
+  const goBack = () => (location.key !== 'default' ? navigate(-1) : navigate('/lancamentos'));
 
-  if (tx.isPending || accounts.isPending || categories.isPending) {
+  if (tx.isPending || accounts.isPending || categories.isPending || cards.isPending) {
     return <div className="skeleton" style={{ height: 520 }} />;
   }
   if (tx.isError || !tx.data) {
@@ -645,7 +647,7 @@ export function EditEntryPage() {
         remove.mutate(t.id, {
           onSuccess: () => {
             toast({ text: 'Lançamento excluído.' });
-            navigate('/lancamentos');
+            goBack();
           },
         });
       }}
@@ -805,7 +807,7 @@ export function EditEntryPage() {
             {
               onSuccess: () => {
                 toast({ text: 'Lançamento salvo.' });
-                navigate('/lancamentos');
+                goBack();
               },
             },
           );
