@@ -31,3 +31,19 @@ export const reminderSchema = z.object({
   doneAt: z.string().nullable(),
 });
 export type Reminder = z.infer<typeof reminderSchema>;
+
+export const reminderSuggestionSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  notes: z.string().nullable(),
+  dueAt: z.string().nullable(),
+  repeat: z.enum(REMINDER_REPEATS),
+  kind: z.enum(['invoice', 'stale_account', 'overdue_entry', 'month_close']),
+  link: z.string(),
+});
+export type ReminderSuggestion = z.infer<typeof reminderSuggestionSchema>;
+
+export const parseDraftBodySchema = z.object({
+  text: z.string().trim().min(2, 'Descreva ao menos uma frase curta').max(500),
+});
+export type ParseDraftBody = z.infer<typeof parseDraftBodySchema>;

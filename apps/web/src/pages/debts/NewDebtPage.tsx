@@ -1,16 +1,44 @@
 import { addMonths, principalFromPayment, todayIn } from '@finapp/core';
 import type { DebtBody, DebtKind, DebtSystem } from '@finapp/shared';
-import { Plus, X } from 'lucide-react';
+import { useMutation } from '@tanstack/react-query';
+import { Plus, Sparkles, X } from 'lucide-react';
 import { useDeferredValue, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { IntegerInput } from '../../components/NumberInputs';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
+import { api } from '../../lib/api';
 import { DEBT_KIND_META, DEBT_SYSTEM_LABEL } from '../../lib/debts';
 import { formatDate, money } from '../../lib/format';
-import { useAccounts, useCards, useDebtMutations, useDebtPreview } from '../../lib/queries';
+import {
+  useAccounts,
+  useCards,
+  useDebtMutations,
+  useDebtPreview,
+  useSpaceId,
+} from '../../lib/queries';
 import { CARD_PREFIX, errorText, isCardTarget } from '../transactions/EntryForm';
+
+interface DebtDraftResponse {
+  direction: 'i_owe' | 'owed_to_me';
+  kind: DebtKind;
+  name: string;
+  institution: string | null;
+  system: DebtSystem;
+  principal: number | null;
+  installmentAmount: number | null;
+  installments: number | null;
+  paidInstallments: number;
+  ratePercent: number | null;
+  rateBase: 'monthly' | 'annual';
+  dueDay: number | null;
+  firstDueDate: string | null;
+  notes: string | null;
+  missing: string[];
+  matchedAccountId: string | null;
+  matchedCardId: string | null;
+}
 
 type Index = 'none' | 'incc' | 'ipca' | 'igpm';
 
@@ -615,11 +643,21 @@ function PhaseEditor({
 }
 
 export function NewDebtPage() {
+  const spaceId = useSpaceId();
   const accounts = useAccounts();
   const cards = useCards();
   const { create } = useDebtMutations();
   const navigate = useNavigate();
   const toast = useToast();
+  const [draftText, setDraftText] = useState('');
+  const [draftMissing, setDraftMissing] = useState<string[]>([]);
+  const parseDraft = useMutation({
+    mutationFn: (text: string) =>
+      api<DebtDraftResponse>(`/api/spaces/${spaceId}/debts/parse-draft`, {
+        method: 'POST',
+        body: { text },
+      }),
+  });
   const [form, setForm] = useState<FormState>({
     kind: 'bank_loan',
     direction: 'i_owe',
@@ -709,9 +747,116 @@ export function NewDebtPage() {
   const totalAmount = rows.reduce((s, r) => s + r.amount, 0);
   const totalInterest = rows.reduce((s, r) => s + r.interestPart, 0);
 
+  const applyDraft = () => {
+    const text = draftText.trim();
+    if (text.length < 2) return;
+    parseDraft.mutate(text, {
+      onSuccess: (d) => {
+        setDraftMissing(d.missing);
+        const useAdvanced = d.system === 'sac' || (d.system === 'price' && d.rateBase === 'annual');
+        const total = d.installments ?? 12;
+        const left = Math.max(1, total - d.paidInstallments);
+        const firstDue = d.firstDueDate ?? nextMonthDay(d.dueDay ?? 10);
+        const matchedTarget = d.matchedCardId
+          ? `${CARD_PREFIX}${d.matchedCardId}`
+          : (d.matchedAccountId ?? '');
+        setForm((f) => ({
+          ...f,
+          kind: d.kind,
+          direction: d.direction,
+          name: d.name || f.name,
+          institution: d.institution ?? f.institution,
+          target: matchedTarget || f.target,
+          mode: d.paidInstallments > 0 ? 'ongoing' : 'new',
+          advanced: d.kind === 'property' ? false : useAdvanced,
+          moneyAmount: d.principal ?? f.moneyAmount,
+          simple: {
+            ...f.simple,
+            count: total,
+            left,
+            totalCount: total,
+            installment: d.installmentAmount ?? f.simple.installment,
+            ratePercent:
+              d.ratePercent !== null && d.rateBase === 'monthly'
+                ? String(d.ratePercent).replace('.', ',')
+                : f.simple.ratePercent,
+            firstDue,
+            nextDue: firstDue,
+          },
+          phases:
+            d.kind === 'property'
+              ? PROPERTY_PHASES()
+              : useAdvanced
+                ? [
+                    phase({
+                      name: d.name || 'Financiamento',
+                      system: d.system,
+                      firstDueDate: firstDue,
+                      installments: total,
+                      principal: d.principal ?? 0,
+                      installmentAmount: d.installmentAmount ?? 0,
+                      ratePercent:
+                        d.ratePercent !== null ? String(d.ratePercent).replace('.', ',') : '',
+                      rateBase: d.rateBase,
+                    }),
+                  ]
+                : f.phases,
+        }));
+        toast({
+          text:
+            d.missing.length === 0
+              ? 'Campos preenchidos! Confira os dados antes de cadastrar.'
+              : `Preenchi o que encontrei. Falta conferir: ${d.missing.join(', ')}.`,
+        });
+      },
+    });
+  };
+
   return (
     <>
       <PageHeader title="Nova dívida" back="/dividas" />
+      <section className="card card--pad form quick-draft-card" aria-label="Preenchimento rápido">
+        <div className="quick-draft-card__head">
+          <h2>
+            <Sparkles size={16} aria-hidden="true" /> Preencher descrevendo em português
+          </h2>
+          <span className="muted">
+            Ex.: "Financiamento carro 60 mil no Itaú SAC 48x juros 12% ao ano dia 15"
+          </span>
+        </div>
+        <div className="field-row">
+          <input
+            className="input"
+            maxLength={500}
+            aria-label="Descreva a dívida ou empréstimo"
+            placeholder="Descreva o empréstimo, financiamento ou acordo..."
+            value={draftText}
+            onChange={(e) => setDraftText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                applyDraft();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={draftText.trim().length < 2 || parseDraft.isPending}
+            onClick={applyDraft}
+          >
+            {parseDraft.isPending ? 'Lendo…' : 'Preencher'}
+          </button>
+        </div>
+        {parseDraft.isError && (
+          <p className="field-error" role="alert">
+            {errorText(parseDraft.error)}
+          </p>
+        )}
+        {draftMissing.length > 0 && (
+          <p className="muted field-hint">Ainda falta preencher: {draftMissing.join(', ')}.</p>
+        )}
+      </section>
       <form className="form" onSubmit={submit} noValidate>
         {create.isError && (
           <p className="alert alert--error" role="alert">

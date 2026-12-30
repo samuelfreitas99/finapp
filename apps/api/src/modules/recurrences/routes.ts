@@ -2,10 +2,12 @@ import {
   addDays,
   addMonths,
   detectRecurringPatterns,
+  parseRecurrenceDraft,
   splitRecurrenceFrom,
   yearMonthOf,
 } from '@finapp/core';
 import {
+  parseDraftBodySchema,
   recurrenceBodySchema,
   recurrenceFromQuerySchema,
   recurrencePreviewQuerySchema,
@@ -15,7 +17,7 @@ import {
 } from '@finapp/shared';
 import { and, desc, eq, gte, isNull, lte, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { categories, recurrences, transactions } from '../../db/schema';
+import { accounts, categories, creditCards, recurrences, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
@@ -94,6 +96,95 @@ export function recurrenceRoutes(app: FastifyInstance, { db, today, ai }: SpaceC
     if (!row) throw notFound('Recorrência');
     return row;
   };
+
+  /** Rascunho de recorrência a partir de frase em português (somente leitura). */
+  app.post('/recurrences/parse-draft', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const { text } = parseDraftBodySchema.parse(request.body ?? {});
+    const draft = parseRecurrenceDraft(text);
+    const [spaceAccounts, spaceCards, spaceCategories] = await Promise.all([
+      db
+        .select({ id: accounts.id, name: accounts.name, isReserve: accounts.isReserve })
+        .from(accounts)
+        .where(
+          and(
+            eq(accounts.spaceId, spaceId),
+            isNull(accounts.deletedAt),
+            isNull(accounts.archivedAt),
+          ),
+        ),
+      db
+        .select({ id: creditCards.id, name: creditCards.name })
+        .from(creditCards)
+        .where(
+          and(
+            eq(creditCards.spaceId, spaceId),
+            isNull(creditCards.deletedAt),
+            isNull(creditCards.archivedAt),
+          ),
+        ),
+      db
+        .select({
+          id: categories.id,
+          name: categories.name,
+          kind: categories.kind,
+          isSystem: categories.isSystem,
+        })
+        .from(categories)
+        .where(
+          and(
+            eq(categories.spaceId, spaceId),
+            isNull(categories.deletedAt),
+            isNull(categories.archivedAt),
+          ),
+        ),
+    ]);
+
+    const matchName = <T extends { name: string }>(list: T[], hint: string | null): T | null => {
+      if (!hint) return null;
+      const h = hint
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return (
+        list.find((item) => {
+          const n = item.name
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '');
+          return n.includes(h) || h.includes(n);
+        }) ?? null
+      );
+    };
+
+    const matchedAccount = matchName(spaceAccounts, draft.accountHint);
+    const matchedToAccount =
+      draft.type === 'transfer'
+        ? draft.toAccountHint?.toLowerCase().includes('reserva')
+          ? (spaceAccounts.find((a) => a.isReserve && a.id !== matchedAccount?.id) ?? null)
+          : matchName(
+              spaceAccounts.filter((a) => a.id !== matchedAccount?.id),
+              draft.toAccountHint,
+            )
+        : null;
+    const matchedCard =
+      draft.type === 'expense' && !matchedAccount ? matchName(spaceCards, draft.accountHint) : null;
+    const matchedCategory =
+      draft.type !== 'transfer'
+        ? matchName(
+            spaceCategories.filter((c) => !c.isSystem && c.kind === draft.type),
+            draft.categoryHint,
+          )
+        : null;
+
+    return {
+      ...draft,
+      matchedAccountId: matchedAccount?.id ?? null,
+      matchedToAccountId: matchedToAccount?.id ?? null,
+      matchedCardId: matchedCard?.id ?? null,
+      matchedCategoryId: matchedCategory?.id ?? null,
+    };
+  });
 
   /** Gera as ocorrências sem salvar (padrão: 12 meses a partir do início ou do mês atual). */
   app.post('/recurrences/preview', async (request) => {

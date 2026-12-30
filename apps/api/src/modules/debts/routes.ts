@@ -1,5 +1,6 @@
 import {
   debtBodySchema,
+  parseDraftBodySchema,
   spaceItemParamsSchema,
   updateDebtBodySchema,
   type Debt,
@@ -8,8 +9,8 @@ import {
 } from '@finapp/shared';
 import { and, desc, eq, gte, inArray, isNull, lte, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { addDays, amortizeExtra, compareDates } from '@finapp/core';
-import { categories, debts, transactions } from '../../db/schema';
+import { addDays, amortizeExtra, compareDates, parseDebtDraft } from '@finapp/core';
+import { accounts, categories, creditCards, debts, transactions } from '../../db/schema';
 import { badRequest } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { accountForEntry } from '../accounts/service';
@@ -100,6 +101,54 @@ export function debtRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext
   debtActionRoutes(app, { db, today }, detail);
   debtPropertyRoutes(app, { db, today }, detail);
   indexValueRoutes(app, { db, today });
+
+  /** Rascunho de dívida/financiamento a partir de texto livre (somente leitura). */
+  app.post('/debts/parse-draft', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const { text } = parseDraftBodySchema.parse(request.body ?? {});
+    const draft = parseDebtDraft(text, today());
+    const [spaceAccounts, spaceCards] = await Promise.all([
+      db
+        .select({ id: accounts.id, name: accounts.name })
+        .from(accounts)
+        .where(
+          and(
+            eq(accounts.spaceId, spaceId),
+            isNull(accounts.deletedAt),
+            isNull(accounts.archivedAt),
+          ),
+        ),
+      db
+        .select({ id: creditCards.id, name: creditCards.name })
+        .from(creditCards)
+        .where(
+          and(
+            eq(creditCards.spaceId, spaceId),
+            isNull(creditCards.deletedAt),
+            isNull(creditCards.archivedAt),
+          ),
+        ),
+    ]);
+    const instLower = (draft.institution ?? '').toLowerCase();
+    const matchedAccount = instLower
+      ? (spaceAccounts.find(
+          (a) =>
+            a.name.toLowerCase().includes(instLower) || instLower.includes(a.name.toLowerCase()),
+        ) ?? null)
+      : null;
+    const matchedCard =
+      draft.kind === 'card_loan' && instLower
+        ? (spaceCards.find(
+            (c) =>
+              c.name.toLowerCase().includes(instLower) || instLower.includes(c.name.toLowerCase()),
+          ) ?? null)
+        : null;
+    return {
+      ...draft,
+      matchedAccountId: matchedAccount?.id ?? null,
+      matchedCardId: matchedCard?.id ?? null,
+    };
+  });
 
   /** Cronograma e painel sem gravar. */
   app.post('/debts/preview', async (request): Promise<DebtPreview> => {

@@ -7,12 +7,14 @@ import type {
   RecurrenceType,
   UpdateRecurrenceBody,
 } from '@finapp/shared';
-import { Plus, Trash2, X } from 'lucide-react';
+import { useMutation } from '@tanstack/react-query';
+import { Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { useDeferredValue, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { useToast } from '../../components/Toast';
+import { api } from '../../lib/api';
 import { currentMonth, monthLabel } from '../../lib/dates';
 import { formatDate, money } from '../../lib/format';
 import {
@@ -22,7 +24,23 @@ import {
   useRecurrence,
   useRecurrenceMutations,
   useRecurrencePreview,
+  useSpaceId,
 } from '../../lib/queries';
+
+interface RecurrenceDraftResponse {
+  type: RecurrenceType;
+  description: string;
+  amount: number | null;
+  frequency: RecurrenceFrequency;
+  interval: number;
+  dayRule: DayRuleBody | null;
+  variableAmount: boolean;
+  missing: string[];
+  matchedAccountId: string | null;
+  matchedToAccountId: string | null;
+  matchedCardId: string | null;
+  matchedCategoryId: string | null;
+}
 import { CARD_PREFIX, errorText, isCardTarget } from '../transactions/EntryForm';
 import { IntegerInput } from '../../components/NumberInputs';
 
@@ -228,10 +246,21 @@ function RecurrenceForm({
   error: unknown;
   onSubmit: (f: FormState) => void;
 }) {
+  const spaceId = useSpaceId();
+  const toast = useToast();
   const accounts = useAccounts();
   const cards = useCards();
   const categories = useCategories();
   const [form, setForm] = useState(initial);
+  const [draftText, setDraftText] = useState('');
+  const [draftMissing, setDraftMissing] = useState<string[]>([]);
+  const parseDraft = useMutation({
+    mutationFn: (text: string) =>
+      api<RecurrenceDraftResponse>(`/api/spaces/${spaceId}/recurrences/parse-draft`, {
+        method: 'POST',
+        body: { text },
+      }),
+  });
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
   const setPart = (i: number, part: Partial<PartState>) =>
@@ -256,8 +285,84 @@ function RecurrenceForm({
     if (ready) onSubmit(form);
   };
 
+  const applyDraft = () => {
+    const text = draftText.trim();
+    if (text.length < 2) return;
+    parseDraft.mutate(text, {
+      onSuccess: (d) => {
+        setDraftMissing(d.missing);
+        const nextTarget = d.matchedCardId
+          ? `${CARD_PREFIX}${d.matchedCardId}`
+          : (d.matchedAccountId ?? '');
+        setForm((f) => ({
+          ...f,
+          type: d.type,
+          description: d.description || f.description,
+          amount: d.amount ?? f.amount,
+          frequency: d.frequency,
+          interval: d.interval,
+          rule: d.dayRule ? fromDayRule(d.dayRule, f.rule.adjust) : f.rule,
+          variableAmount: d.variableAmount,
+          target: nextTarget || f.target,
+          toAccountId: d.matchedToAccountId ?? f.toAccountId,
+          categoryId: d.matchedCategoryId ?? (d.type === 'transfer' ? null : f.categoryId),
+        }));
+        toast({
+          text:
+            d.missing.length === 0
+              ? 'Recorrência preenchida! Confira os dados antes de salvar.'
+              : `Preenchi o que encontrei. Falta conferir: ${d.missing.join(', ')}.`,
+        });
+      },
+    });
+  };
+
   return (
     <form className="form card card--pad" onSubmit={submit} noValidate>
+      {!editing && (
+        <div className="quick-draft-card form" role="region" aria-label="Preenchimento rápido">
+          <div className="quick-draft-card__head">
+            <h2>
+              <Sparkles size={16} aria-hidden="true" /> Preencher descrevendo
+            </h2>
+            <span className="muted">
+              Ex.: "Salário R$ 3.500 no 5º dia útil" ou "Internet 119,90 todo dia 10"
+            </span>
+          </div>
+          <div className="field-row">
+            <input
+              className="input"
+              maxLength={500}
+              aria-label="Descreva a receita ou despesa fixa"
+              placeholder="Descreva a recorrência em português..."
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  applyDraft();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={draftText.trim().length < 2 || parseDraft.isPending}
+              onClick={applyDraft}
+            >
+              {parseDraft.isPending ? 'Lendo…' : 'Preencher'}
+            </button>
+          </div>
+          {parseDraft.isError && (
+            <p className="field-error" role="alert">
+              {errorText(parseDraft.error)}
+            </p>
+          )}
+          {draftMissing.length > 0 && (
+            <p className="muted field-hint">Ainda falta preencher: {draftMissing.join(', ')}.</p>
+          )}
+        </div>
+      )}
       {Boolean(error) && (
         <p className="alert alert--error" role="alert">
           {errorText(error)}
