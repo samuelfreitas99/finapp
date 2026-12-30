@@ -113,6 +113,10 @@ export function AccountsPage() {
   const items = accounts.data ?? [];
   const active = items.filter((a) => !a.archived);
   const total = active.filter((a) => a.includeInTotals).reduce((s, a) => s + a.balance, 0);
+  const reserved = active
+    .filter((a) => a.includeInTotals && (a.isReserve || a.parentAccountId !== null))
+    .reduce((s, a) => s + a.balance, 0);
+  const available = total - reserved;
   const forecast = active
     .filter((a) => a.includeInTotals)
     .reduce((s, a) => s + a.forecastBalance, 0);
@@ -165,6 +169,11 @@ export function AccountsPage() {
           <div>
             <span className="muted">Saldo nas contas</span>
             <strong className="num totals__value">{money(total, hidden)}</strong>
+            {reserved !== 0 && (
+              <span className="muted" style={{ display: 'block', fontSize: 13 }}>
+                Disponível {money(available, hidden)} · Guardado {money(reserved, hidden)}
+              </span>
+            )}
           </div>
           <div>
             <span className="muted">Previsto no fim do mês</span>
@@ -196,8 +205,14 @@ export function AccountsPage() {
                       {hasPockets
                         ? `Disponível ${money(a.balance, hidden)} · Guardado ${money(a.reservedBalance, hidden)}`
                         : meta.label}
+                      {!a.archived && !a.includeInTotals
+                        ? ' · Fora do resumo'
+                        : !a.archived && a.isReserve
+                          ? ' · Reserva'
+                          : !a.archived && a.passThrough
+                            ? ' · Passagem'
+                            : ''}
                       {a.archived ? ', arquivada' : ''}
-                      {!a.includeInTotals && !a.archived ? ', fora dos totais' : ''}
                     </span>
                   </span>
                   <span className="row-link__value">

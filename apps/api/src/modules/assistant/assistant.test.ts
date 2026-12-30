@@ -660,4 +660,76 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(body.reply).toContain('1.000,00');
     expect(chatSpy).not.toHaveBeenCalled();
   });
+
+  it('adapts across multiple turns for incomplete simulations (23.1B)', async () => {
+    // 1) Parcelamento sem valor -> responde "3000" -> simula 10x de R$ 300,00.
+    const t1 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'E se eu parcelar um celular em 10x?' },
+      })
+    ).json();
+    expect(t1.reply).toContain('valor total');
+    expect(t1.reply).toContain('10x');
+
+    const t2 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { conversationId: t1.conversationId, message: '3000' },
+      })
+    ).json();
+    expect(t2.reply).toContain('3.000,00');
+    expect(t2.reply).toContain('10x de R$');
+    expect(t2.reply).toContain('300,00');
+
+    // 2) Amortização sem valor -> responde "1000" -> simula amortização no imóvel.
+    const a1 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'E se eu amortizar no imóvel?' },
+      })
+    ).json();
+    expect(a1.reply).toContain('amortizar');
+    expect(a1.reply).toContain('imovel');
+
+    const a2 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { conversationId: a1.conversationId, message: '1000' },
+      })
+    ).json();
+    expect(a2.reply).toContain('Financiamento Imóvel');
+    expect(a2.reply).toContain('Reduzir prazo');
+
+    // 3) Compra à vista -> responde "em 10x" -> simula 10x de R$ 240,00.
+    const c1 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'E se eu comprar um sofá de R$ 2.400?' },
+      })
+    ).json();
+    expect(c1.reply).toContain('em 10x');
+
+    const c2 = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { conversationId: c1.conversationId, message: 'em 10x' },
+      })
+    ).json();
+    expect(c2.reply).toContain('2.400,00');
+    expect(c2.reply).toContain('10x de R$');
+    expect(c2.reply).toContain('240,00');
+  });
 });
