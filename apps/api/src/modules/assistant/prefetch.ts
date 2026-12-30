@@ -1,5 +1,12 @@
 import { addYearMonths, normalizeText, yearMonthOf, type ISODate } from '@finapp/core';
 
+export interface PendingSimulationHint {
+  mode: 'installment' | 'amortize' | 'monthly_saving' | 'monthly_expense' | 'one_time' | 'generic';
+  installments: number | null;
+  debtQuery: string | null;
+  subject: string | null;
+}
+
 export interface PrefetchParams {
   fromMonth: string;
   toMonth: string;
@@ -14,6 +21,7 @@ export interface PrefetchParams {
     extraAmountCents: number;
     debtQuery: string | null;
   } | null;
+  pendingSimulationHint: PendingSimulationHint | null;
   simulation: {
     months: number;
     monthlyExpenseDeltaCents: number;
@@ -164,6 +172,7 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
   let oneTimeExpenseCents = 0;
   let installmentPurchase: PrefetchParams['installmentPurchase'] = null;
   let debtAmortization: PrefetchParams['debtAmortization'] = null;
+  let pendingSimulationHint: PendingSimulationHint | null = null;
 
   const isAmortize =
     /\b(amortiz\w*|abat\w*\s+(?:o\s+|a\s+|no\s+|na\s+)?(?:sald|divid|financ|imovel|apart|parcel)|adiant\w*\s+parcel|quitar\s+parte)\b/.test(
@@ -177,19 +186,31 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
     /(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:reais\s+)?em\s+(\d{1,2})\s*(?:x|vezes)\b/.exec(
       norm,
     );
+  const onlyTimes = /\b(?:em\s+|de\s+)?(\d{1,2})\s*(?:x|vezes)\b/.exec(norm);
+  const isInstallmentVerb = /\b(parcel\w*|divid\w*)\b/.test(norm);
+  const targetDebtMatch =
+    /\b(?:no|na|do|da)\s+(?:meu\s+|minha\s+)?(imovel|apartamento|apto|casa|financiamento|carro|veiculo|moto|emprestimo|[a-z0-9]{3,}(?:\s+[a-z0-9]{3,})?)/.exec(
+      norm,
+    );
+  const subjectMatch =
+    /\b(?:comprar|parcelar|financiar|trocar|adquirir)\s+(?:um[a]?\s+)?([a-z0-9]+(?:\s+[a-z0-9]+){0,2}?)(?=\s+(?:de|em|por|no|na|com|a\s+vista|parcelad)\b|\s*\d|[?!.,]|$)/.exec(
+      norm,
+    );
+  const subject = subjectMatch?.[1]?.trim() || null;
 
   if (isAmortize) {
     const extraAmt = extractFirstAmountCents(norm);
+    const debtQuery = targetDebtMatch?.[1]?.trim() ?? null;
     if (extraAmt > 0) {
-      const targetMatch =
-        /\b(?:no|na|do|da)\s+(?:meu\s+|minha\s+)?(imovel|apartamento|apto|casa|financiamento|carro|veiculo|moto|emprestimo|[a-z0-9]{3,}(?:\s+[a-z0-9]{3,})?)/.exec(
-          norm,
-        );
-      debtAmortization = {
-        extraAmountCents: extraAmt,
-        debtQuery: targetMatch?.[1]?.trim() ?? null,
-      };
+      debtAmortization = { extraAmountCents: extraAmt, debtQuery };
       oneTimeExpenseCents = extraAmt;
+    } else {
+      pendingSimulationHint = {
+        mode: 'amortize',
+        installments: null,
+        debtQuery,
+        subject: null,
+      };
     }
   } else if (timesOfAmount?.[1] && timesOfAmount[2]) {
     const n = clamp(Number(timesOfAmount[1]), 1, 24);
@@ -218,20 +239,70 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
     }
   } else {
     const amt = extractFirstAmountCents(norm);
+    const isMonthly = /\b(?:por mes|mensal|ao mes|\/mes|todo mes|todos os meses)\b/.test(norm);
+    const isSavingSim = /\b(?:economizar|cortar|reduzir|poupar|guardar)\b/.test(norm);
+    const isIncomeSim = /\b(?:ganhar|receber|aumento|salario|renda|extra)\b/.test(norm);
     if (amt > 0) {
-      const isMonthly = /\b(?:por mes|mensal|ao mes|\/mes|todo mes|todos os meses)\b/.test(norm);
       if (isMonthly) {
-        const isIncomeSim = /\b(?:ganhar|receber|aumento|salario|renda|extra)\b/.test(norm);
-        const isSavingSim = /\b(?:economizar|cortar|reduzir|poupar|guardar)\b/.test(norm);
         if (isIncomeSim || isSavingSim) {
           monthlyIncomeDeltaCents = amt;
         } else {
           monthlyExpenseDeltaCents = amt;
         }
+      } else if (isInstallmentVerb && onlyTimes?.[1]) {
+        const n = clamp(Number(onlyTimes[1]), 1, 24);
+        const installmentCents = Math.round(amt / n);
+        monthlyExpenseDeltaCents = installmentCents;
+        simMonths = clamp(n, 6, 12);
+        installmentPurchase = {
+          totalCents: amt,
+          installments: n,
+          installmentCents,
+        };
       } else if (
-        /\b(?:comprar|gastar|pagar|amortizar|aporte|unico|unica|viagem|reforma|trocar)\b/.test(norm)
+        /\b(?:comprar|gastar|pagar|amortizar|aporte|unico|unica|viagem|reforma|trocar|parcelar)\b/.test(
+          norm,
+        )
       ) {
         oneTimeExpenseCents = amt;
+      }
+    } else {
+      // Usuário descreveu a simulação mas ainda não informou o valor (multi-turno).
+      if (onlyTimes?.[1] || isInstallmentVerb) {
+        pendingSimulationHint = {
+          mode: 'installment',
+          installments: onlyTimes?.[1] ? clamp(Number(onlyTimes[1]), 1, 24) : null,
+          debtQuery: null,
+          subject,
+        };
+      } else if (isSavingSim) {
+        pendingSimulationHint = {
+          mode: 'monthly_saving',
+          installments: null,
+          debtQuery: null,
+          subject: null,
+        };
+      } else if (isMonthly) {
+        pendingSimulationHint = {
+          mode: 'monthly_expense',
+          installments: null,
+          debtQuery: null,
+          subject: null,
+        };
+      } else if (/\b(?:comprar|gastar|pagar|viagem|reforma|trocar)\b/.test(norm)) {
+        pendingSimulationHint = {
+          mode: 'one_time',
+          installments: null,
+          debtQuery: null,
+          subject,
+        };
+      } else {
+        pendingSimulationHint = {
+          mode: 'generic',
+          installments: null,
+          debtQuery: null,
+          subject: null,
+        };
       }
     }
   }
@@ -243,6 +314,7 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
     projectionMonths,
     installmentPurchase,
     debtAmortization,
+    pendingSimulationHint,
     simulation: {
       months: simMonths,
       monthlyExpenseDeltaCents,
@@ -250,6 +322,103 @@ export function extractPrefetchParams(message: string, today: ISODate): Prefetch
       oneTimeExpenseCents,
     },
   };
+}
+
+/**
+ * Mescla uma mensagem curta de continuação (ex.: `"3000"`, `"300 por mês"`, `"em 10x"`)
+ * com a pergunta anterior de simulação para que o fluxo multi-turno funcione sem LLM.
+ */
+export function mergeSimulationMessages(
+  previousUserMessage: string,
+  currentMessage: string,
+  today: ISODate,
+): string {
+  const prev = extractPrefetchParams(previousUserMessage, today);
+  const curNorm = normalizeText(currentMessage).trim();
+
+  // Extrai número simples se o usuário digitou apenas "3000" ou "R$ 3.000,00".
+  const bareAmountMatch =
+    /^(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?:\s*(?:reais|real))?$/.exec(
+      curNorm,
+    );
+  const leadingAmountMatch =
+    /^(?:r\$\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?!\s*(?:x|vezes|%))\b/.exec(
+      curNorm,
+    );
+  const curAmountCents = bareAmountMatch?.[1]
+    ? parsePtAmountCents(bareAmountMatch[1])
+    : extractFirstAmountCents(curNorm) ||
+      (leadingAmountMatch?.[1] ? parsePtAmountCents(leadingAmountMatch[1]) : 0);
+  const isPerInstallment = /\b(cada|por mes|mensal|ao mes|\/mes|parcela|prestacao)\b/.test(curNorm);
+  const curTimesMatch = /\b(?:em\s+)?(\d{1,2})\s*(?:x|vezes)\b/.exec(curNorm);
+  const curTimes = curTimesMatch?.[1] ? clamp(Number(curTimesMatch[1]), 1, 24) : null;
+
+  // Caso 1: turno anterior pediu parcelamento sem valor (ex.: "parcelar celular em 10x"),
+  // turno atual trouxe o valor ("3000" ou "300 por mês").
+  if (prev.pendingSimulationHint?.mode === 'installment' && curAmountCents > 0) {
+    const n = curTimes ?? prev.pendingSimulationHint.installments;
+    const reais = (curAmountCents / 100).toFixed(2).replace('.', ',');
+    if (n) {
+      return isPerInstallment
+        ? `simular ${n}x de R$ ${reais}`
+        : `simular compra de R$ ${reais} em ${n}x`;
+    }
+    return `simular compra de R$ ${reais}`;
+  }
+
+  // Caso 2: turno anterior tinha compra/gasto único com valor (ex.: "sofá de R$ 2.400"),
+  // turno atual trouxe só as parcelas ("em 10x" / "10x").
+  if (
+    prev.simulation.oneTimeExpenseCents > 0 &&
+    !prev.installmentPurchase &&
+    !prev.debtAmortization &&
+    curTimes
+  ) {
+    const reais = (prev.simulation.oneTimeExpenseCents / 100).toFixed(2).replace('.', ',');
+    return `simular compra de R$ ${reais} em ${curTimes}x`;
+  }
+
+  // Caso 3: turno anterior pediu amortização sem valor ("amortizar no imóvel"),
+  // turno atual trouxe o valor ("1000" ou "R$ 2.000").
+  if (prev.pendingSimulationHint?.mode === 'amortize' && curAmountCents > 0) {
+    const reais = (curAmountCents / 100).toFixed(2).replace('.', ',');
+    const target = prev.pendingSimulationHint.debtQuery
+      ? ` no ${prev.pendingSimulationHint.debtQuery}`
+      : '';
+    return `simular amortizar R$ ${reais}${target}`;
+  }
+
+  // Caso 4: turno anterior pediu economia mensal sem valor.
+  if (prev.pendingSimulationHint?.mode === 'monthly_saving' && curAmountCents > 0) {
+    const reais = (curAmountCents / 100).toFixed(2).replace('.', ',');
+    return `simular economizar R$ ${reais} por mês`;
+  }
+
+  // Caso 5: turno anterior pediu gasto mensal sem valor.
+  if (prev.pendingSimulationHint?.mode === 'monthly_expense' && curAmountCents > 0) {
+    const reais = (curAmountCents / 100).toFixed(2).replace('.', ',');
+    return `simular gastar R$ ${reais} por mês`;
+  }
+
+  // Caso 6: turno anterior pediu gasto único/genérico sem valor.
+  if (
+    (prev.pendingSimulationHint?.mode === 'one_time' ||
+      prev.pendingSimulationHint?.mode === 'generic') &&
+    curAmountCents > 0
+  ) {
+    const reais = (curAmountCents / 100).toFixed(2).replace('.', ',');
+    if (curTimes) {
+      return isPerInstallment
+        ? `simular ${curTimes}x de R$ ${reais}`
+        : `simular compra de R$ ${reais} em ${curTimes}x`;
+    }
+    return isPerInstallment
+      ? `simular gastar R$ ${reais} por mês`
+      : `simular gasto único de R$ ${reais}`;
+  }
+
+  // Caso 7: se a mensagem atual já contém tudo ou não é complemento, concatena para preservação.
+  return currentMessage;
 }
 
 /** Constrói argumentos coerentes para cada ferramenta pré-buscada antes da resposta do LLM. */

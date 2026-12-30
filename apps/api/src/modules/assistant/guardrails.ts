@@ -199,6 +199,9 @@ const LAST_ASKED_REMINDER_RE =
 const LAST_ASKED_ENTRY_RE =
   /(do que foi ess[ea]|qual foi o valor|complete no card|qual.*descricao.*lancamento|me diga.*valor.*descricao)/;
 
+export const LAST_ASKED_SIMULATION_RE =
+  /(qual (?:e )?o valor|qual valor voce pensa em|quanto voce pensa em|valor total.*valor de cada parcela|se quiser simular parcelado|responder em quantas vezes|qual seria o valor mensal)/;
+
 /** Classifica a mensagem em bloqueio de segurança, fora de escopo, resposta instantânea, atalho determinístico ou LLM. */
 export function classifyAssistantInput(
   message: string,
@@ -224,9 +227,9 @@ export function classifyAssistantInput(
   const startsLikeQuestion =
     /^(quanto|quais|qual|como|quando|onde|estou|posso|tenho|por que|porque)\b/.test(stripped);
 
-  // Simulações hipotéticas ("E se eu comprar...", "E se eu amortizar...") têm prioridade
-  // sobre criação de lançamento real.
-  if (SIMULATION_INTENT_RE.test(norm) && /\d/.test(norm)) {
+  // Simulações hipotéticas ("E se eu comprar...", "E se eu parcelar em 10x?", "E se eu amortizar...")
+  // têm prioridade sobre criação de lançamento real, mesmo quando falta o valor.
+  if (SIMULATION_INTENT_RE.test(norm)) {
     return { kind: 'fast_tool', intent: 'simulate' };
   }
 
@@ -268,6 +271,9 @@ export function classifyAssistantInput(
     }
     if (LAST_ASKED_ENTRY_RE.test(lastNorm)) {
       return { kind: 'propose_action', actionType: 'entry' };
+    }
+    if (LAST_ASKED_SIMULATION_RE.test(lastNorm)) {
+      return { kind: 'fast_tool', intent: 'simulate' };
     }
   }
 

@@ -104,7 +104,8 @@ describe.skipIf(!testDatabaseUrl)('fase 22.2 features API (integration)', () => 
     expect(checkingMain.isReserve).toBe(false);
     expect(checkingReserve.isReserve).toBe(true);
     expect(pocket.isReserve).toBe(true);
-    expect(excluded.isReserve).toBe(true);
+    expect(excluded.isReserve).toBe(false);
+    expect(excluded.passThrough).toBe(false);
 
     const dash = (await call('GET', spaceA, '/dashboard')).json();
     expect(dash.balance).toBe(400000);

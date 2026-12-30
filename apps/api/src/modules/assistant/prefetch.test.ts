@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildPrefetchToolArgs, extractPrefetchParams, formatPrefetchContext } from './prefetch';
+import {
+  buildPrefetchToolArgs,
+  extractPrefetchParams,
+  formatPrefetchContext,
+  mergeSimulationMessages,
+} from './prefetch';
 
 describe('assistant prefetch parameter extraction (20.1)', () => {
   it('extracts named Portuguese months, YYYY-MM, MM/YYYY and relative periods', () => {
@@ -96,6 +101,32 @@ describe('assistant prefetch parameter extraction (20.1)', () => {
       extraAmountCents: 100000,
       debtQuery: 'imovel',
     });
+
+    // Perguntas incompletas retornam hint para acompanhamento multi-turno.
+    expect(
+      extractPrefetchParams('E se eu parcelar um celular em 10x?', '2026-12-20')
+        .pendingSimulationHint,
+    ).toMatchObject({ mode: 'installment', installments: 10, subject: 'celular' });
+    expect(
+      extractPrefetchParams('E se eu amortizar no imóvel?', '2026-12-20').pendingSimulationHint,
+    ).toMatchObject({ mode: 'amortize', debtQuery: 'imovel' });
+    expect(
+      extractPrefetchParams('E se eu economizar por mês?', '2026-12-20').pendingSimulationHint,
+    ).toMatchObject({ mode: 'monthly_saving' });
+
+    // Merge multi-turno.
+    expect(
+      mergeSimulationMessages('E se eu parcelar um celular em 10x?', '3000', '2026-12-20'),
+    ).toBe('simular compra de R$ 3000,00 em 10x');
+    expect(
+      mergeSimulationMessages('E se eu parcelar um celular em 10x?', '300 por mês', '2026-12-20'),
+    ).toBe('simular 10x de R$ 300,00');
+    expect(
+      mergeSimulationMessages('E se eu comprar um sofá de R$ 2.400?', 'em 10x', '2026-12-20'),
+    ).toBe('simular compra de R$ 2400,00 em 10x');
+    expect(mergeSimulationMessages('E se eu amortizar no imóvel?', '1000', '2026-12-20')).toBe(
+      'simular amortizar R$ 1000,00 no imovel',
+    );
   });
 
   it('formats context as structured lines and truncates only at line boundaries', () => {

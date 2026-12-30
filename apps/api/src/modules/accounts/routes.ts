@@ -201,6 +201,17 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
     const body = createAccountBodySchema.parse(request.body ?? {});
     await assertMember(spaceId, body.ownerUserId);
     const parent = body.parentAccountId ? await assertParent(spaceId, body.parentAccountId) : null;
+    const includeInTotals = parent ? parent.includeInTotals : body.includeInTotals;
+    // Invariantes de papel único da conta (23.1):
+    // - caixinha herda `includeInTotals` da mãe, é sempre reserva e nunca de passagem;
+    // - conta fora do resumo (`includeInTotals = false`) não é reserva nem de passagem;
+    // - conta de reserva não é de passagem.
+    const isReserve = parent
+      ? true
+      : includeInTotals
+        ? (body.isReserve ?? (body.type === 'savings' || body.type === 'investment'))
+        : false;
+    const passThrough = !parent && includeInTotals && !isReserve ? body.passThrough : false;
     const [row] = await db
       .insert(accounts)
       .values({
@@ -212,17 +223,13 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
         initialDate: body.initialDate,
         color: body.color ?? parent?.color ?? null,
         icon: body.icon ?? null,
-        // Caixinha herda `include_in_totals` da conta-mãe (13.1, ADR-023).
-        includeInTotals: parent ? parent.includeInTotals : body.includeInTotals,
+        includeInTotals,
         ownerUserId: body.ownerUserId ?? null,
         bankCode: body.bankCode || null,
         accountHint: body.accountHint || null,
         parentAccountId: parent ? parent.id : null,
-        passThrough: body.passThrough,
-        // Caixinha sempre entra como guardado; demais contas usam escolha explícita ou padrão por tipo.
-        isReserve: parent
-          ? true
-          : (body.isReserve ?? (body.type === 'savings' || body.type === 'investment')),
+        passThrough,
+        isReserve,
       })
       .returning();
     if (!row) throw new Error('falha ao criar conta');
@@ -269,13 +276,34 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
         );
       }
     }
+    const nextIncludeInTotals =
+      inheritedTotals !== undefined
+        ? inheritedTotals
+        : fields.includeInTotals !== undefined
+          ? fields.includeInTotals
+          : current.includeInTotals;
+    const nextIsReserve =
+      nextParentId !== null
+        ? true
+        : nextIncludeInTotals
+          ? fields.isReserve !== undefined
+            ? fields.isReserve
+            : current.isReserve
+          : false;
+    const nextPassThrough =
+      nextParentId === null && nextIncludeInTotals && !nextIsReserve
+        ? fields.passThrough !== undefined
+          ? fields.passThrough
+          : current.passThrough
+        : false;
     const row = await db.transaction(async (tx) => {
       const [updated] = await tx
         .update(accounts)
         .set({
           ...fields,
-          ...(inheritedTotals === undefined ? {} : { includeInTotals: inheritedTotals }),
-          ...(nextParentId !== null ? { isReserve: true } : {}),
+          includeInTotals: nextIncludeInTotals,
+          isReserve: nextIsReserve,
+          passThrough: nextPassThrough,
           ...(archived === undefined
             ? {}
             : { archivedAt: archived ? (current.archivedAt ?? new Date()) : null }),

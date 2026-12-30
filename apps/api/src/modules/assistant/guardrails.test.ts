@@ -169,5 +169,28 @@ describe('assistant guardrails and fast-paths', () => {
       kind: 'propose_action',
       actionType: 'entry',
     });
+    // Perguntas hipotéticas sem valor também vão para simulate e perguntam o valor.
+    expect(classifyAssistantInput('E se eu parcelar um celular em 10x?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
+    expect(classifyAssistantInput('E se eu amortizar no imóvel?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
+    expect(classifyAssistantInput('E se eu economizar por mês?')).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
+    // Continuação multi-turno após pergunta da simulação.
+    expect(
+      classifyAssistantInput(
+        '3000',
+        'Boa! Para simular **celular** em **10x**, qual é o **valor total** ou o **valor de cada parcela**?',
+      ),
+    ).toEqual({
+      kind: 'fast_tool',
+      intent: 'simulate',
+    });
   });
 });

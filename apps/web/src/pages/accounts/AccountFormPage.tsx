@@ -39,6 +39,55 @@ function errorText(err: unknown) {
   return err instanceof ApiError ? err.message : 'Algo deu errado. Tente de novo.';
 }
 
+type AccountRole = 'daily' | 'reserve' | 'pass_through' | 'excluded';
+
+const ACCOUNT_ROLES: { value: AccountRole; title: string; desc: string }[] = [
+  {
+    value: 'daily',
+    title: 'Dia a dia (Disponível)',
+    desc: 'Entra em Disponível no Início e no Planejamento.',
+  },
+  {
+    value: 'reserve',
+    title: 'Reserva / guardado',
+    desc: 'Entra em Guardado no Início, separado do Disponível (emergência, rendimento, poupança ou conta corrente de reserva).',
+  },
+  {
+    value: 'pass_through',
+    title: 'Conta de passagem',
+    desc: 'Entra em Disponível e destaca avisos quando faltar saldo para débito automático ou fatura.',
+  },
+  {
+    value: 'excluded',
+    title: 'Só acompanhar (fora do resumo)',
+    desc: 'Não entra no Disponível/Guardado do Início nem no Planejamento; aparece em Contas e no Patrimônio.',
+  },
+];
+
+function roleFromFlags(
+  flags: Pick<FormState, 'includeInTotals' | 'isReserve' | 'passThrough'>,
+): AccountRole {
+  if (!flags.includeInTotals) return 'excluded';
+  if (flags.isReserve) return 'reserve';
+  if (flags.passThrough) return 'pass_through';
+  return 'daily';
+}
+
+function flagsFromRole(
+  role: AccountRole,
+): Pick<FormState, 'includeInTotals' | 'isReserve' | 'passThrough'> {
+  switch (role) {
+    case 'reserve':
+      return { includeInTotals: true, isReserve: true, passThrough: false };
+    case 'pass_through':
+      return { includeInTotals: true, isReserve: false, passThrough: true };
+    case 'excluded':
+      return { includeInTotals: false, isReserve: false, passThrough: false };
+    default:
+      return { includeInTotals: true, isReserve: false, passThrough: false };
+  }
+}
+
 function AccountForm({
   initial,
   parentOptions,
@@ -58,7 +107,8 @@ function AccountForm({
 }) {
   const [form, setForm] = useState(initial);
   const [dateTouched, setDateTouched] = useState(false);
-  const [reserveTouched, setReserveTouched] = useState(false);
+  const [roleTouched, setRoleTouched] = useState(false);
+  const currentRole = roleFromFlags(form);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
   const chosenParent = form.parentAccountId
@@ -106,8 +156,8 @@ function AccountForm({
                   setForm((f) => ({
                     ...f,
                     type: t,
-                    ...(!reserveTouched && !f.parentAccountId
-                      ? { isReserve: t === 'savings' || t === 'investment' }
+                    ...(!roleTouched && !f.parentAccountId
+                      ? flagsFromRole(t === 'savings' || t === 'investment' ? 'reserve' : 'daily')
                       : {}),
                   }))
                 }
@@ -201,61 +251,35 @@ function AccountForm({
 
       {chosenParent ? (
         <p className="muted">
-          <strong>Somar no saldo total:</strong> herda de {chosenParent.name} (
-          {chosenParent.includeInTotals ? 'sim' : 'não'}). Entra automaticamente em{' '}
-          <strong>Guardado</strong> no Início.
+          <strong>Papel desta caixinha:</strong> herda &ldquo;somar no resumo&rdquo; de{' '}
+          {chosenParent.name} ({chosenParent.includeInTotals ? 'sim' : 'não'}) e entra
+          automaticamente em <strong>Guardado</strong> no Início.
         </p>
       ) : (
-        <>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={form.includeInTotals}
-              onChange={(e) => set('includeInTotals', e.target.checked)}
-            />
-            <span>
-              <strong>Somar no saldo total</strong>
-              <span className="muted">
-                Desligue para reservas e investimentos que não são do dia a dia.
-              </span>
-            </span>
-          </label>
-          <label className="toggle">
-            <input
-              type="checkbox"
-              checked={form.isReserve}
-              onChange={(e) => {
-                setReserveTouched(true);
-                set('isReserve', e.target.checked);
-              }}
-            />
-            <span>
-              <strong>Conta de reserva / guardado (ex.: emergência, rendimento)</strong>
-              <span className="muted">
-                Mostra o saldo desta conta em &ldquo;Guardado&rdquo; (separado de
-                &ldquo;Disponível&rdquo;) no Início. Vale para poupança, investimento ou conta
-                corrente usada como reserva.
-              </span>
-            </span>
-          </label>
-        </>
-      )}
-
-      {!chosenParent && (
-        <label className="toggle">
-          <input
-            type="checkbox"
-            checked={form.passThrough}
-            onChange={(e) => set('passThrough', e.target.checked)}
-          />
-          <span>
-            <strong>Conta de passagem</strong>
-            <span className="muted">
-              Ex.: Caixa para débito automático ou conta que recebe dinheiro só para pagar faturas.
-              Destaca avisos quando faltar saldo para um débito previsto.
-            </span>
-          </span>
-        </label>
+        <fieldset className="field fieldset">
+          <legend className="field-label">Como esta conta entra no app</legend>
+          <div className="role-list" role="radiogroup" aria-label="Papel da conta">
+            {ACCOUNT_ROLES.map((role) => {
+              const selected = currentRole === role.value;
+              return (
+                <button
+                  key={role.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={selected ? 'role-option role-option--selected' : 'role-option'}
+                  onClick={() => {
+                    setRoleTouched(true);
+                    setForm((f) => ({ ...f, ...flagsFromRole(role.value) }));
+                  }}
+                >
+                  <strong>{role.title}</strong>
+                  <span className="muted">{role.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
       )}
 
       <details className="entry__more">

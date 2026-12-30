@@ -28,8 +28,18 @@ import { currentUser } from '../../plugins/auth';
 import { loadUserMemories } from '../ai-memory/service';
 import { parseQuickEntryForSpace } from '../quick-entry/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
-import { classifyAssistantInput, sanitizeAssistantReply, type FastToolIntent } from './guardrails';
-import { buildPrefetchToolArgs, extractPrefetchParams, formatPrefetchContext } from './prefetch';
+import {
+  classifyAssistantInput,
+  LAST_ASKED_SIMULATION_RE,
+  sanitizeAssistantReply,
+  type FastToolIntent,
+} from './guardrails';
+import {
+  buildPrefetchToolArgs,
+  extractPrefetchParams,
+  formatPrefetchContext,
+  mergeSimulationMessages,
+} from './prefetch';
 import {
   ASSISTANT_TOOLS,
   executeAssistantTool,
@@ -259,12 +269,16 @@ async function formatFastToolReply(
     spaceId: string;
     today: string;
     message?: string;
+    previousUserMessage?: string | undefined;
   },
 ): Promise<{ reply: string; toolsUsed: string[] }> {
   if (intent === 'simulate') {
-    const rawMsg = ctx.message ?? '';
+    const baseMsg = ctx.message ?? '';
+    const rawMsg = ctx.previousUserMessage
+      ? mergeSimulationMessages(ctx.previousUserMessage, baseMsg, ctx.today)
+      : baseMsg;
     const params = extractPrefetchParams(rawMsg, ctx.today);
-    const { simulation, installmentPurchase, debtAmortization } = params;
+    const { simulation, installmentPurchase, debtAmortization, pendingSimulationHint } = params;
     const hasDelta =
       simulation.monthlyExpenseDeltaCents > 0 ||
       simulation.monthlyIncomeDeltaCents > 0 ||
@@ -335,10 +349,41 @@ async function formatFastToolReply(
     }
 
     if (!hasDelta) {
+      const hint = pendingSimulationHint;
+      if (hint?.mode === 'installment') {
+        const subjectPart = hint.subject ? `**${hint.subject}**` : 'essa compra';
+        const timesPart = hint.installments ? ` em **${hint.installments}x**` : '';
+        return {
+          toolsUsed: [],
+          reply:
+            `Boa! Para simular ${subjectPart}${timesPart}, qual é o **valor total** (ex.: \`R$ 3.000\`) ou o **valor de cada parcela** (ex.: \`R$ 300 por mês\`)?` +
+            (!hint.installments ? '\n\nDiga também em **quantas vezes** (ex.: `10x`).' : ''),
+        };
+      }
+      if (hint?.mode === 'amortize') {
+        const target = hint.debtQuery ? ` em **${hint.debtQuery}**` : '';
+        return {
+          toolsUsed: [],
+          reply: `Claro! Qual valor você pensa em **amortizar**${target}? (ex.: \`R$ 1.000\` ou \`R$ 5.000\`)`,
+        };
+      }
+      if (hint?.mode === 'monthly_saving') {
+        return {
+          toolsUsed: [],
+          reply:
+            'Ótima ideia! Quanto você pensa em **economizar por mês**? (ex.: `R$ 300 por mês`)',
+        };
+      }
+      if (hint?.mode === 'monthly_expense') {
+        return {
+          toolsUsed: [],
+          reply: 'Qual seria o **valor mensal** desse gasto extra? (ex.: `R$ 200 por mês`)',
+        };
+      }
       return {
         toolsUsed: [],
         reply:
-          'Para simular um cenário, informe o valor (ex.: *"E se eu comprar um sofá de R$ 2.400 em 10x?"*, *"E se eu economizar R$ 300 por mês?"* ou *"E se eu amortizar R$ 1.000 no imóvel?"*).',
+          'Para eu simular esse cenário, qual é o **valor** envolvido? (e, se for parcelado, em quantas vezes — ex.: `R$ 2.400 em 10x`)',
       };
     }
 
@@ -366,6 +411,10 @@ async function formatFastToolReply(
       sim.negativeMonths.length > 0
         ? `\n- **Atenção — meses negativos estimados:** ${sim.negativeMonths.join(', ')}`
         : '\n- **Risco de negativo:** nenhum mês negativo estimado no período.';
+    const followUpTip =
+      !installmentPurchase && simulation.oneTimeExpenseCents > 0
+        ? '\n\nSe quiser simular parcelado, é só responder em quantas vezes (ex.: `em 10x`).'
+        : '';
     return {
       toolsUsed: [TOOL_LABELS.simulate_scenario ?? 'Simulação “E se…”'],
       reply:
@@ -374,7 +423,8 @@ async function formatFastToolReply(
         `- **Diferença líquida:** ${sim.deltaEndBalance}\n` +
         `- **Menor saldo no período:** ${sim.lowestBalance}\n` +
         `- **Capacidade mensal de poupança:** ${sim.monthlySavingsCapacity}` +
-        negLine,
+        negLine +
+        followUpTip,
     };
   }
 
@@ -874,11 +924,19 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
     // Atalhos determinísticos para perguntas frequentes com dados reais do banco.
     if (classified.kind === 'fast_tool') {
+      const prevUserMsg =
+        lastAssistantMessage &&
+        LAST_ASKED_SIMULATION_RE.test(
+          normalizeText(lastAssistantMessage).replace(/\s+/g, ' ').trim(),
+        )
+          ? [...recentHistory].reverse().find((m) => m.role === 'user')?.content
+          : undefined;
       const fast = await formatFastToolReply(classified.intent, {
         db,
         spaceId,
         today: t,
         message: body.message,
+        previousUserMessage: prevUserMsg,
       });
       await persistTurn('ai', fast.reply, fast.toolsUsed);
       return assistantAskResponseSchema.parse({
@@ -1160,11 +1218,19 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
       if (classified.kind === 'fast_tool') {
         sendEvent('status', { phase: 'consulting', label: 'Consultando seus dados…' });
+        const prevUserMsg =
+          lastAssistantMessage &&
+          LAST_ASKED_SIMULATION_RE.test(
+            normalizeText(lastAssistantMessage).replace(/\s+/g, ' ').trim(),
+          )
+            ? [...recentHistory].reverse().find((m) => m.role === 'user')?.content
+            : undefined;
         const fast = await formatFastToolReply(classified.intent, {
           db,
           spaceId,
           today: t,
           message: body.message,
+          previousUserMessage: prevUserMsg,
         });
         sendEvent('delta', { text: fast.reply });
         await finish('ai', fast.reply, fast.toolsUsed);
