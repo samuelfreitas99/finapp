@@ -265,6 +265,7 @@ function PlannedCatchUpRow({ item, today }: { item: PlannedRow; today: string })
   const [date, setDate] = useState(item.date);
   const isIncome = item.type === 'income' || item.type === 'transfer_in';
   const busy = settle.isPending || update.isPending || del.isPending;
+  const rowError = settle.error ?? update.error ?? del.error;
 
   return (
     <li className="card card--pad stack">
@@ -280,6 +281,11 @@ function PlannedCatchUpRow({ item, today }: { item: PlannedRow; today: string })
           {money(isIncome ? item.amount : -item.amount, hidden, true)}
         </strong>
       </div>
+      {rowError && (
+        <p className="alert alert--error" role="alert">
+          {errorText(rowError)}
+        </p>
+      )}
       {editing === 'none' && (
         <div className="form-actions">
           <button
@@ -498,6 +504,11 @@ function AccountBalanceRow({
               </button>
             </div>
           </div>
+          {balanceCheck.isError && (
+            <p className="alert alert--error" role="alert">
+              {errorText(balanceCheck.error)}
+            </p>
+          )}
           {result && (
             <BalanceCheckCard
               account={account}
@@ -564,6 +575,7 @@ export function CatchUpPage() {
   const data = catchUp.data;
   const accountsById = new Map((accountsQuery.data ?? []).map((a) => [a.id, a]));
   const activeAccounts = accountsQuery.data ?? [];
+  const staleCount = data.accounts.filter((a) => a.stale).length;
 
   return (
     <>
@@ -612,7 +624,16 @@ export function CatchUpPage() {
                 step: 4,
               });
             }
-            const staleCount = data.accounts.filter((a) => a.stale).length;
+            if (data.variableEntries.length > 0) {
+              reasons.push({
+                label: `${data.variableEntries.length} ${
+                  data.variableEntries.length === 1
+                    ? 'valor estimado a confirmar'
+                    : 'valores estimados a confirmar'
+                }`,
+                step: 5,
+              });
+            }
             if (data.appStaleDays >= 15 && staleCount > 0) {
               reasons.push({
                 label: `${staleCount} ${
@@ -631,9 +652,15 @@ export function CatchUpPage() {
                       atualização.{' '}
                     </>
                   ) : null}
-                  Este botão continua aparecendo porque ainda{' '}
-                  {reasons.length === 1 ? 'falta' : 'faltam'}:{' '}
-                  <strong>{reasons.map((r) => r.label).join(' · ')}</strong>.
+                  {reasons.length > 0 ? (
+                    <>
+                      Este botão continua aparecendo porque ainda{' '}
+                      {reasons.length === 1 ? 'falta' : 'faltam'}:{' '}
+                      <strong>{reasons.map((r) => r.label).join(' · ')}</strong>.
+                    </>
+                  ) : (
+                    <>Revise suas contas e pendências para deixar tudo atualizado.</>
+                  )}
                 </p>
                 {nextAction && (
                   <div className="form-actions">
@@ -656,7 +683,7 @@ export function CatchUpPage() {
             </button>
             <button type="button" className="stat" onClick={() => setStep(3)}>
               <span className="muted">Contas</span>
-              <strong>{data.accounts.filter((a) => a.daysStale > 0).length}</strong>
+              <strong>{staleCount}</strong>
             </button>
             <button type="button" className="stat" onClick={() => setStep(4)}>
               <span className="muted">Vencidos</span>
@@ -856,6 +883,11 @@ export function CatchUpPage() {
               Próximo passo
             </button>
           </div>
+          {batchSettle.isError && (
+            <p className="alert alert--error" role="alert">
+              {errorText(batchSettle.error)}
+            </p>
+          )}
           {data.overdueByMonth.length === 0 ? (
             <div className="card empty empty--compact">
               <CheckCircle2 size={28} className="income" aria-hidden="true" />

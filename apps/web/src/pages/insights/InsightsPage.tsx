@@ -5,11 +5,14 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
+import { IntegerInput } from '../../components/NumberInputs';
 import { PageHeader } from '../../components/PageHeader';
 import { api, spacePath } from '../../lib/api';
+import { monthLabel } from '../../lib/dates';
 import { formatDate, money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
 import { useSpaceId } from '../../lib/queries';
+import { errorText } from '../transactions/EntryForm';
 
 const FREQ_LABEL = {
   monthly: 'mensal',
@@ -60,19 +63,24 @@ export function InsightsPage() {
       </p>
 
       {insights.isPending && <div className="skeleton" style={{ height: 260 }} />}
+      {insights.isError && (
+        <p className="alert alert--error" role="alert">
+          {errorText(insights.error)}
+        </p>
+      )}
 
       {data && (
         <>
           <section className="card card--pad stack">
             <div className="section-head">
-              <h2>Resumo do mês ({data.month})</h2>
+              <h2>Resumo do mês ({monthLabel(data.month)})</h2>
               <button
                 type="button"
                 className="btn btn--ghost"
                 onClick={() => setWithAi(true)}
                 disabled={withAi && insights.isFetching}
               >
-                <Sparkles size={16} aria-hidden="true" /> Gerar explicação com IA
+                <Sparkles size={16} aria-hidden="true" /> Gerar explicação inteligente
               </button>
             </div>
             <div className="stat-row">
@@ -219,17 +227,15 @@ export function InsightsPage() {
                   onChange={(e) => setSimLabel(e.target.value)}
                 />
               </label>
-              <label className="field">
+              <label className="field" htmlFor="sim-months">
                 <span>Meses</span>
-                <input
+                <IntegerInput
+                  id="sim-months"
                   className="input"
-                  type="number"
                   min={1}
-                  max={12}
+                  max={120}
                   value={simMonths}
-                  onChange={(e) =>
-                    setSimMonths(Math.min(12, Math.max(1, Number(e.target.value) || 6)))
-                  }
+                  onChange={setSimMonths}
                 />
               </label>
             </div>
@@ -263,6 +269,11 @@ export function InsightsPage() {
             >
               {simulate.isPending ? 'Calculando…' : 'Simular impacto'}
             </button>
+            {simulate.isError && (
+              <p className="alert alert--error" role="alert">
+                {errorText(simulate.error)}
+              </p>
+            )}
             {simulate.data && (
               <div className="stack">
                 <p className="alert">
@@ -277,7 +288,8 @@ export function InsightsPage() {
                 </p>
                 {simulate.data.negativeMonths.length > 0 && (
                   <p className="field-error" role="alert">
-                    Meses com saldo negativo estimado: {simulate.data.negativeMonths.join(', ')}.
+                    Meses com saldo negativo estimado:{' '}
+                    {simulate.data.negativeMonths.map(monthLabel).join(', ')}.
                   </p>
                 )}
               </div>

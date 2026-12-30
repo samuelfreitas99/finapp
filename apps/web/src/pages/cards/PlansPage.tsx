@@ -2,6 +2,7 @@ import { Plus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { currentMonth, monthLabel } from '../../lib/dates';
 import { money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
@@ -112,45 +113,39 @@ export function PlansPage() {
       <div className="field-row">
         <div className="field">
           <label htmlFor="pl-source">Cartão ou conta</label>
-          <select
+          <SelectMenu
             id="pl-source"
-            className="input"
+            ariaLabel="Cartão ou conta"
             value={source}
-            onChange={(e) => setSource(e.target.value)}
-          >
-            <option value="all">Todos</option>
-            {(cards.data ?? []).length > 0 && (
-              <optgroup label="Cartões">
-                {(cards.data ?? []).map((c) => (
-                  <option key={c.id} value={`card:${c.id}`}>
-                    {c.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {(accounts.data ?? []).length > 0 && (
-              <optgroup label="Contas (carnês)">
-                {(accounts.data ?? []).map((a) => (
-                  <option key={a.id} value={`acc:${a.id}`}>
-                    {a.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            onChange={(val) => setSource(val)}
+            options={[
+              { value: 'all', label: 'Todos' },
+              ...(cards.data ?? []).map((c) => ({
+                value: `card:${c.id}`,
+                label: c.name,
+                group: 'Cartões',
+              })),
+              ...(accounts.data ?? []).map((a) => ({
+                value: `acc:${a.id}`,
+                label: a.name,
+                group: 'Contas (carnês)',
+              })),
+            ]}
+          />
         </div>
         <div className="field">
           <label htmlFor="pl-sort">Ordenar por</label>
-          <select
+          <SelectMenu
             id="pl-sort"
-            className="input"
+            ariaLabel="Ordenar por"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortBy)}
-          >
-            <option value="default">Padrão</option>
-            <option value="ending_first">Termina primeiro</option>
-            <option value="highest">Maior parcela</option>
-          </select>
+            onChange={(val) => setSortBy(val as SortBy)}
+            options={[
+              { value: 'default', label: 'Padrão' },
+              { value: 'ending_first', label: 'Termina primeiro' },
+              { value: 'highest', label: 'Maior parcela' },
+            ]}
+          />
         </div>
       </div>
 

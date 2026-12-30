@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, ScrollRestoration } from 'react-router';
 import { useActiveSpace, useMe } from '../auth/session';
 import { FloatingAssistant } from '../components/FloatingAssistant';
 import { OfflineBanner } from '../components/OfflineBanner';
+import { SelectMenu } from '../components/SelectMenu';
 import { AssistantProvider } from '../lib/assistant-context';
 import { useHiddenValues } from '../lib/hidden-values';
 import { useNotifications, useSwitchSpace } from '../lib/queries';
@@ -51,20 +52,18 @@ export function TopBar({ title }: { title?: string }) {
         {title || !many ? (
           <span>{title ?? space?.name ?? 'Pessoal'}</span>
         ) : (
-          <select
-            className="topbar__select"
-            aria-label="Espaço ativo"
+          <SelectMenu
+            compact
+            ariaLabel="Espaço ativo"
             value={space?.id ?? ''}
             disabled={switchSpace.isPending}
-            onChange={(e) => switchSpace.mutate(e.target.value)}
-          >
-            {me?.spaces.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-                {s.type === 'shared' ? ' (compartilhado)' : ''}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => switchSpace.mutate(val)}
+            options={(me?.spaces ?? []).map((s) => ({
+              value: s.id,
+              label: s.name,
+              ...(s.type === 'shared' ? { badge: 'Compartilhado' } : {}),
+            }))}
+          />
         )}
       </div>
       <div className="topbar__actions">

@@ -3,6 +3,7 @@ import type { Account, Card, Category, Transaction } from '@finapp/shared';
 import { ChevronDown, ChevronUp, Layers, Repeat, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { MoneyInput } from '../../components/MoneyInput';
+import { SelectMenu } from '../../components/SelectMenu';
 import { ApiError } from '../../lib/api';
 import { categoryIcon } from '../../lib/category-icons';
 import { sortByUsage } from '../../lib/category-usage';
@@ -195,26 +196,18 @@ export function EntryForm({
     });
   };
 
-  const accountOptions = accounts.map((a) => (
-    <option key={a.id} value={a.id}>
-      {a.name}
-    </option>
-  ));
-  const targetOptions =
-    cards.length > 0 && !isTransfer ? (
-      <>
-        <optgroup label="Contas">{accountOptions}</optgroup>
-        <optgroup label="Cartões">
-          {cards.map((c) => (
-            <option key={c.id} value={`${CARD_PREFIX}${c.id}`}>
-              {c.name}
-            </option>
-          ))}
-        </optgroup>
-      </>
-    ) : (
-      accountOptions
-    );
+  const accountMenuOptions = accounts.map((a) => ({ value: a.id, label: a.name }));
+  const targetMenuOptions =
+    cards.length > 0 && !isTransfer
+      ? [
+          ...accounts.map((a) => ({ value: a.id, label: a.name, group: 'Contas' })),
+          ...cards.map((c) => ({
+            value: `${CARD_PREFIX}${c.id}`,
+            label: c.name,
+            group: 'Cartões',
+          })),
+        ]
+      : accountMenuOptions;
 
   return (
     <form className="entry" onSubmit={submit} noValidate>
@@ -342,64 +335,62 @@ export function EntryForm({
           <div className="field-row">
             <div className="field">
               <label htmlFor="installments">{ongoing ? 'Parcelas no total' : 'Parcelas'}</label>
-              <select
+              <SelectMenu
                 id="installments"
-                className="input"
-                value={form.installments}
-                onChange={(e) => set('installments', Number(e.target.value))}
-              >
-                {Array.from({ length: 47 }, (_, i) => i + 2).map((n) => (
-                  <option key={n} value={n}>
-                    {ongoing && amountIs === 'installment'
+                ariaLabel={ongoing ? 'Parcelas no total' : 'Parcelas'}
+                value={String(form.installments)}
+                onChange={(val) => set('installments', Number(val))}
+                options={Array.from({ length: 47 }, (_, i) => i + 2).map((n) => ({
+                  value: String(n),
+                  label:
+                    ongoing && amountIs === 'installment'
                       ? `${n}x`
-                      : `${n}x ${form.amount > 0 ? `de ${formatBRL(Math.floor(form.amount / n))}` : ''}`}
-                  </option>
-                ))}
-              </select>
+                      : `${n}x ${form.amount > 0 ? `de ${formatBRL(Math.floor(form.amount / n))}` : ''}`.trim(),
+                }))}
+              />
             </div>
             {ongoing && (
               <div className="field">
                 <label htmlFor="currentInstallment">
                   {onCard ? 'Qual parcela?' : 'Próxima parcela a pagar'}
                 </label>
-                <select
+                <SelectMenu
                   id="currentInstallment"
-                  className="input"
-                  value={current}
-                  onChange={(e) => set('currentInstallment', Number(e.target.value))}
-                >
-                  {Array.from({ length: form.installments }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={n}>
-                      {n}ª de {form.installments}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel={onCard ? 'Qual parcela?' : 'Próxima parcela a pagar'}
+                  value={String(current)}
+                  onChange={(val) => set('currentInstallment', Number(val))}
+                  options={Array.from({ length: form.installments }, (_, i) => i + 1).map((n) => ({
+                    value: String(n),
+                    label: `${n}ª de ${form.installments}`,
+                  }))}
+                />
               </div>
             )}
           </div>
           {ongoing && onCard && (
             <div className="field">
               <label htmlFor="anchorInvoiceMonth">Em qual fatura vem a {current}ª parcela?</label>
-              <select
+              <SelectMenu
                 id="anchorInvoiceMonth"
-                className="input"
+                ariaLabel={`Em qual fatura vem a ${current}ª parcela?`}
                 value={anchorInvoiceMonth ?? ''}
-                onChange={(e) => set('anchorInvoiceMonth', e.target.value)}
-              >
-                {invoiceOptions.length > 0 ? (
-                  invoiceOptions.map((inv) => (
-                    <option key={inv.referenceMonth} value={inv.referenceMonth}>
-                      {monthLabel(inv.referenceMonth)} · vence {formatDate(inv.dueDate)} (
-                      {(INVOICE_STATUS_LABEL[inv.status] ?? inv.status).toLowerCase()})
-                    </option>
-                  ))
-                ) : selectedCard ? (
-                  <option value={selectedCard.currentInvoice.referenceMonth}>
-                    {monthLabel(selectedCard.currentInvoice.referenceMonth)} · vence{' '}
-                    {formatDate(selectedCard.currentInvoice.dueDate)} (aberta)
-                  </option>
-                ) : null}
-              </select>
+                onChange={(val) => set('anchorInvoiceMonth', val)}
+                options={
+                  invoiceOptions.length > 0
+                    ? invoiceOptions.map((inv) => ({
+                        value: inv.referenceMonth,
+                        label: `${monthLabel(inv.referenceMonth)} · vence ${formatDate(inv.dueDate)} (${(INVOICE_STATUS_LABEL[inv.status] ?? inv.status).toLowerCase()})`,
+                      }))
+                    : selectedCard
+                      ? [
+                          {
+                            value: selectedCard.currentInvoice.referenceMonth,
+                            label: `${monthLabel(selectedCard.currentInvoice.referenceMonth)} · vence ${formatDate(selectedCard.currentInvoice.dueDate)} (aberta)`,
+                          },
+                        ]
+                      : []
+                }
+              />
             </div>
           )}
           {ongoing && (
@@ -425,16 +416,17 @@ export function EntryForm({
               </div>
               <div className="field">
                 <label htmlFor="adjust">Se vencer em fim de semana ou feriado</label>
-                <select
+                <SelectMenu
                   id="adjust"
-                  className="input"
+                  ariaLabel="Se vencer em fim de semana ou feriado"
                   value={form.adjust}
-                  onChange={(e) => set('adjust', e.target.value as EntryState['adjust'])}
-                >
-                  <option value="none">Manter a data</option>
-                  <option value="next">Passar para o próximo dia útil</option>
-                  <option value="previous">Antecipar para o dia útil anterior</option>
-                </select>
+                  onChange={(val) => set('adjust', val as EntryState['adjust'])}
+                  options={[
+                    { value: 'none', label: 'Manter a data' },
+                    { value: 'next', label: 'Passar para o próximo dia útil' },
+                    { value: 'previous', label: 'Antecipar para o dia útil anterior' },
+                  ]}
+                />
               </div>
             </>
           )}
@@ -545,37 +537,35 @@ export function EntryForm({
         </div>
         <div className="entry__row">
           <label htmlFor="account">{isTransfer ? 'De' : 'Onde'}</label>
-          <select
+          <SelectMenu
             id="account"
-            className="entry__input"
+            compact
+            ariaLabel={isTransfer ? 'De' : 'Onde'}
             value={form.accountId}
             disabled={transferAccountsLocked}
-            onChange={(e) => {
-              const value = e.target.value;
+            onChange={(value) => {
               setForm((f) => ({
                 ...f,
                 accountId: value,
                 ...(isCardTarget(value) ? { pix: false } : { installments: 1 }),
               }));
             }}
-          >
-            {targetOptions}
-          </select>
+            options={targetMenuOptions}
+          />
         </div>
         {isTransfer && !transferAccountsLocked && (
           <div className="entry__row">
             <label htmlFor="toAccount">Para</label>
-            <select
+            <SelectMenu
               id="toAccount"
-              className="entry__input"
+              compact
+              ariaLabel="Para"
               value={form.toAccountId}
               disabled={transferAccountsLocked}
-              aria-invalid={sameAccounts}
-              onChange={(e) => set('toAccountId', e.target.value)}
-            >
-              <option value="">Escolha a conta</option>
-              {accountOptions}
-            </select>
+              placeholder="Escolha a conta"
+              onChange={(val) => set('toAccountId', val)}
+              options={[{ value: '', label: 'Escolha a conta' }, ...accountMenuOptions]}
+            />
           </div>
         )}
         <div className="entry__row entry__row--date">
@@ -665,12 +655,12 @@ export function EntryForm({
         {!isTransfer && !splitting && (
           <div className="entry__row" style={{ marginBottom: 12 }}>
             <label htmlFor="specialKind">Natureza</label>
-            <select
+            <SelectMenu
               id="specialKind"
-              className="entry__input"
+              compact
+              ariaLabel="Natureza"
               value={form.specialKind ?? ''}
-              onChange={(e) => {
-                const v = e.target.value;
+              onChange={(v) => {
                 const nextSpecial = v === 'reimbursement' || v === 'third_party' ? v : null;
                 setForm((f) => ({
                   ...f,
@@ -678,13 +668,17 @@ export function EntryForm({
                   ...(nextSpecial !== 'reimbursement' ? { reimbursesTransactionId: null } : {}),
                 }));
               }}
-            >
-              <option value="">{form.kind === 'income' ? 'Receita comum' : 'Despesa comum'}</option>
-              {form.kind === 'income' && (
-                <option value="reimbursement">Reembolso (não conta como renda)</option>
-              )}
-              <option value="third_party">Valor de terceiro (em trânsito)</option>
-            </select>
+              options={[
+                {
+                  value: '',
+                  label: form.kind === 'income' ? 'Receita comum' : 'Despesa comum',
+                },
+                ...(form.kind === 'income'
+                  ? [{ value: 'reimbursement', label: 'Reembolso (não conta como renda)' }]
+                  : []),
+                { value: 'third_party', label: 'Valor de terceiro (em trânsito)' },
+              ]}
+            />
           </div>
         )}
         {!isTransfer &&
@@ -694,19 +688,23 @@ export function EntryForm({
           recentExpenses.length > 0 && (
             <div className="field" style={{ marginBottom: 12 }}>
               <label htmlFor="reimbursesTx">Qual despesa está sendo reembolsada? (opcional)</label>
-              <select
+              <SelectMenu
                 id="reimbursesTx"
-                className="input"
+                compact
+                searchable
+                ariaLabel="Qual despesa está sendo reembolsada?"
+                searchPlaceholder="Buscar despesa ou valor…"
                 value={form.reimbursesTransactionId ?? ''}
-                onChange={(e) => set('reimbursesTransactionId', e.target.value || null)}
-              >
-                <option value="">Não vincular agora</option>
-                {recentExpenses.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    {formatDate(ex.date)} · {ex.description} ({formatBRL(ex.amount)})
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => set('reimbursesTransactionId', val || null)}
+                options={[
+                  { value: '', label: 'Não vincular agora' },
+                  ...recentExpenses.map((ex) => ({
+                    value: ex.id,
+                    label: ex.description,
+                    subtitle: `${formatDate(ex.date)} · ${formatBRL(ex.amount)}`,
+                  })),
+                ]}
+              />
               <span className="muted field-hint">
                 Vincular abate o valor líquido nos relatórios e orçamentos do mês da compra.
               </span>

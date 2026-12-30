@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react';
 import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { api, spacePath } from '../../lib/api';
 import { currentMonth, monthLabel } from '../../lib/dates';
@@ -123,6 +124,8 @@ export function BudgetsPage() {
   };
 
   const totals = budgets.data?.totals;
+  const formError = save.error ?? remove.error;
+  const mutating = save.isPending || remove.isPending;
   return (
     <>
       <PageHeader
@@ -236,26 +239,24 @@ export function BudgetsPage() {
       {draft && (
         <form className="card card--pad form" onSubmit={submit}>
           <h2>{draft.id ? 'Editar orçamento' : 'Novo orçamento'}</h2>
-          {save.isError && (
+          {formError && (
             <p className="alert alert--error" role="alert">
-              {errorText(save.error)}
+              {errorText(formError)}
             </p>
           )}
           <div className="field">
             <label htmlFor="b-cat">Categoria</label>
-            <select
+            <SelectMenu
               id="b-cat"
-              className="input"
+              ariaLabel="Categoria"
               value={draft.categoryId}
               disabled={draft.id !== null}
-              onChange={(e) => setDraft({ ...draft, categoryId: e.target.value })}
-            >
-              {(draft.id ? options : free).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setDraft({ ...draft, categoryId: val })}
+              options={(draft.id ? options : free).map((c) => ({
+                value: c.id,
+                label: c.name,
+              }))}
+            />
             <p className="muted">Inclui as subcategorias.</p>
           </div>
           <div className="field">
@@ -295,14 +296,16 @@ export function BudgetsPage() {
               <button
                 type="button"
                 className="btn btn--danger"
-                onClick={() =>
+                disabled={mutating}
+                onClick={() => {
+                  if (!window.confirm('Remover este orçamento?')) return;
                   remove.mutate(draft.id as string, {
                     onSuccess: () => {
                       setDraft(null);
                       toast({ text: 'Orçamento removido.' });
                     },
-                  })
-                }
+                  });
+                }}
               >
                 <Trash2 size={18} aria-hidden="true" />
                 Remover
@@ -311,8 +314,8 @@ export function BudgetsPage() {
             <button type="button" className="btn" onClick={() => setDraft(null)}>
               Cancelar
             </button>
-            <button type="submit" className="btn btn--primary" disabled={save.isPending}>
-              Salvar
+            <button type="submit" className="btn btn--primary" disabled={mutating}>
+              {save.isPending ? 'Salvando…' : 'Salvar'}
             </button>
           </div>
         </form>

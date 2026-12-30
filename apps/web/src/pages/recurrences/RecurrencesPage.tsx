@@ -183,7 +183,7 @@ export function RecurrencesPage() {
                   <ul className="list">
                     {review.unregisteredPatterns.map((p) => {
                       const qs = new URLSearchParams({
-                        descricao: p.description,
+                        desc: p.description,
                         valor: String(p.avgAmount),
                         dia: String(p.typicalDay),
                         tipo: p.kind === 'income' ? 'receita' : 'despesa',

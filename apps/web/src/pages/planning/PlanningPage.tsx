@@ -194,7 +194,7 @@ export function PlanningPage() {
       )}
 
       {firstOverdue > 0 && (
-        <Link to="/lancamentos" className="alert alert--link">
+        <Link to="/lancamentos?atrasados=1" className="alert alert--link">
           <AlertTriangle size={18} aria-hidden="true" />
           <span>
             Inclui <strong className="num">{money(firstOverdue, hidden)}</strong> vencidos e não
