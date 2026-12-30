@@ -5,6 +5,7 @@ import { useId, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { IntegerInput } from '../../components/NumberInputs';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import {
@@ -413,63 +414,52 @@ function EntryConfirmCard({
       )}
       <div className="field">
         <label htmlFor={targetId}>{isTransfer ? 'De qual conta' : 'Conta ou cartão'}</label>
-        <select
+        <SelectMenu
           id={targetId}
-          className="input"
+          compact
+          ariaLabel={isTransfer ? 'De qual conta' : 'Conta ou cartão'}
           value={effectiveTarget}
-          onChange={(e) => setTarget(e.target.value)}
-        >
-          <optgroup label="Contas">
-            {accList.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </optgroup>
-          {!isTransfer && cardList.length > 0 && (
-            <optgroup label="Cartões">
-              {cardList.map((c) => (
-                <option key={c.id} value={`${CARD_PREFIX}${c.id}`}>
-                  {c.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
+          onChange={(val) => setTarget(val)}
+          options={[
+            ...accList.map((a) => ({ value: a.id, label: a.name, group: 'Contas' })),
+            ...(!isTransfer
+              ? cardList.map((c) => ({
+                  value: `${CARD_PREFIX}${c.id}`,
+                  label: c.name,
+                  group: 'Cartões',
+                }))
+              : []),
+          ]}
+        />
       </div>
       {isTransfer && (
         <div className="field">
           <label htmlFor={toAccId}>Para qual conta</label>
-          <select
+          <SelectMenu
             id={toAccId}
-            className="input"
+            compact
+            ariaLabel="Para qual conta"
             value={effectiveToAccountId}
-            onChange={(e) => setToAccountId(e.target.value)}
-          >
-            {accList.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setToAccountId(val)}
+            options={accList.map((a) => ({ value: a.id, label: a.name }))}
+          />
         </div>
       )}
       {!isTransfer && !isSpecial && (
         <div className="field">
           <label htmlFor={catId}>Categoria</label>
-          <select
+          <SelectMenu
             id={catId}
-            className="input"
+            compact
+            searchable
+            ariaLabel="Categoria"
             value={categoryId}
-            onChange={(e) => setCategoryId(e.target.value)}
-          >
-            <option value="">Sem categoria</option>
-            {catOptions.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setCategoryId(val)}
+            options={[
+              { value: '', label: 'Sem categoria' },
+              ...catOptions.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
         </div>
       )}
       {sameAccountTransfer && (

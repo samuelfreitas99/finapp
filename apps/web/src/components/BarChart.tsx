@@ -63,6 +63,17 @@ export function BarChart<T>({
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    if (active === null) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrap.current && !wrap.current.contains(e.target as Node)) {
+        setActive(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [active]);
+
   const values = rows.flatMap((r) => series.map((s) => s.value(r)));
   const min = Math.min(0, ...values);
   const max = Math.max(0, ...values);
@@ -168,9 +179,26 @@ export function BarChart<T>({
                 width={slot}
                 height={height}
                 fill="transparent"
-                style={{ cursor: onSelect ? 'pointer' : 'default' }}
+                style={{ cursor: 'pointer' }}
+                tabIndex={0}
+                role="button"
+                aria-label={rowLabel(row)}
                 onMouseEnter={() => setActive(i)}
-                onClick={() => onSelect?.(key)}
+                onFocus={() => setActive(i)}
+                onBlur={() => setActive(null)}
+                onClick={() => {
+                  setActive((cur) => (onSelect ? i : cur === i ? null : i));
+                  onSelect?.(key);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActive(i);
+                    onSelect?.(key);
+                  } else if (e.key === 'Escape') {
+                    setActive(null);
+                  }
+                }}
               />
             </g>
           );

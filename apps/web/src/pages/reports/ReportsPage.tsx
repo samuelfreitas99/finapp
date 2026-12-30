@@ -10,6 +10,7 @@ import { compactBRL, formatDate, money, monthShort } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
 import { categoryReportHref } from '../../lib/links';
 import {
+  useCategories,
   useDebts,
   useReportByCategory,
   useReportMonthly,
@@ -43,6 +44,8 @@ function CategoryTab() {
   const { hidden } = useHiddenValues();
   const [month, setMonth] = useState(currentMonth());
   const [kind, setKind] = useState<ByCategoryReport['kind']>('expense');
+  const categories = useCategories();
+  const colorById = new Map((categories.data ?? []).map((c) => [c.id, c.color]));
   const report = useReportByCategory(month, month, kind);
   const prev = useReportByCategory(addYearMonths(month, -1), addYearMonths(month, -1), kind);
   const data = report.data;
@@ -114,7 +117,7 @@ function CategoryTab() {
                       className="budget-bar"
                       style={{
                         width: `${Math.max(2, Math.round(i.share * 100))}%`,
-                        background: 'var(--series-1)',
+                        background: colorById.get(i.id) ?? 'var(--series-1)',
                       }}
                     />
                   </span>
@@ -164,7 +167,7 @@ function MonthlyTab() {
                   color: 'var(--series-2)',
                 },
               ]}
-              formatValue={(v) => compactBRL(v)}
+              formatValue={(v) => (hidden ? '' : compactBRL(v))}
               describe={(m) => (
                 <>
                   <strong>{monthLabel(m.month)}</strong>
@@ -288,32 +291,34 @@ function DebtsTab() {
   const owed = active.filter((d) => d.direction === 'owed_to_me');
   const sum = (list: Debt[], pick: (d: Debt) => number) => list.reduce((s, d) => s + pick(d), 0);
   const row = (d: Debt) => (
-    <li key={d.id} className="report-debt">
-      <div className="report-bars__head">
-        <strong>{d.name}</strong>
-        <span className="num">{money(d.summary.outstandingPrincipal, hidden)}</span>
-      </div>
-      <span
-        className="progress"
-        role="progressbar"
-        aria-label={`${d.name}: ${pct(d.summary.progressByAmount)} quitado`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(d.summary.progressByAmount * 100)}
-      >
+    <li key={d.id}>
+      <Link to={`/dividas/${d.id}`} className="row-link report-debt">
+        <div className="report-bars__head">
+          <strong>{d.name}</strong>
+          <span className="num">{money(d.summary.outstandingPrincipal, hidden)}</span>
+        </div>
         <span
-          className="budget-bar budget-bar--ok"
-          style={{ width: `${Math.round(d.summary.progressByAmount * 100)}%` }}
-        />
-      </span>
-      <span className="muted">
-        {pct(d.summary.progressByAmount)} pago · faltam {d.summary.remainingCount} de{' '}
-        {d.summary.totalCount} parcelas · juros a pagar {money(d.summary.interestToPay, hidden)}
-        {d.summary.expectedPayoffDate
-          ? ` · quita em ${formatDate(d.summary.expectedPayoffDate)}`
-          : ''}
-        {d.summary.lateCount > 0 ? ` · ${d.summary.lateCount} em atraso` : ''}
-      </span>
+          className="progress"
+          role="progressbar"
+          aria-label={`${d.name}: ${pct(d.summary.progressByAmount)} quitado`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(d.summary.progressByAmount * 100)}
+        >
+          <span
+            className="budget-bar budget-bar--ok"
+            style={{ width: `${Math.round(d.summary.progressByAmount * 100)}%` }}
+          />
+        </span>
+        <span className="muted">
+          {pct(d.summary.progressByAmount)} pago · faltam {d.summary.remainingCount} de{' '}
+          {d.summary.totalCount} parcelas · juros a pagar {money(d.summary.interestToPay, hidden)}
+          {d.summary.expectedPayoffDate
+            ? ` · quita em ${formatDate(d.summary.expectedPayoffDate)}`
+            : ''}
+          {d.summary.lateCount > 0 ? ` · ${d.summary.lateCount} em atraso` : ''}
+        </span>
+      </Link>
     </li>
   );
   return (

@@ -27,6 +27,7 @@ import {
   useCategories,
   useCategoryMutations,
   useCategoryRules,
+  useCreateAccount,
   useDeleteCategoryRule,
   useImport,
   useSpaceId,
@@ -160,6 +161,7 @@ export function ImportPage() {
   const { hidden } = useHiddenValues();
   const spaceId = useSpaceId();
   const accounts = useAccounts();
+  const createAccount = useCreateAccount();
   const cards = useCards();
   const categories = useCategories();
   const categoryMutations = useCategoryMutations();
@@ -202,6 +204,11 @@ export function ImportPage() {
   const [creatingCatRow, setCreatingCatRow] = useState<number | null>(null);
   const [newCatName, setNewCatName] = useState('');
   const [newCatParentId, setNewCatParentId] = useState('');
+  const [creatingPocketRow, setCreatingPocketRow] = useState<number | null>(null);
+  const [newPocketName, setNewPocketName] = useState('');
+  const [lineFilter, setLineFilter] = useState<
+    'all' | 'uncategorized' | 'new' | 'matched' | 'duplicates'
+  >('all');
 
   const normalizeCatName = (s: string) =>
     s
@@ -311,6 +318,9 @@ export function ImportPage() {
     setManualCheck(null);
     setAiBatchId(null);
     setAiPolling(false);
+    setCreatingPocketRow(null);
+    setNewPocketName('');
+    setLineFilter('all');
   };
   const cats = categories.data ?? [];
   const optionsFor = (type: 'income' | 'expense') =>
@@ -663,7 +673,73 @@ export function ImportPage() {
     return { inc, exp };
   }, [chosen]);
 
+  const createAndSelectPocket = async (lineIdx: number, lineDate: string, rawName: string) => {
+    const name = rawName.trim();
+    if (!name || !targetId || isCard) return;
+    const today = todayIn();
+    try {
+      const created = await createAccount.mutateAsync({
+        name,
+        type: 'savings',
+        parentAccountId: targetId,
+        initialBalance: 0,
+        initialDate: lineDate < today ? lineDate : today,
+        includeInTotals: account?.includeInTotals ?? true,
+        passThrough: false,
+      });
+      update(lineIdx, { transferAccountId: created.id });
+      setCreatingPocketRow(null);
+      setNewPocketName('');
+      toast({ text: 'Caixinha criada e selecionada.' });
+    } catch (err) {
+      toast({ text: errorText(err) });
+    }
+  };
+
   const earlier = (lines ?? []).filter((l) => l.beforeInitialDate && !l.duplicate);
+  const filterCounts = useMemo(() => {
+    const all = lines ?? [];
+    return {
+      all: all.length,
+      uncategorized: all.filter(
+        (l) =>
+          l.selected &&
+          !l.match &&
+          !l.treatAsTransfer &&
+          !l.linkInvoice &&
+          !l.specialKind &&
+          !l.chosenCategory &&
+          !l.invoicePayment,
+      ).length,
+      new: all.filter((l) => !l.duplicate && !l.match && (!l.beforeInitialDate || extendStart))
+        .length,
+      matched: all.filter((l) => Boolean(l.match)).length,
+      duplicates: all.filter((l) => Boolean(l.duplicate)).length,
+    };
+  }, [lines, extendStart]);
+  const visibleLines = useMemo(() => {
+    const indexed = (lines ?? []).map((l, i) => ({ l, i }));
+    if (lineFilter === 'uncategorized') {
+      return indexed.filter(
+        ({ l }) =>
+          l.selected &&
+          !l.match &&
+          !l.treatAsTransfer &&
+          !l.linkInvoice &&
+          !l.specialKind &&
+          !l.chosenCategory &&
+          !l.invoicePayment,
+      );
+    }
+    if (lineFilter === 'new') {
+      return indexed.filter(
+        ({ l }) => !l.duplicate && !l.match && (!l.beforeInitialDate || extendStart),
+      );
+    }
+    if (lineFilter === 'matched') return indexed.filter(({ l }) => Boolean(l.match));
+    if (lineFilter === 'duplicates') return indexed.filter(({ l }) => Boolean(l.duplicate));
+    return indexed;
+  }, [lines, lineFilter, extendStart]);
   const startOfAccount = isCard
     ? ''
     : (accounts.data?.find((a) => a.id === targetId)?.initialDate ?? '');
@@ -747,6 +823,9 @@ export function ImportPage() {
           setLines(null);
           setFile(null);
           setPreviewBalance(null);
+          setCreatingPocketRow(null);
+          setNewPocketName('');
+          setLineFilter('all');
           void queryClient.invalidateQueries({ queryKey: ['catch-up'] });
           toast({ text: 'Extrato importado.' });
         },
@@ -1030,530 +1109,624 @@ export function ImportPage() {
               hint="Você já pode revisar os itens enquanto isso."
             />
           )}
-          <ul className="import-lines">
-            {lines.map((l, i) => (
-              <li
-                key={l.importKey}
-                className={
-                  l.duplicate ||
-                  (l.beforeInitialDate && !extendStart) ||
-                  (isCard && l.invoicePayment)
-                    ? 'import-line import-line--dim'
-                    : 'import-line'
-                }
+          <div className="chips" role="group" aria-label="Filtrar itens da prévia">
+            {(
+              [
+                { id: 'all', label: `Todos (${filterCounts.all})` },
+                { id: 'uncategorized', label: `Sem categoria (${filterCounts.uncategorized})` },
+                { id: 'new', label: `Novos (${filterCounts.new})` },
+                { id: 'matched', label: `Conciliados (${filterCounts.matched})` },
+                { id: 'duplicates', label: `Duplicados (${filterCounts.duplicates})` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className="chip"
+                aria-pressed={lineFilter === f.id}
+                onClick={() => setLineFilter(f.id)}
               >
-                <label className="toggle import-line__check">
-                  <input
-                    type="checkbox"
-                    checked={l.selected}
-                    disabled={
-                      (l.beforeInitialDate && !extendStart) ||
-                      (isCard && l.invoicePayment) ||
-                      l.duplicate === 'exact'
-                    }
-                    aria-label={`Importar ${l.description}`}
-                    onChange={(e) => update(i, { selected: e.target.checked })}
-                  />
-                  <span>
-                    <strong>{l.description}</strong>
-                    <span className="muted">
-                      {formatDate(l.date)}
-                      {l.duplicate ? ` · ${DUP_TEXT[l.duplicate]}` : ''}
-                      {l.beforeInitialDate && !extendStart
-                        ? ' · antes do começo da conta no app'
-                        : ''}
-                      {l.invoicePayment
-                        ? isCard
-                          ? ' · pagamento da fatura (já sai da conta)'
-                          : ' · pagamento de fatura (fora dos relatórios)'
-                        : ''}
-                    </span>
-                    {l.match && !l.beforeInitialDate && (
-                      <span className="import-line__match">{matchText(l, hidden)}</span>
-                    )}
-                    {!l.match &&
-                      l.classification &&
-                      l.classification.kind !== 'regular' &&
-                      l.classification.reason && (
-                        <span className="import-line__match">{l.classification.reason}</span>
-                      )}
-                    {!l.match && l.historySuggestion && (
-                      <span className="import-line__match">
-                        Parecido com “{l.historySuggestion.matchedDescription}” (
-                        {l.historySuggestion.categoryName})
-                      </span>
-                    )}
-                    {!l.match && l.aiSuggestion && (
-                      <span className="import-line__match">
-                        <strong>Sugestão da IA</strong>
-                        {l.aiSuggestion.categoryName
-                          ? ` · ${l.aiSuggestion.categoryName}`
-                          : l.aiSuggestion.suggestedNewCategory
-                            ? l.aiSuggestion.suggestedParentCategory
-                              ? ` · nova subcategoria “${l.aiSuggestion.suggestedParentCategory} › ${l.aiSuggestion.suggestedNewCategory}”`
-                              : ` · nova categoria “${l.aiSuggestion.suggestedNewCategory}”`
-                            : ''}
-                        {l.aiSuggestion.reason ? ` — ${l.aiSuggestion.reason}` : ''}
-                      </span>
-                    )}
-                  </span>
-                </label>
-                <span className={`num ${l.type === 'income' ? 'income' : 'expense'}`}>
-                  {money(l.type === 'income' ? l.amount : -l.amount, hidden)}
-                </span>
-                {l.selected && l.match && (
-                  <div className="import-line__cat">
-                    <button
-                      type="button"
-                      className="btn btn--ghost"
-                      onClick={() => update(i, { match: null })}
-                    >
-                      Não é o mesmo: lançar como novo
-                    </button>
-                  </div>
-                )}
-                {l.selected && !l.match && l.treatAsTransfer && !isCard && (
-                  <div className="import-line__cat stack">
-                    <SelectMenu
-                      compact
-                      ariaLabel={`Conta da transferência de ${l.description}`}
-                      title={
-                        l.classification?.kind === 'reserve_move'
-                          ? 'Escolher caixinha ou conta'
-                          : 'Escolher conta da transferência'
+                {f.label}
+              </button>
+            ))}
+          </div>
+          {visibleLines.length === 0 ? (
+            <p className="muted">Nenhum item neste filtro.</p>
+          ) : (
+            <ul className="import-lines">
+              {visibleLines.map(({ l, i }) => (
+                <li
+                  key={l.importKey}
+                  className={
+                    l.duplicate ||
+                    (l.beforeInitialDate && !extendStart) ||
+                    (isCard && l.invoicePayment)
+                      ? 'import-line import-line--dim'
+                      : 'import-line'
+                  }
+                >
+                  <label className="toggle import-line__check">
+                    <input
+                      type="checkbox"
+                      checked={l.selected}
+                      disabled={
+                        (l.beforeInitialDate && !extendStart) ||
+                        (isCard && l.invoicePayment) ||
+                        l.duplicate === 'exact'
                       }
-                      value={l.transferAccountId}
-                      onChange={(val) => update(i, { transferAccountId: val })}
-                      placeholder={
-                        l.classification?.kind === 'reserve_move'
-                          ? l.type === 'expense'
-                            ? 'Guardar em qual caixinha?'
-                            : 'Resgatar de qual caixinha?'
-                          : l.type === 'expense'
-                            ? 'Transferência para qual conta?'
-                            : 'Transferência de qual conta?'
-                      }
-                      options={[
-                        {
-                          value: '',
-                          label:
-                            l.classification?.kind === 'reserve_move'
-                              ? l.type === 'expense'
-                                ? 'Guardar em qual caixinha?'
-                                : 'Resgatar de qual caixinha?'
-                              : l.type === 'expense'
-                                ? 'Transferência para qual conta?'
-                                : 'Transferência de qual conta?',
-                        },
-                        ...otherAccounts.map((a) => ({
-                          value: a.id,
-                          label: a.name,
-                          group:
-                            a.parentAccountId === targetId
-                              ? 'Caixinhas desta conta'
-                              : 'Outras contas',
-                          ...(a.parentAccountId === targetId ? { badge: 'Caixinha' } : {}),
-                          ...(a.initialDate > l.date
-                            ? {
-                                subtitle: `Início ${formatDate(a.initialDate)} (será ajustado ao importar)`,
-                              }
-                            : {}),
-                        })),
-                      ]}
+                      aria-label={`Importar ${l.description}`}
+                      onChange={(e) => update(i, { selected: e.target.checked })}
                     />
-                    <div className="form-actions">
-                      {!l.transferAccountId && (
-                        <Link
-                          to={
-                            l.classification?.kind === 'reserve_move'
-                              ? `/contas/nova?mae=${targetId}`
-                              : '/contas/nova'
-                          }
-                          className="btn btn--ghost"
-                        >
-                          {l.classification?.kind === 'reserve_move'
-                            ? 'Nova caixinha'
-                            : 'Cadastrar conta'}
-                        </Link>
+                    <span>
+                      <strong>{l.description}</strong>
+                      <span className="muted">
+                        {formatDate(l.date)}
+                        {l.duplicate ? ` · ${DUP_TEXT[l.duplicate]}` : ''}
+                        {l.beforeInitialDate && !extendStart
+                          ? ' · antes do começo da conta no app'
+                          : ''}
+                        {l.invoicePayment
+                          ? isCard
+                            ? ' · pagamento da fatura (já sai da conta)'
+                            : ' · pagamento de fatura (fora dos relatórios)'
+                          : ''}
+                      </span>
+                      {l.match && !l.beforeInitialDate && (
+                        <span className="import-line__match">{matchText(l, hidden)}</span>
                       )}
+                      {!l.match &&
+                        l.classification &&
+                        l.classification.kind !== 'regular' &&
+                        l.classification.reason && (
+                          <span className="import-line__match">{l.classification.reason}</span>
+                        )}
+                      {!l.match && l.historySuggestion && (
+                        <span className="import-line__match">
+                          Parecido com “{l.historySuggestion.matchedDescription}” (
+                          {l.historySuggestion.categoryName})
+                        </span>
+                      )}
+                      {!l.match && l.aiSuggestion && (
+                        <span className="import-line__match">
+                          <strong>Sugestão da IA</strong>
+                          {l.aiSuggestion.categoryName
+                            ? ` · ${l.aiSuggestion.categoryName}`
+                            : l.aiSuggestion.suggestedNewCategory
+                              ? l.aiSuggestion.suggestedParentCategory
+                                ? ` · nova subcategoria “${l.aiSuggestion.suggestedParentCategory} › ${l.aiSuggestion.suggestedNewCategory}”`
+                                : ` · nova categoria “${l.aiSuggestion.suggestedNewCategory}”`
+                              : ''}
+                          {l.aiSuggestion.reason ? ` — ${l.aiSuggestion.reason}` : ''}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                  <span className={`num ${l.type === 'income' ? 'income' : 'expense'}`}>
+                    {money(l.type === 'income' ? l.amount : -l.amount, hidden)}
+                  </span>
+                  {l.selected && l.match && (
+                    <div className="import-line__cat">
                       <button
                         type="button"
                         className="btn btn--ghost"
-                        onClick={() => update(i, { treatAsTransfer: false, transferAccountId: '' })}
+                        onClick={() => update(i, { match: null })}
                       >
-                        Tratar como {l.type === 'expense' ? 'despesa' : 'receita'}
+                        Não é o mesmo: lançar como novo
                       </button>
                     </div>
-                  </div>
-                )}
-                {l.selected &&
-                  !l.match &&
-                  !l.treatAsTransfer &&
-                  !isCard &&
-                  l.invoicePayment &&
-                  (cards.data?.length ?? 0) > 0 && (
-                    <div className="import-line__cat stack">
-                      <label className="toggle">
-                        <input
-                          type="checkbox"
-                          checked={l.linkInvoice}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            const fallbackCard = cards.data?.[0];
-                            update(i, {
-                              linkInvoice: checked,
-                              invoiceCardId:
-                                l.invoiceCardId || (checked ? (fallbackCard?.id ?? '') : ''),
-                              invoiceRefMonth:
-                                l.invoiceRefMonth ||
-                                (checked ? (fallbackCard?.invoiceToPay.referenceMonth ?? '') : ''),
-                            });
-                          }}
-                        />
-                        <span>
-                          <strong>Dar baixa na fatura do cartão</strong>
-                          {l.linkInvoice && l.classification?.invoiceCandidate && (
-                            <span className="muted">
-                              {' '}
-                              (sugerido: {l.classification.invoiceCandidate.cardName} ·{' '}
-                              {monthLabel(l.classification.invoiceCandidate.referenceMonth)})
-                            </span>
-                          )}
-                        </span>
-                      </label>
-                      {l.linkInvoice && (
-                        <div className="field-row">
-                          <SelectMenu
-                            compact
-                            ariaLabel={`Cartão da fatura de ${l.description}`}
-                            value={l.invoiceCardId}
-                            onChange={(val) => {
-                              const nextCard = cards.data?.find((c) => c.id === val);
-                              update(i, {
-                                invoiceCardId: val,
-                                invoiceRefMonth:
-                                  nextCard?.invoiceToPay.referenceMonth ?? l.invoiceRefMonth,
-                              });
-                            }}
-                            placeholder="Escolha o cartão"
-                            options={[
-                              { value: '', label: 'Escolha o cartão' },
-                              ...(cards.data ?? []).map((c) => ({
-                                value: c.id,
-                                label: c.name,
-                              })),
-                            ]}
-                          />
-                          <input
-                            type="month"
-                            className="input"
-                            aria-label={`Mês da fatura de ${l.description}`}
-                            value={l.invoiceRefMonth}
-                            onChange={(e) => update(i, { invoiceRefMonth: e.target.value })}
-                          />
-                        </div>
-                      )}
-                    </div>
                   )}
-                {l.selected && !l.match && isCard && l.classification?.shiftedPlan && (
-                  <div className="import-line__cat stack">
-                    <label className="toggle">
-                      <input
-                        type="checkbox"
-                        checked={l.installmentAction === 'replan'}
-                        onChange={(e) =>
-                          update(i, {
-                            installmentAction: e.target.checked ? 'replan' : 'none',
-                          })
-                        }
-                      />
-                      <span>
-                        <strong>
-                          Corrigir posição do parcelamento &ldquo;
-                          {l.classification.shiftedPlan.planDescription}&rdquo;
-                        </strong>
-                        <span className="muted">
-                          {' '}
-                          (mover parcela {l.classification.shiftedPlan.number} de{' '}
-                          {monthLabel(l.classification.shiftedPlan.fromMonth)} para{' '}
-                          {monthLabel(month)})
-                        </span>
-                      </span>
-                    </label>
-                  </div>
-                )}
-                {l.selected &&
-                  !l.match &&
-                  isCard &&
-                  !l.classification?.shiftedPlan &&
-                  l.classification?.installment && (
+                  {l.selected && !l.match && l.treatAsTransfer && !isCard && (
                     <div className="import-line__cat stack">
-                      <label className="toggle">
-                        <input
-                          type="checkbox"
-                          checked={l.installmentAction === 'create'}
-                          onChange={(e) =>
-                            update(i, {
-                              installmentAction: e.target.checked ? 'create' : 'none',
-                            })
-                          }
-                        />
-                        <span>
-                          <strong>
-                            Criar parcelamento: {l.classification.installment.current} de{' '}
-                            {l.classification.installment.total} em {monthLabel(month)}
-                          </strong>
-                          <span className="muted">
-                            {' '}
-                            ({money(l.amount, hidden)} cada · “
-                            {l.classification.installment.cleanDescription}”)
-                          </span>
-                        </span>
-                      </label>
-                    </div>
-                  )}
-                {l.selected &&
-                  !l.match &&
-                  (!l.treatAsTransfer || isCard) &&
-                  !l.linkInvoice &&
-                  l.installmentAction !== 'replan' && (
-                    <div className="import-line__cat">
-                      {!l.chosenCategory &&
-                        !l.specialKind &&
-                        l.aiSuggestion?.suggestedNewCategory &&
-                        (() => {
-                          const suggestedName = l.aiSuggestion.suggestedNewCategory;
-                          const suggestedParentName =
-                            l.aiSuggestion.suggestedParentCategory ?? null;
-                          const suggestedParentId = findParentIdByName(l.type, suggestedParentName);
-                          const isSub = Boolean(suggestedParentId && suggestedParentName);
-                          return (
-                            <button
-                              type="button"
-                              className="btn btn--ghost import-suggest-cat-btn"
-                              disabled={categoryMutations.create.isPending}
-                              onClick={() =>
-                                void createAndSelectCategory(
-                                  i,
-                                  suggestedName,
-                                  l.type,
-                                  suggestedParentId || null,
-                                )
-                              }
-                            >
-                              <Sparkles size={14} aria-hidden="true" />
-                              {isSub
-                                ? `Criar subcategoria “${suggestedParentName} › ${suggestedName}”`
-                                : `Criar categoria “${suggestedName}”`}
-                            </button>
-                          );
-                        })()}
                       <SelectMenu
                         compact
-                        searchable
-                        ariaLabel={`Categoria de ${l.description}`}
-                        title="Categoria"
-                        value={l.chosenCategory}
-                        onChange={(val) => {
-                          if (val === '__new__') {
-                            setCreatingCatRow(i);
-                            setNewCatName(l.aiSuggestion?.suggestedNewCategory ?? '');
-                            setNewCatParentId(
-                              findParentIdByName(l.type, l.aiSuggestion?.suggestedParentCategory),
-                            );
-                            return;
-                          }
-                          update(i, { chosenCategory: val, saveRule: false });
-                        }}
+                        ariaLabel={`Conta da transferência de ${l.description}`}
+                        title={
+                          l.classification?.kind === 'reserve_move'
+                            ? 'Escolher caixinha ou conta'
+                            : 'Escolher conta da transferência'
+                        }
+                        value={l.transferAccountId}
+                        onChange={(val) => update(i, { transferAccountId: val })}
+                        placeholder={
+                          l.classification?.kind === 'reserve_move'
+                            ? l.type === 'expense'
+                              ? 'Guardar em qual caixinha?'
+                              : 'Resgatar de qual caixinha?'
+                            : l.type === 'expense'
+                              ? 'Transferência para qual conta?'
+                              : 'Transferência de qual conta?'
+                        }
                         options={[
-                          ...(!isCard && l.invoicePayment && l.categoryId
-                            ? [{ value: l.categoryId, label: 'Pagamento de fatura (técnica)' }]
-                            : []),
-                          { value: '', label: 'Sem categoria' },
-                          ...groupedOptionsFor(l.type).map((c) => ({
-                            value: c.id,
-                            label: c.label,
-                            indent: c.indent,
-                            ...(c.indent && c.group ? { subtitle: c.group } : {}),
+                          {
+                            value: '',
+                            label:
+                              l.classification?.kind === 'reserve_move'
+                                ? l.type === 'expense'
+                                  ? 'Guardar em qual caixinha?'
+                                  : 'Resgatar de qual caixinha?'
+                                : l.type === 'expense'
+                                  ? 'Transferência para qual conta?'
+                                  : 'Transferência de qual conta?',
+                          },
+                          ...otherAccounts.map((a) => ({
+                            value: a.id,
+                            label: a.name,
+                            group:
+                              a.parentAccountId === targetId
+                                ? 'Caixinhas desta conta'
+                                : 'Outras contas',
+                            ...(a.parentAccountId === targetId ? { badge: 'Caixinha' } : {}),
+                            ...(a.initialDate > l.date
+                              ? {
+                                  subtitle: `Início ${formatDate(a.initialDate)} (será ajustado ao importar)`,
+                                }
+                              : {}),
                           })),
-                          ...(!l.invoicePayment
-                            ? [{ value: '__new__', label: '+ Criar nova categoria…', accent: true }]
-                            : []),
                         ]}
                       />
-                      {creatingCatRow === i && (
+                      <div className="form-actions">
+                        {!l.transferAccountId &&
+                          (l.classification?.kind === 'reserve_move' ? (
+                            <button
+                              type="button"
+                              className="btn btn--ghost"
+                              onClick={() => {
+                                setCreatingPocketRow(i);
+                                setNewPocketName('');
+                              }}
+                            >
+                              <Plus size={14} aria-hidden="true" />
+                              Nova caixinha
+                            </button>
+                          ) : (
+                            <Link to="/contas/nova" className="btn btn--ghost">
+                              Cadastrar conta
+                            </Link>
+                          ))}
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          onClick={() => {
+                            if (creatingPocketRow === i) {
+                              setCreatingPocketRow(null);
+                              setNewPocketName('');
+                            }
+                            update(i, { treatAsTransfer: false, transferAccountId: '' });
+                          }}
+                        >
+                          Tratar como {l.type === 'expense' ? 'despesa' : 'receita'}
+                        </button>
+                      </div>
+                      {creatingPocketRow === i && (
                         <div className="import-new-cat">
-                          <SelectMenu
-                            compact
-                            ariaLabel="Categoria principal (opcional)"
-                            value={newCatParentId}
-                            onChange={(val) => setNewCatParentId(val)}
-                            options={[
-                              { value: '', label: 'Categoria principal (sem pai)' },
-                              ...topLevelFor(l.type).map((p) => ({
-                                value: p.id,
-                                label: p.name,
-                                subtitle: `Subcategoria de ${p.name}`,
-                              })),
-                            ]}
-                          />
                           <input
                             type="text"
                             className="input"
-                            placeholder={
-                              newCatParentId
-                                ? 'Nome da nova subcategoria'
-                                : 'Nome da nova categoria'
-                            }
-                            maxLength={40}
-                            value={newCatName}
-                            onChange={(e) => setNewCatName(e.target.value)}
+                            placeholder="Nome da caixinha (ex.: Reserva)"
+                            maxLength={60}
+                            value={newPocketName}
+                            onChange={(e) => setNewPocketName(e.target.value)}
                           />
                           <button
                             type="button"
                             className="btn btn--primary"
-                            disabled={categoryMutations.create.isPending || !newCatName.trim()}
-                            onClick={() =>
-                              void createAndSelectCategory(
-                                i,
-                                newCatName,
-                                l.type,
-                                newCatParentId || null,
-                              )
-                            }
+                            disabled={createAccount.isPending || !newPocketName.trim()}
+                            onClick={() => void createAndSelectPocket(i, l.date, newPocketName)}
                           >
                             <Plus size={14} aria-hidden="true" />
-                            Criar
+                            {createAccount.isPending ? 'Criando…' : 'Criar caixinha'}
                           </button>
                           <button
                             type="button"
                             className="btn btn--ghost"
                             onClick={() => {
-                              setCreatingCatRow(null);
-                              setNewCatName('');
-                              setNewCatParentId('');
+                              setCreatingPocketRow(null);
+                              setNewPocketName('');
                             }}
                           >
                             Cancelar
                           </button>
                         </div>
                       )}
-                      {l.chosenCategory !== '' &&
-                        suggestRulePattern(l.description).length >= 2 &&
-                        (l.chosenCategory !== (l.categoryId ?? '') ||
-                          Boolean(l.historySuggestion)) && (
-                          <label className="toggle">
-                            <input
-                              type="checkbox"
-                              checked={l.saveRule}
-                              onChange={(e) => update(i, { saveRule: e.target.checked })}
-                            />
-                            <span className="muted">
-                              {l.historySuggestion?.suggestRule &&
-                              l.chosenCategory === l.historySuggestion.categoryId
-                                ? `Você já usou esta categoria ${l.historySuggestion.matchCount}x — lembrar para “${suggestRulePattern(l.description)}”`
-                                : `Lembrar para “${suggestRulePattern(l.description)}”`}
-                            </span>
-                          </label>
-                        )}
-                      {!isCard && !l.invoicePayment && (
-                        <div className="field">
-                          <SelectMenu
-                            compact
-                            ariaLabel={`Natureza de ${l.description}`}
-                            title="Natureza do lançamento"
-                            value={l.specialKind}
-                            onChange={(val) => {
-                              const next = val as Line['specialKind'];
-                              update(i, {
-                                specialKind: next,
-                                saveRule: false,
-                                ...(next ? { chosenCategory: '' } : {}),
-                                ...(next !== 'reimbursement'
-                                  ? { reimbursesTransactionId: '' }
-                                  : {}),
-                              });
-                            }}
-                            options={[
-                              {
-                                value: '',
-                                label: l.type === 'income' ? 'Receita comum' : 'Despesa comum',
-                              },
-                              ...(l.type === 'income'
-                                ? [
-                                    {
-                                      value: 'reimbursement',
-                                      label: 'Reembolso',
-                                      subtitle: 'Abate da despesa original',
-                                    },
-                                  ]
-                                : []),
-                              {
-                                value: 'third_party',
-                                label: 'Valor de terceiro',
-                                subtitle: 'Dinheiro em trânsito (não conta no resultado)',
-                              },
-                              ...(l.type === 'expense'
-                                ? [
-                                    {
-                                      value: 'loan_given',
-                                      label: 'Empréstimo concedido',
-                                      subtitle: 'Valor a receber de alguém',
-                                    },
-                                  ]
-                                : []),
-                              ...(l.type === 'income'
-                                ? [
-                                    {
-                                      value: 'loan_received',
-                                      label: 'Empréstimo recebido',
-                                      subtitle: 'Obrigação a pagar depois',
-                                    },
-                                  ]
-                                : []),
-                            ]}
-                          />
-                          {l.specialKind === 'reimbursement' &&
-                            (() => {
-                              const opts = reimbursementOptionsFor(l);
-                              if (opts.length <= 1) return null;
-                              return (
-                                <SelectMenu
-                                  compact
-                                  searchable
-                                  ariaLabel={`Despesa reembolsada por ${l.description}`}
-                                  title="Vincular à despesa reembolsada"
-                                  searchPlaceholder="Buscar despesa ou valor…"
-                                  placeholder="Vincular à despesa (opcional)"
-                                  value={l.reimbursesTransactionId}
-                                  onChange={(val) => update(i, { reimbursesTransactionId: val })}
-                                  options={opts}
-                                />
-                              );
-                            })()}
-                        </div>
-                      )}
-                      {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn--ghost"
-                          onClick={() =>
-                            update(i, {
-                              treatAsTransfer: true,
-                              transferAccountId:
-                                l.classification?.targetAccountId ?? otherAccounts[0]?.id ?? '',
-                              saveRule: false,
-                            })
-                          }
-                        >
-                          É transferência entre minhas contas
-                        </button>
-                      )}
                     </div>
                   )}
-              </li>
-            ))}
-          </ul>
+                  {l.selected &&
+                    !l.match &&
+                    !l.treatAsTransfer &&
+                    !isCard &&
+                    l.invoicePayment &&
+                    (cards.data?.length ?? 0) > 0 && (
+                      <div className="import-line__cat stack">
+                        <label className="toggle">
+                          <input
+                            type="checkbox"
+                            checked={l.linkInvoice}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              const fallbackCard = cards.data?.[0];
+                              update(i, {
+                                linkInvoice: checked,
+                                invoiceCardId:
+                                  l.invoiceCardId || (checked ? (fallbackCard?.id ?? '') : ''),
+                                invoiceRefMonth:
+                                  l.invoiceRefMonth ||
+                                  (checked
+                                    ? (fallbackCard?.invoiceToPay.referenceMonth ?? '')
+                                    : ''),
+                              });
+                            }}
+                          />
+                          <span>
+                            <strong>Dar baixa na fatura do cartão</strong>
+                            {l.linkInvoice && l.classification?.invoiceCandidate && (
+                              <span className="muted">
+                                {' '}
+                                (sugerido: {l.classification.invoiceCandidate.cardName} ·{' '}
+                                {monthLabel(l.classification.invoiceCandidate.referenceMonth)})
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                        {l.linkInvoice && (
+                          <div className="field-row">
+                            <SelectMenu
+                              compact
+                              ariaLabel={`Cartão da fatura de ${l.description}`}
+                              value={l.invoiceCardId}
+                              onChange={(val) => {
+                                const nextCard = cards.data?.find((c) => c.id === val);
+                                update(i, {
+                                  invoiceCardId: val,
+                                  invoiceRefMonth:
+                                    nextCard?.invoiceToPay.referenceMonth ?? l.invoiceRefMonth,
+                                });
+                              }}
+                              placeholder="Escolha o cartão"
+                              options={[
+                                { value: '', label: 'Escolha o cartão' },
+                                ...(cards.data ?? []).map((c) => ({
+                                  value: c.id,
+                                  label: c.name,
+                                })),
+                              ]}
+                            />
+                            <input
+                              type="month"
+                              className="input"
+                              aria-label={`Mês da fatura de ${l.description}`}
+                              value={l.invoiceRefMonth}
+                              onChange={(e) => update(i, { invoiceRefMonth: e.target.value })}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  {l.selected && !l.match && isCard && l.classification?.shiftedPlan && (
+                    <div className="import-line__cat stack">
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          checked={l.installmentAction === 'replan'}
+                          onChange={(e) =>
+                            update(i, {
+                              installmentAction: e.target.checked ? 'replan' : 'none',
+                            })
+                          }
+                        />
+                        <span>
+                          <strong>
+                            Corrigir posição do parcelamento &ldquo;
+                            {l.classification.shiftedPlan.planDescription}&rdquo;
+                          </strong>
+                          <span className="muted">
+                            {' '}
+                            (mover parcela {l.classification.shiftedPlan.number} de{' '}
+                            {monthLabel(l.classification.shiftedPlan.fromMonth)} para{' '}
+                            {monthLabel(month)})
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
+                  {l.selected &&
+                    !l.match &&
+                    isCard &&
+                    !l.classification?.shiftedPlan &&
+                    l.classification?.installment && (
+                      <div className="import-line__cat stack">
+                        <label className="toggle">
+                          <input
+                            type="checkbox"
+                            checked={l.installmentAction === 'create'}
+                            onChange={(e) =>
+                              update(i, {
+                                installmentAction: e.target.checked ? 'create' : 'none',
+                              })
+                            }
+                          />
+                          <span>
+                            <strong>
+                              Criar parcelamento: {l.classification.installment.current} de{' '}
+                              {l.classification.installment.total} em {monthLabel(month)}
+                            </strong>
+                            <span className="muted">
+                              {' '}
+                              ({money(l.amount, hidden)} cada · “
+                              {l.classification.installment.cleanDescription}”)
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                  {l.selected &&
+                    !l.match &&
+                    (!l.treatAsTransfer || isCard) &&
+                    !l.linkInvoice &&
+                    l.installmentAction !== 'replan' && (
+                      <div className="import-line__cat">
+                        {l.specialKind ? (
+                          <span className="muted">
+                            Categoria técnica aplicada automaticamente para esta natureza.
+                          </span>
+                        ) : (
+                          <>
+                            {!l.chosenCategory &&
+                              l.aiSuggestion?.suggestedNewCategory &&
+                              (() => {
+                                const suggestedName = l.aiSuggestion.suggestedNewCategory;
+                                const suggestedParentName =
+                                  l.aiSuggestion.suggestedParentCategory ?? null;
+                                const suggestedParentId = findParentIdByName(
+                                  l.type,
+                                  suggestedParentName,
+                                );
+                                const isSub = Boolean(suggestedParentId && suggestedParentName);
+                                return (
+                                  <button
+                                    type="button"
+                                    className="btn btn--ghost import-suggest-cat-btn"
+                                    disabled={categoryMutations.create.isPending}
+                                    onClick={() =>
+                                      void createAndSelectCategory(
+                                        i,
+                                        suggestedName,
+                                        l.type,
+                                        suggestedParentId || null,
+                                      )
+                                    }
+                                  >
+                                    <Sparkles size={14} aria-hidden="true" />
+                                    {isSub
+                                      ? `Criar subcategoria “${suggestedParentName} › ${suggestedName}”`
+                                      : `Criar categoria “${suggestedName}”`}
+                                  </button>
+                                );
+                              })()}
+                            <SelectMenu
+                              compact
+                              searchable
+                              ariaLabel={`Categoria de ${l.description}`}
+                              title="Categoria"
+                              value={l.chosenCategory}
+                              onChange={(val) => {
+                                if (val === '__new__') {
+                                  setCreatingCatRow(i);
+                                  setNewCatName(l.aiSuggestion?.suggestedNewCategory ?? '');
+                                  setNewCatParentId(
+                                    findParentIdByName(
+                                      l.type,
+                                      l.aiSuggestion?.suggestedParentCategory,
+                                    ),
+                                  );
+                                  return;
+                                }
+                                update(i, { chosenCategory: val, saveRule: false });
+                              }}
+                              options={[
+                                ...(!isCard && l.invoicePayment && l.categoryId
+                                  ? [
+                                      {
+                                        value: l.categoryId,
+                                        label: 'Pagamento de fatura (técnica)',
+                                      },
+                                    ]
+                                  : []),
+                                { value: '', label: 'Sem categoria' },
+                                ...groupedOptionsFor(l.type).map((c) => ({
+                                  value: c.id,
+                                  label: c.label,
+                                  indent: c.indent,
+                                  ...(c.indent && c.group ? { subtitle: c.group } : {}),
+                                })),
+                                ...(!l.invoicePayment
+                                  ? [
+                                      {
+                                        value: '__new__',
+                                        label: '+ Criar nova categoria…',
+                                        accent: true,
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                            {creatingCatRow === i && (
+                              <div className="import-new-cat">
+                                <SelectMenu
+                                  compact
+                                  ariaLabel="Categoria principal (opcional)"
+                                  value={newCatParentId}
+                                  onChange={(val) => setNewCatParentId(val)}
+                                  options={[
+                                    { value: '', label: 'Categoria principal (sem pai)' },
+                                    ...topLevelFor(l.type).map((p) => ({
+                                      value: p.id,
+                                      label: p.name,
+                                      subtitle: `Subcategoria de ${p.name}`,
+                                    })),
+                                  ]}
+                                />
+                                <input
+                                  type="text"
+                                  className="input"
+                                  placeholder={
+                                    newCatParentId
+                                      ? 'Nome da nova subcategoria'
+                                      : 'Nome da nova categoria'
+                                  }
+                                  maxLength={40}
+                                  value={newCatName}
+                                  onChange={(e) => setNewCatName(e.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn--primary"
+                                  disabled={
+                                    categoryMutations.create.isPending || !newCatName.trim()
+                                  }
+                                  onClick={() =>
+                                    void createAndSelectCategory(
+                                      i,
+                                      newCatName,
+                                      l.type,
+                                      newCatParentId || null,
+                                    )
+                                  }
+                                >
+                                  <Plus size={14} aria-hidden="true" />
+                                  Criar
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost"
+                                  onClick={() => {
+                                    setCreatingCatRow(null);
+                                    setNewCatName('');
+                                    setNewCatParentId('');
+                                  }}
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            )}
+                            {l.chosenCategory !== '' &&
+                              suggestRulePattern(l.description).length >= 2 &&
+                              (l.chosenCategory !== (l.categoryId ?? '') ||
+                                Boolean(l.historySuggestion)) && (
+                                <label className="toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={l.saveRule}
+                                    onChange={(e) => update(i, { saveRule: e.target.checked })}
+                                  />
+                                  <span className="muted">
+                                    {l.historySuggestion?.suggestRule &&
+                                    l.chosenCategory === l.historySuggestion.categoryId
+                                      ? `Você já usou esta categoria ${l.historySuggestion.matchCount}x — lembrar para “${suggestRulePattern(l.description)}”`
+                                      : `Lembrar para “${suggestRulePattern(l.description)}”`}
+                                  </span>
+                                </label>
+                              )}
+                          </>
+                        )}
+                        {!isCard && !l.invoicePayment && (
+                          <div className="field">
+                            <SelectMenu
+                              compact
+                              ariaLabel={`Natureza de ${l.description}`}
+                              title="Natureza do lançamento"
+                              value={l.specialKind}
+                              onChange={(val) => {
+                                const next = val as Line['specialKind'];
+                                update(i, {
+                                  specialKind: next,
+                                  saveRule: false,
+                                  ...(next ? { chosenCategory: '' } : {}),
+                                  ...(next !== 'reimbursement'
+                                    ? { reimbursesTransactionId: '' }
+                                    : {}),
+                                });
+                              }}
+                              options={[
+                                {
+                                  value: '',
+                                  label: l.type === 'income' ? 'Receita comum' : 'Despesa comum',
+                                },
+                                ...(l.type === 'income'
+                                  ? [
+                                      {
+                                        value: 'reimbursement',
+                                        label: 'Reembolso',
+                                        subtitle: 'Abate da despesa original',
+                                      },
+                                    ]
+                                  : []),
+                                {
+                                  value: 'third_party',
+                                  label: 'Valor de terceiro',
+                                  subtitle: 'Dinheiro em trânsito (não conta no resultado)',
+                                },
+                                ...(l.type === 'expense'
+                                  ? [
+                                      {
+                                        value: 'loan_given',
+                                        label: 'Empréstimo concedido',
+                                        subtitle: 'Valor a receber de alguém',
+                                      },
+                                    ]
+                                  : []),
+                                ...(l.type === 'income'
+                                  ? [
+                                      {
+                                        value: 'loan_received',
+                                        label: 'Empréstimo recebido',
+                                        subtitle: 'Obrigação a pagar depois',
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                            {l.specialKind === 'reimbursement' &&
+                              (() => {
+                                const opts = reimbursementOptionsFor(l);
+                                if (opts.length <= 1) return null;
+                                return (
+                                  <SelectMenu
+                                    compact
+                                    searchable
+                                    ariaLabel={`Despesa reembolsada por ${l.description}`}
+                                    title="Vincular à despesa reembolsada"
+                                    searchPlaceholder="Buscar despesa ou valor…"
+                                    placeholder="Vincular à despesa (opcional)"
+                                    value={l.reimbursesTransactionId}
+                                    onChange={(val) => update(i, { reimbursesTransactionId: val })}
+                                    options={opts}
+                                  />
+                                );
+                              })()}
+                          </div>
+                        )}
+                        {!isCard && !l.invoicePayment && otherAccounts.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost"
+                            onClick={() =>
+                              update(i, {
+                                treatAsTransfer: true,
+                                transferAccountId:
+                                  l.classification?.targetAccountId ?? otherAccounts[0]?.id ?? '',
+                                saveRule: false,
+                              })
+                            }
+                          >
+                            É transferência entre minhas contas
+                          </button>
+                        )}
+                      </div>
+                    )}
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="stack">
             {earlierCounterparts.length > 0 && (
               <div className="alert stack" role="status">

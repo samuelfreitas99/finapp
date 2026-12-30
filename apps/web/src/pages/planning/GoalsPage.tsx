@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { formatDate, money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
@@ -158,6 +159,7 @@ function GoalCard({
                     type="button"
                     className="icon-btn"
                     aria-label="Desfazer este movimento"
+                    disabled={undoDeposit.isPending}
                     onClick={() => undoDeposit.mutate({ goalId: goal.id, depositId: d.id })}
                   >
                     <Undo2 size={18} aria-hidden="true" />
@@ -188,6 +190,7 @@ export function GoalsPage() {
   const items = all.filter((g) => !g.archived);
   const archived = all.filter((g) => g.archived);
   const error = create.error ?? update.error ?? deposit.error ?? remove.error;
+  const mutating = create.isPending || update.isPending || remove.isPending;
 
   const edit = (g: Goal) =>
     setDraft({
@@ -249,6 +252,11 @@ export function GoalsPage() {
           ) : undefined
         }
       />
+      {goals.isError && (
+        <p className="alert alert--error" role="alert">
+          {errorText(goals.error)}
+        </p>
+      )}
       {error && (
         <p className="alert alert--error" role="alert">
           {errorText(error)}
@@ -290,12 +298,11 @@ export function GoalsPage() {
           </div>
           <div className="field">
             <label htmlFor="g-account">Conta ou caixinha vinculada (opcional)</label>
-            <select
+            <SelectMenu
               id="g-account"
-              className="input"
+              ariaLabel="Conta ou caixinha vinculada"
               value={draft.accountId}
-              onChange={(e) => {
-                const nextAcc = e.target.value;
+              onChange={(nextAcc) => {
                 const chosen = (accounts.data ?? []).find((a) => a.id === nextAcc);
                 setDraft({
                   ...draft,
@@ -306,14 +313,15 @@ export function GoalsPage() {
                     : false,
                 });
               }}
-            >
-              <option value="">Nenhuma</option>
-              {(accounts.data ?? []).map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.parentAccountId ? `↳ ${a.name} (caixinha)` : a.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Nenhuma' },
+                ...(accounts.data ?? []).map((a) => ({
+                  value: a.id,
+                  label: a.name,
+                  ...(a.parentAccountId ? { badge: 'Caixinha' } : {}),
+                })),
+              ]}
+            />
             {draft.accountId ? (
               <label className="toggle" style={{ marginTop: 8 }}>
                 <input
@@ -353,9 +361,11 @@ export function GoalsPage() {
                 <button
                   type="button"
                   className="btn btn--danger"
-                  onClick={() =>
-                    remove.mutate(draft.id as string, { onSuccess: () => done('Meta removida.') })
-                  }
+                  disabled={mutating}
+                  onClick={() => {
+                    if (!window.confirm(`Remover a meta "${draft.name}"?`)) return;
+                    remove.mutate(draft.id as string, { onSuccess: () => done('Meta removida.') });
+                  }}
                 >
                   <Trash2 size={18} aria-hidden="true" />
                   Remover
@@ -363,6 +373,7 @@ export function GoalsPage() {
                 <button
                   type="button"
                   className="btn"
+                  disabled={mutating}
                   onClick={() =>
                     update.mutate(
                       {
@@ -384,9 +395,9 @@ export function GoalsPage() {
             <button
               type="submit"
               className="btn btn--primary"
-              disabled={!draft.name.trim() || draft.targetAmount <= 0}
+              disabled={mutating || !draft.name.trim() || draft.targetAmount <= 0}
             >
-              Salvar
+              {create.isPending || update.isPending ? 'Salvando…' : 'Salvar'}
             </button>
           </div>
         </form>
@@ -435,8 +446,12 @@ export function GoalsPage() {
             <button type="button" className="btn" onClick={() => setDep(null)}>
               Cancelar
             </button>
-            <button type="submit" className="btn btn--primary" disabled={dep.amount <= 0}>
-              Confirmar
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={deposit.isPending || dep.amount <= 0}
+            >
+              {deposit.isPending ? 'Salvando…' : 'Confirmar'}
             </button>
           </div>
         </form>

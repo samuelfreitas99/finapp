@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ListChecks, Plus, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { PageHeader } from '../components/PageHeader';
+import { SelectMenu } from '../components/SelectMenu';
 import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { errorText } from './transactions/EntryForm';
@@ -75,13 +76,14 @@ export function RemindersPage() {
   };
 
   const items = list.data ?? [];
+  const mutError = create.error ?? update.error ?? remove.error;
   return (
     <>
       <PageHeader title="Lembretes" back="/mais" />
       <form className="card card--pad form" onSubmit={submit}>
-        {create.isError && (
+        {mutError && (
           <p className="alert alert--error" role="alert">
-            {errorText(create.error)}
+            {errorText(mutError)}
           </p>
         )}
         <div className="field">
@@ -108,19 +110,17 @@ export function RemindersPage() {
           </div>
           <div className="field">
             <label htmlFor="r-repeat">Repetir</label>
-            <select
+            <SelectMenu
               id="r-repeat"
-              className="input"
+              ariaLabel="Repetir"
               value={repeat}
               disabled={!at}
-              onChange={(e) => setRepeat(e.target.value as ReminderRepeat)}
-            >
-              {(Object.keys(REPEAT_LABEL) as ReminderRepeat[]).map((r) => (
-                <option key={r} value={r}>
-                  {REPEAT_LABEL[r]}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setRepeat(val as ReminderRepeat)}
+              options={(Object.keys(REPEAT_LABEL) as ReminderRepeat[]).map((r) => ({
+                value: r,
+                label: REPEAT_LABEL[r],
+              }))}
+            />
           </div>
         </div>
         <button
@@ -134,6 +134,11 @@ export function RemindersPage() {
       </form>
 
       {list.isPending && <div className="skeleton" style={{ height: 200 }} />}
+      {list.isError && (
+        <p className="alert alert--error" role="alert">
+          {errorText(list.error)}
+        </p>
+      )}
       {list.isSuccess && items.length === 0 && (
         <section className="card empty">
           <ListChecks size={40} strokeWidth={1.5} aria-hidden="true" />
@@ -152,6 +157,7 @@ export function RemindersPage() {
                 <input
                   type="checkbox"
                   checked={r.done}
+                  disabled={update.isPending}
                   aria-label={r.done ? `Reabrir ${r.title}` : `Concluir ${r.title}`}
                   onChange={(e) =>
                     update.mutate(
@@ -180,7 +186,11 @@ export function RemindersPage() {
                 type="button"
                 className="icon-btn"
                 aria-label={`Apagar ${r.title}`}
-                onClick={() => remove.mutate(r.id)}
+                disabled={remove.isPending}
+                onClick={() => {
+                  if (!window.confirm(`Remover o lembrete "${r.title}"?`)) return;
+                  remove.mutate(r.id);
+                }}
               >
                 <Trash2 size={18} aria-hidden="true" />
               </button>
