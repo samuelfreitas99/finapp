@@ -150,6 +150,14 @@ export function meRoutes(app: FastifyInstance, db: Db, auth: Auth, throttle = ne
   app.post('/api/me/delete', { preHandler: requireUser }, async (request, reply) => {
     const user = currentUser(request);
     const body = deleteAccountBodySchema.parse(request.body ?? {});
+    const wait = throttle.waitSeconds(`delete:${user.id}`);
+    if (wait > 0) {
+      throw new ApiError(
+        429,
+        'too_many_attempts',
+        `Muitas tentativas. Tente de novo em ${wait} s.`,
+      );
+    }
     const ctx = await auth.$context;
     const account = await ctx.internalAdapter.findCredentialAccount(user.id);
     const ok =
@@ -159,14 +167,7 @@ export function meRoutes(app: FastifyInstance, db: Db, auth: Auth, throttle = ne
       throttle.fail(`delete:${user.id}`);
       throw badRequest('invalid_password', 'Senha incorreta.');
     }
-    const wait = throttle.waitSeconds(`delete:${user.id}`);
-    if (wait > 0) {
-      throw new ApiError(
-        429,
-        'too_many_attempts',
-        `Muitas tentativas. Tente de novo em ${wait} s.`,
-      );
-    }
+    throttle.success(`delete:${user.id}`);
     await deleteUserData(db, user.id);
     await ctx.internalAdapter.deleteUser(user.id);
     await ctx.internalAdapter.deleteUserSessions(user.id);

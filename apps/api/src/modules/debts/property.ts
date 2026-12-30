@@ -6,8 +6,9 @@ import {
   indexValueBodySchema,
   phaseValueBodySchema,
   spaceItemParamsSchema,
+  spaceParamsSchema,
 } from '@finapp/shared';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { syncIndexValues } from '../../jobs/indexes';
 import { debtEvents, debtInstallments, debtPhases, debts, indexValues } from '../../db/schema';
@@ -239,10 +240,17 @@ export function debtPropertyRoutes(
       if (!phase) throw notFound('Fase');
       if (phase.index === 'none')
         throw badRequest('no_index', 'Esta fase não tem índice de correção.');
-      const [value] = await tx
+      const indexRows = await tx
         .select()
         .from(indexValues)
-        .where(and(eq(indexValues.index, phase.index), eq(indexValues.month, month)));
+        .where(
+          and(
+            eq(indexValues.index, phase.index),
+            eq(indexValues.month, month),
+            or(eq(indexValues.spaceId, spaceId), isNull(indexValues.spaceId)),
+          ),
+        );
+      const value = indexRows.find((r) => r.spaceId === spaceId) ?? indexRows[0];
       if (!value) {
         throw badRequest(
           'index_value_missing',
@@ -303,35 +311,67 @@ export function debtPropertyRoutes(
   });
 }
 
-/** Índices mensais (globais): listar e cadastrar. @see RN 6.2 */
+/** Índices mensais: globais automáticos (BCB/IBGE) com override manual isolado por espaço. @see RN 6.2 */
 export function indexValueRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
-  app.get('/index-values', async () => {
-    const rows = await db.select().from(indexValues).orderBy(desc(indexValues.month)).limit(120);
-    return {
-      items: rows.map((r) => ({
+  app.get('/index-values', async (request) => {
+    const { spaceId } = spaceParamsSchema.parse(request.params);
+    const rows = await db
+      .select()
+      .from(indexValues)
+      .where(or(isNull(indexValues.spaceId), eq(indexValues.spaceId, spaceId)))
+      .orderBy(desc(indexValues.month))
+      .limit(240);
+    const merged = new Map<string, (typeof rows)[number]>();
+    for (const r of rows) {
+      const key = `${r.index}:${r.month}`;
+      const prev = merged.get(key);
+      // Override manual do espaço sempre prevalece sobre o valor global.
+      if (!prev || r.spaceId === spaceId) merged.set(key, r);
+    }
+    const items = [...merged.values()]
+      .sort((a, b) => b.month.localeCompare(a.month) || a.index.localeCompare(b.index))
+      .slice(0, 120)
+      .map((r) => ({
         index: r.index,
         month: r.month,
         value: r.value,
         source: r.source,
-      })),
-    };
+      }));
+    return { items };
   });
 
   app.post('/index-values', async (request, reply) => {
+    const { spaceId } = spaceParamsSchema.parse(request.params);
     const body = indexValueBodySchema.parse(request.body ?? {});
-    const [existing] = await db
+    const rows = await db
       .select()
       .from(indexValues)
-      .where(and(eq(indexValues.index, body.index), eq(indexValues.month, body.month)));
-    // Reenviar o mesmo valor automático não o transforma em manual.
-    if (!existing || existing.value !== body.value) {
-      await db
-        .insert(indexValues)
-        .values({ ...body, source: 'manual', createdBy: currentUser(request).id })
-        .onConflictDoUpdate({
-          target: [indexValues.index, indexValues.month],
-          set: { value: body.value, source: 'manual' },
-        });
+      .where(
+        and(
+          eq(indexValues.index, body.index),
+          eq(indexValues.month, body.month),
+          or(eq(indexValues.spaceId, spaceId), isNull(indexValues.spaceId)),
+        ),
+      );
+    const spaceExisting = rows.find((r) => r.spaceId === spaceId);
+    const globalExisting = rows.find((r) => r.spaceId === null);
+    // Reenviar o mesmo valor automático global não cria override manual.
+    if (spaceExisting) {
+      if (spaceExisting.value !== body.value) {
+        await db
+          .update(indexValues)
+          .set({ value: body.value, source: 'manual', createdBy: currentUser(request).id })
+          .where(eq(indexValues.id, spaceExisting.id));
+      }
+    } else if (!globalExisting || globalExisting.value !== body.value) {
+      await db.insert(indexValues).values({
+        spaceId,
+        index: body.index,
+        month: body.month,
+        value: body.value,
+        source: 'manual',
+        createdBy: currentUser(request).id,
+      });
     }
     return reply.code(201).send(body);
   });

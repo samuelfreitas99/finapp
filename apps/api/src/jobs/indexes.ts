@@ -11,7 +11,7 @@ import {
   type ISODate,
   type MonthlyIndex,
 } from '@finapp/core';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { Db } from '../db/client';
 import { indexValues } from '../db/schema';
 
@@ -113,11 +113,17 @@ export async function syncIndexValues(
       const [existing] = await db
         .select()
         .from(indexValues)
-        .where(and(eq(indexValues.index, index), eq(indexValues.month, row.month)));
+        .where(
+          and(
+            isNull(indexValues.spaceId),
+            eq(indexValues.index, index),
+            eq(indexValues.month, row.month),
+          ),
+        );
       if (!existing) {
         await db
           .insert(indexValues)
-          .values({ index, month: row.month, value: row.value, source: 'auto' })
+          .values({ spaceId: null, index, month: row.month, value: row.value, source: 'auto' })
           .onConflictDoNothing();
         result.saved[index]++;
       } else if (existing.source === 'auto' && existing.value !== row.value) {

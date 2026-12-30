@@ -113,4 +113,18 @@ describe.skipIf(!testDatabaseUrl)('PIN lock API (integration)', () => {
     expect(locked.statusCode).toBe(429);
     expect(locked.json().error.code).toBe('pin_locked');
   });
+
+  it('blocks account deletion brute-force before verifying password', async () => {
+    for (let i = 0; i < 5; i++) {
+      const r = await call('POST', '/api/me/delete', { password: 'errada', confirm: 'EXCLUIR' });
+      expect(r.statusCode).toBe(400);
+      expect(r.json().error.code).toBe('invalid_password');
+    }
+    const locked = await call('POST', '/api/me/delete', {
+      password: 'errada',
+      confirm: 'EXCLUIR',
+    });
+    expect(locked.statusCode).toBe(429);
+    expect(locked.json().error.code).toBe('too_many_attempts');
+  });
 });

@@ -77,7 +77,7 @@ import { findCategory, systemCategoryId } from '../categories/routes';
 import { recordLearnedMemory } from '../ai-memory/service';
 import { insertDebt, recordInstallmentPayment } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
-import { transferLegs } from '../transactions/service';
+import { assertContact, transferLegs } from '../transactions/service';
 
 const BODY_LIMIT = 5 * 1024 * 1024;
 /** Janela de busca de lançamentos existentes (o previsto pode estar até 10 dias longe). */
@@ -1729,6 +1729,9 @@ export function importRoutes(
             )
             .limit(1);
           if (existsKey) return false;
+          if (item.specialAction?.contactId) {
+            await assertContact(tx, spaceId, item.specialAction.contactId);
+          }
           const dueDate = addDays(item.date, 30);
           await insertDebt(
             tx,

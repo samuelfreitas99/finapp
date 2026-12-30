@@ -256,5 +256,39 @@ describe.skipIf(!testDatabaseUrl)(
         ).json().error.code,
       ).toBe('completion_confirmed');
     });
+
+    it('isolates manual index overrides per space', async () => {
+      const other = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/spaces',
+          headers: { cookie, origin: appUrl },
+          payload: { name: 'Outro' },
+        })
+      ).json().id as string;
+      expect(other).toBeTruthy();
+      const postA = await api('POST', '/index-values', {
+        index: 'ipca',
+        month: '2026-10',
+        value: 0.025,
+      });
+      expect(postA.statusCode).toBe(201);
+
+      const listA = (await api('GET', '/index-values')).json().items as {
+        index: string;
+        month: string;
+        value: number;
+      }[];
+      expect(listA.find((i) => i.index === 'ipca' && i.month === '2026-10')?.value).toBe(0.025);
+
+      const resB = await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${other}/index-values`,
+        headers: { cookie, origin: appUrl },
+      });
+      expect(resB.statusCode).toBe(200);
+      const listB = resB.json().items as { index: string; month: string; value: number }[];
+      expect(listB.find((i) => i.index === 'ipca' && i.month === '2026-10')).toBeUndefined();
+    });
   },
 );

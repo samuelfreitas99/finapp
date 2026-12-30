@@ -39,11 +39,13 @@ export function inviteRoutes(app: FastifyInstance, db: Db) {
     const body = createInviteBodySchema.parse(request.body ?? {});
     if (body.spaceId) {
       const role = await spaceRole(db, user.id, body.spaceId);
+      if (!role) throw notFound('Espaço');
       const [space] = await db
         .select({ type: spaces.type })
         .from(spaces)
-        .where(eq(spaces.id, body.spaceId));
-      if (space?.type !== 'shared') {
+        .where(and(eq(spaces.id, body.spaceId), isNull(spaces.deletedAt)));
+      if (!space) throw notFound('Espaço');
+      if (space.type !== 'shared') {
         return reply.code(400).send({
           error: {
             code: 'personal_space',

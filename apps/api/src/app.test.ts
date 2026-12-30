@@ -7,11 +7,15 @@ import { buildApp } from './app';
 import { loadConfig } from './config';
 
 describe('GET /api/health', () => {
-  it('returns ok', async () => {
+  it('returns ok with security headers', async () => {
     const app = buildApp();
     const res = await app.inject({ method: 'GET', url: '/api/health' });
     expect(res.statusCode).toBe(200);
     expect(healthResponseSchema.parse(res.json()).status).toBe('ok');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(res.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+    expect(String(res.headers['content-security-policy'])).toContain("script-src 'self'");
     await app.close();
   });
 });

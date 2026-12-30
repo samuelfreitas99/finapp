@@ -558,7 +558,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
     const status = body.status ?? current.status;
     const date = body.date ?? current.date;
     assertSettledDate(status, date);
-    if (body.categoryId) {
+    if (body.categoryId && !body.specialKind && !body.reimbursesTransactionId) {
       await categoryForEntry(
         tx,
         spaceId,
@@ -572,11 +572,38 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       const card = await findCard(tx, spaceId, current.cardId as string);
       invoiceId = (await ensureInvoice(tx, card, await invoiceMonthFor(tx, card, date), userId)).id;
     }
-    const { tagIds, ...fields } = body;
+    const { tagIds, specialKind, ...fields } = body;
+    let categoryOverride: string | null | undefined;
+    if (fields.reimbursesTransactionId) {
+      if (current.type !== 'income') {
+        throw badRequest('invalid_reimbursement', 'Reembolso precisa ser uma entrada (receita).');
+      }
+      const orig = await findTransaction(tx, spaceId, fields.reimbursesTransactionId);
+      if (orig.type !== 'expense' || orig.id === current.id) {
+        throw badRequest(
+          'invalid_reimbursement',
+          'O reembolso deve ser ligado a uma despesa diferente.',
+        );
+      }
+      categoryOverride = await systemCategoryId(tx, spaceId, 'reimbursement');
+    } else if (specialKind === 'reimbursement') {
+      categoryOverride = await systemCategoryId(tx, spaceId, 'reimbursement');
+    } else if (specialKind === 'third_party') {
+      categoryOverride = await systemCategoryId(tx, spaceId, 'third_party');
+    } else if (specialKind === null) {
+      categoryOverride = fields.categoryId ?? null;
+    }
+    if (fields.linkedTransactionId) {
+      const linked = await findTransaction(tx, spaceId, fields.linkedTransactionId);
+      if (linked.id === current.id) {
+        throw badRequest('invalid_link', 'Não é possível vincular um lançamento a ele mesmo.');
+      }
+    }
     const [row] = await tx
       .update(transactions)
       .set({
         ...fields,
+        ...(categoryOverride !== undefined ? { categoryId: categoryOverride } : {}),
         invoiceId,
         ...(body.status && body.status !== current.status
           ? { settledAt: body.status === 'settled' ? new Date() : null }

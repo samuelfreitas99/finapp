@@ -336,4 +336,87 @@ describe.skipIf(!testDatabaseUrl)('special financial movements (15.3)', () => {
     expect((await api('GET', `/transactions/${inc2.id}`)).json().categoryId).toBe(reimbCatId);
     expect((await api('GET', `/transactions/${exp.id}`)).json().categoryId).toBe(thirdPartyCatId);
   });
+
+  it('validates linked/reimbursed ids across spaces and supports specialKind on card items', async () => {
+    const otherSpace = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/spaces',
+        headers: { cookie, origin: appUrl },
+        payload: { name: 'Espaço Isolado' },
+      })
+    ).json().id as string;
+    expect(otherSpace).toBeTruthy();
+    const otherAcc = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${otherSpace}/accounts`,
+        headers: { cookie, origin: appUrl },
+        payload: {
+          name: 'Conta Outro',
+          type: 'checking',
+          initialBalance: 0,
+          initialDate: '2026-12-01',
+        },
+      })
+    ).json();
+    const otherExp = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${otherSpace}/transactions`,
+        headers: { cookie, origin: appUrl },
+        payload: {
+          type: 'expense',
+          status: 'settled',
+          amount: 4000,
+          date: '2026-12-05',
+          description: 'Despesa alheia',
+          accountId: otherAcc.id,
+        },
+      })
+    ).json();
+
+    const card = (
+      await api('POST', '/cards', {
+        name: 'Cartão Especial',
+        brand: 'visa',
+        limitAmount: 100000,
+        closingDay: 20,
+        dueDay: 28,
+      })
+    ).json();
+    const cardRefund = (
+      await api('POST', '/transactions', {
+        type: 'income',
+        amount: 4000,
+        date: '2026-12-10',
+        description: 'Estorno cartão',
+        cardId: card.id,
+      })
+    ).json();
+
+    // Reembolso apontando para transação de outro espaço deve falhar (404).
+    const crossReimb = await api('PATCH', `/transactions/${cardRefund.id}`, {
+      reimbursesTransactionId: otherExp.id,
+    });
+    expect(crossReimb.statusCode).toBe(404);
+
+    // Vínculo apontando para transação de outro espaço deve falhar (404).
+    const crossLink = await api('PATCH', `/transactions/${cardRefund.id}`, {
+      linkedTransactionId: otherExp.id,
+    });
+    expect(crossLink.statusCode).toBe(404);
+
+    // specialKind: 'third_party' em item de cartão deve aplicar a categoria técnica.
+    const markThird = await api('PATCH', `/transactions/${cardRefund.id}`, {
+      specialKind: 'third_party',
+    });
+    expect(markThird.statusCode).toBe(200);
+    const cats = (await api('GET', '/categories?includeSystem=true')).json().items as {
+      id: string;
+      systemKey: string | null;
+    }[];
+    const thirdPartyCatId = cats.find((c) => c.systemKey === 'third_party')?.id;
+    expect(markThird.json().categoryId).toBe(thirdPartyCatId);
+  });
 });

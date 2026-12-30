@@ -239,6 +239,13 @@
       "when": 1798548000000,
       "tag": "0033_ai_memories_and_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798591200000,
+      "tag": "0034_index_values_space_scope",
+      "breakpoints": true
     }
   ]
 }

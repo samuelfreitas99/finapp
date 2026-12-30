@@ -20,6 +20,7 @@ import {
   pgTable,
   text,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -196,7 +197,9 @@ export const debtEvents = pgTable(
 );
 
 /**
- * Valores mensais dos índices (INCC, IPCA, IGP-M), compartilhados por todos os espaços.
+ * Valores mensais dos índices (INCC, IPCA, IGP-M).
+ * `space_id IS NULL`: valor global automático (Banco Central/IBGE).
+ * `space_id` preenchido: override manual isolado do espaço (não afeta outros espaços).
  * `value` decimal do mês (0.0045 = 0,45%).
  * @see RN 6.2
  */
@@ -204,10 +207,11 @@ export const indexValues = pgTable(
   'index_values',
   {
     id: id(),
+    spaceId: uuid('space_id').references(() => spaces.id, { onDelete: 'cascade' }),
     index: text('index', { enum: DEBT_INDEXES }).notNull(),
     month: text('month').notNull(),
     value: numeric('value', { precision: 12, scale: 8, mode: 'number' }).notNull(),
-    /** `auto`: buscado no Banco Central/IBGE; `manual`: digitado (o automático não sobrescreve). */
+    /** `auto`: buscado no Banco Central/IBGE; `manual`: digitado (escopado por espaço). */
     source: text('source', { enum: ['manual', 'auto'] })
       .notNull()
       .default('manual'),
@@ -215,7 +219,12 @@ export const indexValues = pgTable(
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   },
   (t) => [
-    unique('index_values_index_month_uq').on(t.index, t.month),
+    uniqueIndex('index_values_global_uq')
+      .on(t.index, t.month)
+      .where(sql`${t.spaceId} is null`),
+    uniqueIndex('index_values_space_uq')
+      .on(t.spaceId, t.index, t.month)
+      .where(sql`${t.spaceId} is not null`),
     check('index_values_index_check', sql`${t.index} in ('incc', 'ipca', 'igpm')`),
     check('index_values_month_check', sql`${t.month} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
     check('index_values_source_check', sql`${t.source} in ('manual', 'auto')`),
