@@ -4,7 +4,6 @@ import {
   CalendarCheck,
   CreditCard,
   Landmark,
-  MessageSquare,
   Plus,
   Sparkles,
   TrendingDown,
@@ -125,12 +124,12 @@ export function HomePage() {
         </div>
       </section>
 
-      <section className="home-shortcuts" aria-label="Ferramentas inteligentes">
-        <Link to="/assistente" className="home-shortcut home-shortcut--featured">
+      <section className="home-shortcuts" aria-label="Atalhos rápidos">
+        <Link to="/compromissos" className="home-shortcut home-shortcut--featured">
           <span className="home-shortcut__head">
-            <MessageSquare size={18} aria-hidden="true" /> Assistente financeiro
+            <CalendarCheck size={18} aria-hidden="true" /> Compromissos do mês
           </span>
-          <span className="home-shortcut__hint">Pergunte sobre gastos, faturas e previsões</span>
+          <span className="home-shortcut__hint">Faturas, carnês, dívidas e fixas</span>
         </Link>
         <Link to="/analises" className="home-shortcut">
           <span className="home-shortcut__head">

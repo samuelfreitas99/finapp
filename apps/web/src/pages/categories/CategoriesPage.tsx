@@ -204,7 +204,7 @@ export function CategoriesPage() {
               })}
             </div>
           </fieldset>
-          <div className="form__actions">
+          <div className="form-actions">
             {editing && (
               <>
                 <button

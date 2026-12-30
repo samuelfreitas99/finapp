@@ -217,7 +217,7 @@ function InvoiceCatchUpItem({
               />
             </div>
           )}
-          <label className="check" htmlFor={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}>
+          <label className="toggle" htmlFor={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}>
             <input
               id={`pay-hist-${inv.cardId}-${inv.referenceMonth}`}
               type="checkbox"

@@ -101,7 +101,7 @@ export const keys = {
   transactions: (spaceId: string) => ['transactions', spaceId] as const,
 };
 
-/** Depois de mexer em lançamentos ou contas, saldos e listas mudam juntos. */
+/** Depois de mexer em lançamentos, contas, faturas ou dívidas, atualiza todas as visões do espaço. */
 function useInvalidateMoney() {
   const qc = useQueryClient();
   const spaceId = useSpaceId();
@@ -109,7 +109,17 @@ function useInvalidateMoney() {
     Promise.all([
       qc.invalidateQueries({ queryKey: keys.accounts(spaceId) }),
       qc.invalidateQueries({ queryKey: keys.transactions(spaceId) }),
+      qc.invalidateQueries({ queryKey: cardKeys.all(spaceId) }),
+      qc.invalidateQueries({ queryKey: cardKeys.plans(spaceId) }),
+      qc.invalidateQueries({ queryKey: debtKeys(spaceId) }),
+      qc.invalidateQueries({ queryKey: ['budgets', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['reports', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['commitments', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['goals', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['insights', spaceId] }),
       qc.invalidateQueries({ queryKey: ['catch-up', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['couple', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['consolidated'] }),
     ]);
 }
 
@@ -309,20 +319,13 @@ export function useSettleTransaction() {
 export function useBatchTransactions() {
   const spaceId = useSpaceId();
   const invalidateMoney = useInvalidateMoney();
-  const invalidateCards = useInvalidateCards();
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: BatchTransactionsBody) =>
       api<{ affected: number }>(spacePath(spaceId, '/transactions/batch'), {
         method: 'POST',
         body,
       }),
-    onSuccess: () =>
-      Promise.all([
-        invalidateMoney(),
-        invalidateCards(),
-        qc.invalidateQueries({ queryKey: debtKeys(spaceId) }),
-      ]),
+    onSuccess: invalidateMoney,
   });
 }
 
@@ -339,17 +342,9 @@ export const cardKeys = {
   plans: (spaceId: string) => ['installment-plans', spaceId] as const,
 };
 
-/** Mexer em cartão, fatura ou parcelamento muda saldos, listas e limites. */
+/** Mexer em cartão, fatura ou parcelamento muda saldos, listas, limites e relatórios. */
 function useInvalidateCards() {
-  const qc = useQueryClient();
-  const spaceId = useSpaceId();
-  const money = useInvalidateMoney();
-  return () =>
-    Promise.all([
-      money(),
-      qc.invalidateQueries({ queryKey: cardKeys.all(spaceId) }),
-      qc.invalidateQueries({ queryKey: cardKeys.plans(spaceId) }),
-    ]);
+  return useInvalidateMoney();
 }
 
 export function useCards({ includeArchived = false } = {}) {
@@ -812,7 +807,12 @@ export function useBudgets(month: string) {
 export function useBudgetMutations() {
   const spaceId = useSpaceId();
   const qc = useQueryClient();
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['budgets', spaceId] });
+  const invalidate = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ['budgets', spaceId] }),
+      qc.invalidateQueries({ queryKey: [...keys.transactions(spaceId), 'dashboard'] }),
+      qc.invalidateQueries({ queryKey: ['insights', spaceId] }),
+    ]);
   return {
     save: useMutation({
       mutationFn: (body: UpsertBudgetBody) =>
@@ -852,7 +852,12 @@ export function useGoalMutations() {
     deposit: useMutation({
       mutationFn: ({ id, ...body }: GoalDepositBody & { id: string }) =>
         api<Goal>(spacePath(spaceId, `/goals/${id}/deposit`), { method: 'POST', body }),
-      onSuccess: invalidate,
+      onSuccess: () =>
+        Promise.all([
+          invalidate(),
+          qc.invalidateQueries({ queryKey: keys.accounts(spaceId) }),
+          qc.invalidateQueries({ queryKey: ['reports', spaceId] }),
+        ]),
     }),
     remove: useMutation({
       mutationFn: (id: string) => api(spacePath(spaceId, `/goals/${id}`), { method: 'DELETE' }),
@@ -861,7 +866,12 @@ export function useGoalMutations() {
     undoDeposit: useMutation({
       mutationFn: ({ goalId, depositId }: { goalId: string; depositId: string }) =>
         api(spacePath(spaceId, `/goals/${goalId}/deposits/${depositId}`), { method: 'DELETE' }),
-      onSuccess: () => qc.invalidateQueries({ queryKey: ['goals', spaceId] }),
+      onSuccess: () =>
+        Promise.all([
+          qc.invalidateQueries({ queryKey: ['goals', spaceId] }),
+          qc.invalidateQueries({ queryKey: keys.accounts(spaceId) }),
+          qc.invalidateQueries({ queryKey: ['reports', spaceId] }),
+        ]),
     }),
   };
 }
@@ -942,6 +952,7 @@ export function useAttachmentMutations(transactionId: string) {
 export function useImport() {
   const spaceId = useSpaceId();
   const qc = useQueryClient();
+  const invalidateMoney = useInvalidateMoney();
   return {
     preview: useMutation({
       mutationFn: (body: ImportPreviewBody) =>
@@ -950,23 +961,17 @@ export function useImport() {
     commit: useMutation({
       mutationFn: (body: ImportCommitBody) =>
         api<ImportResult>(spacePath(spaceId, '/import/commit'), { method: 'POST', body }),
-      onSuccess: () => {
-        void qc.invalidateQueries({ queryKey: keys.accounts(spaceId) });
-        void qc.invalidateQueries({ queryKey: keys.transactions(spaceId) });
-        void qc.invalidateQueries({ queryKey: ['category-rules', spaceId] });
-        // Fatura importada, previstos confirmados (parcelas de dívida, recorrências).
-        void qc.invalidateQueries({ queryKey: cardKeys.all(spaceId) });
-        void qc.invalidateQueries({ queryKey: debtKeys(spaceId) });
-        void qc.invalidateQueries({ queryKey: ['catch-up', spaceId] });
-      },
+      onSuccess: () =>
+        Promise.all([
+          invalidateMoney(),
+          qc.invalidateQueries({ queryKey: ['category-rules', spaceId] }),
+          qc.invalidateQueries({ queryKey: ['ai-memories', spaceId] }),
+        ]),
     }),
     balanceCheck: useMutation({
       mutationFn: (body: BalanceCheckBody) =>
         api<BalanceCheck>(spacePath(spaceId, '/import/balance-check'), { method: 'POST', body }),
-      onSuccess: () => {
-        void qc.invalidateQueries({ queryKey: keys.accounts(spaceId) });
-        void qc.invalidateQueries({ queryKey: ['catch-up', spaceId] });
-      },
+      onSuccess: invalidateMoney,
     }),
   };
 }
@@ -997,15 +1002,13 @@ export function useCommitments(from?: string, to?: string) {
 export function useCatchUpSettleBatch() {
   const spaceId = useSpaceId();
   const invalidateMoney = useInvalidateMoney();
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: (ids: string[]) =>
       api<{ confirmed: number }>(spacePath(spaceId, '/catch-up/settle-batch'), {
         method: 'POST',
         body: { ids },
       }),
-    onSuccess: () =>
-      Promise.all([invalidateMoney(), qc.invalidateQueries({ queryKey: debtKeys(spaceId) })]),
+    onSuccess: invalidateMoney,
   });
 }
 
@@ -1302,7 +1305,12 @@ export function useSpaceChoices(spaceId: string) {
 export function useCategoryMutations() {
   const spaceId = useSpaceId();
   const qc = useQueryClient();
-  const refresh = () => qc.invalidateQueries({ queryKey: keys.categories(spaceId) });
+  const refresh = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: keys.categories(spaceId) }),
+      qc.invalidateQueries({ queryKey: ['reports', spaceId] }),
+      qc.invalidateQueries({ queryKey: ['budgets', spaceId] }),
+    ]);
   return {
     create: useMutation({
       mutationFn: (body: CreateCategoryBody) =>

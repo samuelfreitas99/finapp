@@ -216,25 +216,10 @@ export function AccountsPage() {
                 </Link>
 
                 {(hasPockets || !a.archived) && (
-                  <div
-                    style={{
-                      padding: hasPockets ? '0 16px 12px 56px' : '0 16px 10px 56px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 8,
-                    }}
-                  >
+                  <div className="account-pockets">
                     {pockets.map((p) => (
                       <div key={p.id} className="stack" style={{ gap: 4 }}>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                          }}
-                        >
+                        <div className="account-pocket__row">
                           <Link
                             to={`/contas/${p.id}`}
                             style={{
@@ -251,7 +236,7 @@ export function AccountsPage() {
                               {p.archived ? ' (arquivada)' : ''}
                             </span>
                           </Link>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <div className="account-pocket__actions">
                             <strong className="num">{money(p.balance, hidden)}</strong>
                             {!a.archived && !p.archived && (
                               <>

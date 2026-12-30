@@ -188,7 +188,7 @@ function ExpenseForm({ group, onDone }: { group: GroupDetail; onDone: () => void
           As partes somam {money(total)}; a despesa é {money(amount)}.
         </p>
       )}
-      <div className="form__actions">
+      <div className="form-actions">
         <button type="button" className="btn" onClick={onDone}>
           Cancelar
         </button>
@@ -292,7 +292,7 @@ function LinkCard({ groupId }: { groupId: string }) {
           ))}
         </select>
       </div>
-      <div className="form__actions">
+      <div className="form-actions">
         {link.data.linked && (
           <>
             <button

@@ -347,7 +347,7 @@ textarea.input {
   width: 100%;
   max-width: 720px;
   margin: 0 auto;
-  padding: 20px 16px calc(112px + env(safe-area-inset-bottom));
+  padding: 20px 16px calc(144px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -570,7 +570,8 @@ textarea.input {
   cursor: pointer;
 }
 
-.segmented button[aria-pressed='true'] {
+.segmented button[aria-pressed='true'],
+.segmented button[aria-selected='true'] {
   background: var(--surface);
   color: var(--text);
   font-weight: 700;
@@ -581,7 +582,7 @@ textarea.input {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: calc(96px + env(safe-area-inset-bottom));
+  bottom: calc(138px + env(safe-area-inset-bottom));
   z-index: 50;
   transform: translateX(-50%);
   display: flex;
@@ -2184,7 +2185,7 @@ select.entry__input option {
 .select-menu__backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 110;
   background: rgb(10 14 22 / 0.48);
   backdrop-filter: blur(2px);
 }
@@ -2194,7 +2195,7 @@ select.entry__input option {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 100;
+  z-index: 120;
   display: flex;
   flex-direction: column;
   max-height: 75dvh;
@@ -2415,11 +2416,8 @@ select.entry__input option {
   }
 
   .select-menu__panel {
-    position: absolute;
-    top: calc(100% + 6px);
-    bottom: auto;
-    left: 0;
-    right: 0;
+    position: fixed;
+    right: auto;
     min-width: 220px;
     max-height: 320px;
     border-radius: var(--radius-sm);
@@ -2433,7 +2431,6 @@ select.entry__input option {
 
   .select-menu__panel--up {
     top: auto;
-    bottom: calc(100% + 6px);
   }
 
   .select-menu__option {
@@ -2513,26 +2510,6 @@ select.entry__input option {
   height: 32px;
   border-radius: 50%;
   color: #fff;
-}
-
-.swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.swatch {
-  width: 36px;
-  height: 36px;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  cursor: pointer;
-}
-
-.swatch[aria-pressed='true'] {
-  border-color: var(--text);
-  outline: 2px solid var(--surface);
-  outline-offset: -4px;
 }
 
 .swatch--icon {
@@ -3094,7 +3071,7 @@ select.entry__input option {
 }
 
 .chat-clear-btn:hover {
-  color: var(--danger);
+  color: var(--expense);
 }
 
 .catchup-badge-row {
@@ -3724,11 +3701,6 @@ select.entry__input option {
 }
 
 @media (min-width: 640px) {
-  .assistant-fab {
-    right: 24px;
-    bottom: 24px;
-  }
-
   .assistant-backdrop {
     display: none;
   }
@@ -3736,10 +3708,55 @@ select.entry__input option {
   .assistant-drawer {
     left: auto;
     right: 24px;
-    bottom: 24px;
+    bottom: calc(82px + env(safe-area-inset-bottom));
     width: 390px;
-    height: min(580px, calc(100dvh - 48px));
+    height: min(580px, calc(100dvh - 110px));
     border-radius: var(--radius-lg);
+  }
+}
+
+@media (min-width: 1024px) {
+  .assistant-fab {
+    right: 24px;
+    bottom: 24px;
+  }
+
+  .assistant-drawer {
+    bottom: 24px;
+    height: min(580px, calc(100dvh - 48px));
+  }
+}
+
+.account-pockets {
+  padding: 0 16px 12px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-pocket__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.account-pocket__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 480px) {
+  .account-pockets {
+    padding: 0 12px 12px 16px;
+  }
+
+  .account-pocket__actions {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 
