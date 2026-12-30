@@ -20,10 +20,12 @@ import {
   gte,
   ilike,
   inArray,
+  isNotNull,
   isNull,
   lt,
   lte,
   or,
+  sql,
   type SQL,
 } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -87,6 +89,9 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
     const spaceId = spaceIdOf(request);
     const q = listTransactionsQuerySchema.parse(request.query);
     const t = today();
+    const specialCategoryId = q.specialKind
+      ? await systemCategoryId(db, spaceId, q.specialKind)
+      : null;
     const filters: (SQL | undefined)[] = [
       eq(transactions.spaceId, spaceId),
       isNull(transactions.deletedAt),
@@ -96,6 +101,20 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
       q.cardId ? eq(transactions.cardId, q.cardId) : undefined,
       q.categoryId ? eq(transactions.categoryId, q.categoryId) : undefined,
       q.type ? eq(transactions.type, q.type) : undefined,
+      q.transfer ? isNotNull(transactions.transferId) : undefined,
+      q.uncategorized
+        ? and(
+            isNull(transactions.categoryId),
+            isNull(transactions.transferId),
+            isNull(transactions.invoicePaymentId),
+            inArray(transactions.type, ['income', 'expense']),
+          )
+        : undefined,
+      q.specialKind
+        ? specialCategoryId
+          ? eq(transactions.categoryId, specialCategoryId)
+          : sql`false`
+        : undefined,
       q.overdue
         ? eq(transactions.status, 'planned')
         : q.status

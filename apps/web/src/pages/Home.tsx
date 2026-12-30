@@ -200,6 +200,9 @@ export function HomePage() {
                 Fatura {c.name} ({monthLabel(c.invoiceToPay.referenceMonth)})
                 {c.invoiceToPay.status === 'overdue' ? ' venceu' : ' fechada'}: falta{' '}
                 <strong className="num">{money(c.invoiceToPay.remaining, hidden)}</strong>
+                {(c.invoiceToPay.thirdPartyAmount ?? 0) > 0
+                  ? ` (sua parte ${money(Math.max(0, c.invoiceToPay.total - (c.invoiceToPay.thirdPartyAmount ?? 0)), hidden)} + ${money(c.invoiceToPay.thirdPartyAmount ?? 0, hidden)} de terceiros)`
+                  : ''}
                 {c.unpaidCount > 1 ? ` (+${c.unpaidCount - 1} em aberto)` : ''}.
               </span>
             </Link>

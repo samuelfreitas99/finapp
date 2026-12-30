@@ -208,6 +208,9 @@ export interface TransactionFilters {
   type?: string;
   status?: string;
   overdue?: string;
+  transfer?: string;
+  uncategorized?: string;
+  specialKind?: string;
   q?: string;
 }
 

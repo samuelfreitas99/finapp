@@ -2,9 +2,10 @@ import { addYearMonths } from '@finapp/core';
 import type { InstallmentPlanDetail, UpdateInstallmentPlanBody } from '@finapp/shared';
 import { AlertTriangle, Pencil } from 'lucide-react';
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
+import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
 import { monthLabel } from '../../lib/dates';
 import { formatDate, money } from '../../lib/format';
@@ -124,19 +125,18 @@ function EditPlanForm({ plan, onDone }: { plan: InstallmentPlanDetail; onDone: (
       </div>
       <div className="field">
         <label htmlFor="edit-plan-cat">Categoria</label>
-        <select
+        <SelectMenu
           id="edit-plan-cat"
-          className="input"
+          searchable
+          ariaLabel="Categoria"
+          title="Categoria"
           value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value)}
-        >
-          <option value="">Sem categoria</option>
-          {expenseCategories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          onChange={setCategoryId}
+          options={[
+            { value: '', label: 'Sem categoria' },
+            ...expenseCategories.map((c) => ({ value: c.id, label: c.name })),
+          ]}
+        />
       </div>
       {initialFutureAmount > 0 && (
         <div className="field">
@@ -164,46 +164,46 @@ function EditPlanForm({ plan, onDone }: { plan: InstallmentPlanDetail; onDone: (
           <div className="field-row">
             <div className="field">
               <label htmlFor="edit-anchor-num">A parcela</label>
-              <select
+              <SelectMenu
                 id="edit-anchor-num"
-                className="input"
-                value={anchorNumber}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
+                ariaLabel="A parcela"
+                title="Qual parcela"
+                value={String(anchorNumber)}
+                onChange={(val) => {
+                  const next = Number(val);
                   setAnchorNumber(next);
                   setAnchorMonth(currentMonthOf(next));
                   preview.reset();
                   setConfirmedPaid(false);
                 }}
-              >
-                {plan.entries.map((entry) => (
-                  <option key={entry.id} value={entry.installmentNumber ?? 1}>
-                    {entry.installmentNumber}ª de {plan.installments}
-                  </option>
-                ))}
-              </select>
+                options={plan.entries.map((entry) => ({
+                  value: String(entry.installmentNumber ?? 1),
+                  label: `${entry.installmentNumber}ª de ${plan.installments}`,
+                }))}
+              />
             </div>
             <div className="field">
               <label htmlFor="edit-anchor-month">Está na fatura de</label>
-              <select
+              <SelectMenu
                 id="edit-anchor-month"
-                className="input"
+                ariaLabel="Está na fatura de"
+                title="Fatura"
                 value={anchorMonth}
-                onChange={(e) => {
-                  setAnchorMonth(e.target.value);
+                onChange={(val) => {
+                  setAnchorMonth(val);
                   preview.reset();
                   setConfirmedPaid(false);
                 }}
-              >
-                {monthOptions.map(({ ym, info }) => (
-                  <option key={ym} value={ym}>
-                    {monthLabel(ym)}
-                    {info
-                      ? ` · vence ${formatDate(info.dueDate)} (${(INVOICE_STATUS_LABEL[info.status] ?? info.status).toLowerCase()})`
-                      : ''}
-                  </option>
-                ))}
-              </select>
+                options={monthOptions.map(({ ym, info }) => ({
+                  value: ym,
+                  label: monthLabel(ym),
+                  ...(info
+                    ? {
+                        subtitle: `vence ${formatDate(info.dueDate)} (${(INVOICE_STATUS_LABEL[info.status] ?? info.status).toLowerCase()})`,
+                      }
+                    : {}),
+                }))}
+              />
             </div>
           </div>
         </div>
@@ -283,6 +283,7 @@ export function PlanPage() {
   const action = usePlanAction(id);
   const toast = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const { hidden } = useHiddenValues();
   const [editing, setEditing] = useState(false);
   const [count, setCount] = useState(1);
@@ -302,8 +303,11 @@ export function PlanPage() {
   }
   const p = plan.data;
   const back = p.cardId ? `/cartoes?cartao=${p.cardId}` : '/parcelamentos';
+  const goBack = () => (location.key !== 'default' ? navigate(-1) : navigate(back));
   const done = p.summary.paidCount + (p.startInstallment - 1);
   const remainingCount = p.summary.remainingCount;
+  const maxAnticipate = Math.max(1, remainingCount - 1);
+  const safeCount = Math.min(count, maxAnticipate);
   const rateNumber = Number(rate.replace(',', '.'));
   const validRate = rate === '' || (rateNumber >= 0 && rateNumber < 100);
 
@@ -364,20 +368,32 @@ export function PlanPage() {
       <section className="stack" aria-labelledby="installments-title">
         <h2 id="installments-title">Parcelas</h2>
         <ul className="list card">
-          {p.entries.map((e) => (
-            <li key={e.id} className="row-link">
-              <span className="row-link__main">
-                <span className="row-link__title">
-                  {e.installmentNumber}/{p.installments}
-                  {e.anticipated ? ', antecipada' : ''}
-                </span>
-                <span className="row-link__meta">
-                  {e.invoiceMonth ? `Fatura de ${monthLabel(e.invoiceMonth)}` : formatDate(e.date)}
-                </span>
-              </span>
-              <strong className="num">{money(e.amount, hidden)}</strong>
-            </li>
-          ))}
+          {p.entries.map((e) => {
+            const href =
+              e.invoiceMonth && p.cardId
+                ? `/cartoes?cartao=${p.cardId}&mes=${e.invoiceMonth}`
+                : `/lancamentos/${e.id}`;
+            return (
+              <li key={e.id}>
+                <Link to={href} className="row-link">
+                  <span className="row-link__main">
+                    <span className="row-link__title">
+                      {e.installmentNumber}/{p.installments}
+                      {e.anticipated ? ', antecipada' : ''}
+                    </span>
+                    <span className="row-link__meta">
+                      {e.invoiceMonth
+                        ? `Fatura de ${monthLabel(e.invoiceMonth)}`
+                        : formatDate(e.date)}
+                      {' · '}
+                      {e.status === 'settled' ? 'Efetivada' : 'Prevista'}
+                    </span>
+                  </span>
+                  <strong className="num">{money(e.amount, hidden)}</strong>
+                </Link>
+              </li>
+            );
+          })}
         </ul>
       </section>
 
@@ -396,7 +412,7 @@ export function PlanPage() {
               {
                 action: 'anticipate',
                 body: {
-                  count,
+                  count: safeCount,
                   ...(rate !== '' ? { discount: { monthlyRate: rateNumber / 100 } } : {}),
                 },
               },
@@ -404,8 +420,8 @@ export function PlanPage() {
                 onSuccess: (r) =>
                   toast({
                     text: r.discount
-                      ? `${count} parcela(s) antecipada(s), desconto de ${money(r.discount)}.`
-                      : `${count} parcela(s) antecipada(s) para a fatura aberta.`,
+                      ? `${safeCount} parcela(s) antecipada(s), desconto de ${money(r.discount)}.`
+                      : `${safeCount} parcela(s) antecipada(s) para a fatura aberta.`,
                   }),
               },
             );
@@ -418,18 +434,17 @@ export function PlanPage() {
           </p>
           <div className="field">
             <label htmlFor="anticipate-count">Quantas</label>
-            <select
+            <SelectMenu
               id="anticipate-count"
-              className="input"
-              value={count}
-              onChange={(e) => setCount(Number(e.target.value))}
-            >
-              {Array.from({ length: remainingCount - 1 }, (_, i) => i + 1).map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
+              ariaLabel="Quantas parcelas antecipar"
+              title="Quantas parcelas"
+              value={String(safeCount)}
+              onChange={(val) => setCount(Number(val))}
+              options={Array.from({ length: maxAnticipate }, (_, i) => i + 1).map((n) => ({
+                value: String(n),
+                label: String(n),
+              }))}
+            />
           </div>
           <div className="field">
             <label htmlFor="anticipate-rate">Taxa mensal de desconto (%, opcional)</label>
@@ -444,7 +459,7 @@ export function PlanPage() {
             />
           </div>
           <button type="submit" className="btn" disabled={action.isPending || !validRate}>
-            Antecipar {count} parcela(s)
+            Antecipar {safeCount} parcela(s)
           </button>
         </form>
       )}
@@ -475,7 +490,7 @@ export function PlanPage() {
                 {
                   onSuccess: () => {
                     toast({ text: 'Parcelamento cancelado.' });
-                    navigate(back);
+                    goBack();
                   },
                 },
               );

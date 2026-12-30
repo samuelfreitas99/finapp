@@ -51,6 +51,8 @@ export const invoiceSummarySchema = z.object({
   paid: z.int(),
   /** Quanto falta pagar nesta fatura. */
   remaining: z.int(),
+  /** Valor líquido de itens marcados como terceiros nesta fatura (já incluído em `total`). */
+  thirdPartyAmount: z.int().default(0),
 });
 export type InvoiceSummary = z.infer<typeof invoiceSummarySchema>;
 

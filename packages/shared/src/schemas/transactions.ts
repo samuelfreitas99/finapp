@@ -159,6 +159,12 @@ export const listTransactionsQuerySchema = z.object({
   status: z.enum(TRANSACTION_STATUSES).optional(),
   /** Quando true, lista só previstos de conta já vencidos (em qualquer mês, 14.4). */
   overdue: queryBooleanSchema,
+  /** Quando true, lista só transferências entre contas. */
+  transfer: queryBooleanSchema,
+  /** Quando true, lista só receitas/despesas sem categoria (exclui transferências e faturas). */
+  uncategorized: queryBooleanSchema,
+  /** Filtra por natureza especial (`third_party` ou `reimbursement`). */
+  specialKind: z.enum(SPECIAL_MOVEMENT_KINDS).optional(),
   paymentMethod: z.enum(PAYMENT_METHODS).optional(),
   tag: z.uuid().optional(),
   /** Busca na descrição, observações e contraparte do Pix. */

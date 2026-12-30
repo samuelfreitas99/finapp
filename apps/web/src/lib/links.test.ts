@@ -132,7 +132,7 @@ describe('projectionItemHref & categoryReportHref', () => {
       '/lancamentos?mes=2026-10&tipo=expense',
     );
     expect(categoryReportHref('none', '2026-10', 'income')).toBe(
-      '/lancamentos?mes=2026-10&tipo=income',
+      '/lancamentos?mes=2026-10&tipo=income&sem_categoria=1',
     );
   });
 });

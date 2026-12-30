@@ -29,6 +29,8 @@ export const commitmentItemSchema = z.object({
   description: z.string(),
   amount: z.int(),
   remaining: z.int(),
+  /** Valor líquido de itens de terceiros nesta fatura (já incluído em `amount`). */
+  thirdPartyAmount: z.int().default(0),
   accountId: z.uuid().nullable(),
   accountName: z.string().nullable(),
   cardId: z.uuid().nullable(),

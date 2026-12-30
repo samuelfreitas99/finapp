@@ -65,7 +65,9 @@ export function categoryReportHref(
   kind: 'income' | 'expense',
 ): string {
   const params = new URLSearchParams({ mes: month, tipo: kind });
-  if (categoryId !== 'none' && categoryId !== OTHER_CATEGORY_ID) {
+  if (categoryId === 'none') {
+    params.set('sem_categoria', '1');
+  } else if (categoryId !== OTHER_CATEGORY_ID) {
     params.set('categoria', categoryId);
   }
   return `/lancamentos?${params.toString()}`;

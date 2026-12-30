@@ -14,7 +14,7 @@ import {
 } from '@finapp/core';
 import type { InvoiceSummary } from '@finapp/shared';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { creditCards, invoicePayments, invoices, transactions } from '../../db/schema';
+import { categories, creditCards, invoicePayments, invoices, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
 import { accountForEntry, findAccount } from '../accounts/service';
@@ -103,10 +103,11 @@ export async function ensureInvoice(
 
 /** Itens da fatura somados com sinal: compra soma, estorno (receita) subtrai. */
 const signedItem = sql<string>`sum(case when ${transactions.type} = 'income' then -${transactions.amount} else ${transactions.amount} end)`;
+const signedThirdPartyItem = sql<string>`coalesce(sum(case when ${categories.systemKey} = 'third_party' then (case when ${transactions.type} = 'income' then -${transactions.amount} else ${transactions.amount} end) else 0 end), 0)`;
 
 export interface CardLedger {
   /** Uma linha por mês do intervalo, inclusive meses sem fatura gravada. */
-  rows: (InvoiceLedgerRow & { invoice: InvoiceRow | null })[];
+  rows: (InvoiceLedgerRow & { invoice: InvoiceRow | null; thirdPartyAmount: number })[];
   availableLimit: number;
   currentMonth: YearMonth;
 }
@@ -130,8 +131,13 @@ export async function cardLedger(
   const [itemSums, paymentSums, [totals]] = await Promise.all([
     ids.length
       ? db
-          .select({ invoiceId: transactions.invoiceId, total: signedItem })
+          .select({
+            invoiceId: transactions.invoiceId,
+            total: signedItem,
+            thirdParty: signedThirdPartyItem,
+          })
           .from(transactions)
+          .leftJoin(categories, eq(categories.id, transactions.categoryId))
           .where(and(inArray(transactions.invoiceId, ids), isNull(transactions.deletedAt)))
           .groupBy(transactions.invoiceId)
       : [],
@@ -151,6 +157,7 @@ export async function cardLedger(
       .where(and(eq(transactions.cardId, card.id), isNull(transactions.deletedAt))),
   ]);
   const items = new Map(itemSums.map((s) => [s.invoiceId, Number(s.total)]));
+  const thirdParty = new Map(itemSums.map((s) => [s.invoiceId, Number(s.thirdParty ?? 0)]));
   const paid = new Map(paymentSums.map((s) => [s.invoiceId, Number(s.total)]));
   const byMonth = new Map(rows.map((r) => [r.referenceMonth, r]));
 
@@ -171,10 +178,14 @@ export async function cardLedger(
       paid: row ? (paid.get(row.id) ?? 0) : 0,
     });
   }
-  const ledger = invoiceLedger(input, today).map((r) => ({
-    ...r,
-    invoice: byMonth.get(r.referenceMonth) ?? null,
-  }));
+  const ledger = invoiceLedger(input, today).map((r) => {
+    const inv = byMonth.get(r.referenceMonth) ?? null;
+    return {
+      ...r,
+      invoice: inv,
+      thirdPartyAmount: inv ? Math.max(0, thirdParty.get(inv.id) ?? 0) : 0,
+    };
+  });
 
   const stale = ledger.filter((r) => r.invoice && r.invoice.status !== r.status);
   for (const r of stale) {
@@ -208,6 +219,7 @@ export function toInvoiceSummary(row: CardLedger['rows'][number]): InvoiceSummar
     total: row.total,
     paid: row.paid,
     remaining: row.remaining,
+    thirdPartyAmount: row.thirdPartyAmount,
   };
 }
 
