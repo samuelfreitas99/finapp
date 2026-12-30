@@ -1,4 +1,13 @@
-import { adjustmentAmount, compareDates, pastDueCutoffDate, type ISODate } from '@finapp/core';
+import {
+  addDays,
+  adjustmentAmount,
+  compareDates,
+  matchCategoryRule,
+  pastDueCutoffDate,
+  stripStatementBoilerplate,
+  trigramSimilarity,
+  type ISODate,
+} from '@finapp/core';
 import {
   batchTransactionsBodySchema,
   convertToInvoicePaymentBodySchema,
@@ -10,6 +19,7 @@ import {
   settleTransactionBodySchema,
   spaceItemParamsSchema,
   updateTransactionBodySchema,
+  type TransactionCleanup,
   type TransactionList,
 } from '@finapp/shared';
 import {
@@ -32,6 +42,9 @@ import type { FastifyInstance } from 'fastify';
 import { uuidv7 } from 'uuidv7';
 import {
   accounts,
+  categories,
+  categoryRules,
+  creditCards,
   debtInstallments,
   debts,
   invoicePayments,
@@ -304,6 +317,205 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
     });
 
     return { affected };
+  });
+
+  /** Fila de faxina rápida: sem categoria (com sugestões) e reembolsos sem vínculo (22.2 #2). */
+  app.get('/transactions/cleanup', async (request): Promise<TransactionCleanup> => {
+    const spaceId = spaceIdOf(request);
+    const [uncatRows, rules, recentCategorized, reimbRows] = await Promise.all([
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          type: transactions.type,
+          amount: transactions.amount,
+          description: transactions.description,
+          accountName: accounts.name,
+          cardName: creditCards.name,
+        })
+        .from(transactions)
+        .leftJoin(accounts, eq(accounts.id, transactions.accountId))
+        .leftJoin(creditCards, eq(creditCards.id, transactions.cardId))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'settled'),
+            isNull(transactions.categoryId),
+            isNull(transactions.transferId),
+            isNull(transactions.invoicePaymentId),
+            inArray(transactions.type, ['income', 'expense']),
+          ),
+        )
+        .orderBy(desc(transactions.date), desc(transactions.id))
+        .limit(100),
+      db
+        .select({
+          id: categoryRules.id,
+          pattern: categoryRules.pattern,
+          categoryId: categoryRules.categoryId,
+          categoryName: categories.name,
+          categoryKind: categories.kind,
+        })
+        .from(categoryRules)
+        .innerJoin(categories, eq(categories.id, categoryRules.categoryId))
+        .where(
+          and(
+            eq(categoryRules.spaceId, spaceId),
+            isNull(categoryRules.deletedAt),
+            isNull(categories.deletedAt),
+            isNull(categories.archivedAt),
+          ),
+        ),
+      db
+        .select({
+          description: transactions.description,
+          type: transactions.type,
+          categoryId: transactions.categoryId,
+          categoryName: categories.name,
+        })
+        .from(transactions)
+        .innerJoin(categories, eq(categories.id, transactions.categoryId))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'settled'),
+            eq(categories.isSystem, false),
+            isNull(categories.archivedAt),
+            inArray(transactions.type, ['income', 'expense']),
+          ),
+        )
+        .orderBy(desc(transactions.date))
+        .limit(300),
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          amount: transactions.amount,
+          description: transactions.description,
+          accountName: accounts.name,
+        })
+        .from(transactions)
+        .innerJoin(categories, eq(categories.id, transactions.categoryId))
+        .leftJoin(accounts, eq(accounts.id, transactions.accountId))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'settled'),
+            eq(categories.systemKey, 'reimbursement'),
+            isNull(transactions.reimbursesTransactionId),
+          ),
+        )
+        .orderBy(desc(transactions.date), desc(transactions.id))
+        .limit(100),
+    ]);
+
+    const uncategorized = uncatRows.map((row) => {
+      const kind = row.type as 'income' | 'expense';
+      const cleaned = stripStatementBoilerplate(row.description);
+      const matchedRule = matchCategoryRule(
+        cleaned || row.description,
+        rules.filter((r) => r.categoryKind === kind),
+      );
+      if (matchedRule) {
+        return {
+          ...row,
+          type: kind,
+          accountName: row.accountName ?? null,
+          cardName: row.cardName ?? null,
+          suggestedCategoryId: matchedRule.categoryId,
+          suggestedCategoryName: matchedRule.categoryName,
+          suggestionSource: 'rule' as const,
+        };
+      }
+      let bestHist: { categoryId: string; categoryName: string; score: number } | null = null;
+      for (const h of recentCategorized) {
+        if (h.type !== kind || !h.categoryId) continue;
+        const score = trigramSimilarity(
+          stripStatementBoilerplate(h.description) || h.description,
+          cleaned || row.description,
+        );
+        if (score >= 0.45 && (!bestHist || score > bestHist.score)) {
+          bestHist = { categoryId: h.categoryId, categoryName: h.categoryName, score };
+        }
+      }
+      return {
+        ...row,
+        type: kind,
+        accountName: row.accountName ?? null,
+        cardName: row.cardName ?? null,
+        suggestedCategoryId: bestHist?.categoryId ?? null,
+        suggestedCategoryName: bestHist?.categoryName ?? null,
+        suggestionSource: bestHist ? ('history' as const) : null,
+      };
+    });
+
+    let expenseCandidatesPool: {
+      id: string;
+      date: string;
+      amount: number;
+      description: string;
+    }[] = [];
+    if (reimbRows.length > 0) {
+      const dates = reimbRows.map((r) => r.date).sort();
+      const minDate = addDays(dates[0] as ISODate, -45);
+      const maxDate = addDays(dates.at(-1) as ISODate, 45);
+      expenseCandidatesPool = await db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          amount: transactions.amount,
+          description: transactions.description,
+        })
+        .from(transactions)
+        .leftJoin(categories, eq(categories.id, transactions.categoryId))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'settled'),
+            eq(transactions.type, 'expense'),
+            isNull(transactions.transferId),
+            isNull(transactions.invoicePaymentId),
+            or(isNull(transactions.categoryId), eq(categories.isSystem, false)),
+            gte(transactions.date, minDate),
+            lte(transactions.date, maxDate),
+          ),
+        )
+        .orderBy(desc(transactions.date));
+    }
+
+    const unlinkedReimbursements = reimbRows.map((r) => {
+      const rTime = Date.parse(`${r.date}T00:00:00Z`);
+      const candidates = expenseCandidatesPool
+        .filter((e) => {
+          const days = Math.abs(Date.parse(`${e.date}T00:00:00Z`) - rTime) / 86_400_000;
+          return days <= 45;
+        })
+        .sort((a, b) => {
+          const aExact = a.amount === r.amount ? 0 : 1;
+          const bExact = b.amount === r.amount ? 0 : 1;
+          if (aExact !== bExact) return aExact - bExact;
+          const aCovers = a.amount >= r.amount ? 0 : 1;
+          const bCovers = b.amount >= r.amount ? 0 : 1;
+          if (aCovers !== bCovers) return aCovers - bCovers;
+          const aDays = Math.abs(Date.parse(`${a.date}T00:00:00Z`) - rTime);
+          const bDays = Math.abs(Date.parse(`${b.date}T00:00:00Z`) - rTime);
+          return aDays - bDays;
+        })
+        .slice(0, 5)
+        .map((c) => ({ ...c, exactAmount: c.amount === r.amount }));
+
+      return {
+        ...r,
+        accountName: r.accountName ?? null,
+        candidates,
+      };
+    });
+
+    return { uncategorized, unlinkedReimbursements };
   });
 
   app.get('/transactions/:id', async (request) => {

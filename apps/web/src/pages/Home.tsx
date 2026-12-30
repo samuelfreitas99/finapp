@@ -18,12 +18,23 @@ import { dayLabel, monthLabel } from '../lib/dates';
 import { formatDate, money, monthShort } from '../lib/format';
 import { useHiddenValues } from '../lib/hidden-values';
 import { categoryReportHref, transactionHref } from '../lib/links';
-import { useAccounts, useCards, useCatchUp, useConsolidated, useDashboard } from '../lib/queries';
+import {
+  useAccounts,
+  useCards,
+  useCatchUp,
+  useConsolidated,
+  useDashboard,
+  useMonthClose,
+} from '../lib/queries';
 import { errorText } from './transactions/EntryForm';
 
 export function HomePage() {
   const { data: me } = useMe();
   const dash = useDashboard();
+  const isMonthCloseWindow = Boolean(
+    dash.data?.hasAccounts && Number(dash.data.today.slice(8, 10)) <= 5,
+  );
+  const monthClose = useMonthClose(undefined, isMonthCloseWindow);
   const catchUp = useCatchUp(Boolean(dash.data?.hasAccounts));
   const accounts = useAccounts();
   const cards = useCards();
@@ -90,7 +101,11 @@ export function HomePage() {
         c.invoiceToPay.status === 'overdue' ||
         c.invoiceToPay.status === 'partial'),
   );
+  const showMonthCloseCard = Boolean(
+    isMonthCloseWindow && monthClose.data && !monthClose.data.readyToClose,
+  );
   const needsAttention =
+    showMonthCloseCard ||
     unpaidCardInvoices.length > 0 ||
     d.overdueCount > 0 ||
     d.coverageGaps.length > 0 ||
@@ -180,6 +195,16 @@ export function HomePage() {
       {needsAttention && (
         <section className="stack" aria-labelledby="attention-title">
           <h2 id="attention-title">Precisa da sua atenção</h2>
+
+          {showMonthCloseCard && monthClose.data && (
+            <Link to={`/fechamento?mes=${monthClose.data.month}`} className="alert alert--link">
+              <CalendarCheck size={18} aria-hidden="true" />
+              <span>
+                Hora do <strong>fechamento de {monthLabel(monthClose.data.month)}</strong>:{' '}
+                {monthClose.data.completedCount} de {monthClose.data.totalCount} passos conferidos.
+              </span>
+            </Link>
+          )}
 
           {catchUp.data?.needsCatchUp && (
             <div className="card card--pad stack">

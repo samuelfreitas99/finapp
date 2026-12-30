@@ -1,24 +1,38 @@
 import {
+  addDays,
   addYearMonths,
   categoryBreakdown,
+  evaluateMonthClose,
   netWorth,
   savingsRate,
+  summarizeThirdParty,
   yearMonthOf,
   type NetWorthLine,
 } from '@finapp/core';
 import {
   byCategoryQuerySchema,
+  monthCloseQuerySchema,
   monthlyQuerySchema,
   type ByCategoryReport,
+  type MonthCloseReport,
   type MonthlyReport,
   type NetWorthReport,
+  type ThirdPartySummary,
 } from '@finapp/shared';
-import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { accounts, categories, creditCards, debts, transactions } from '../../db/schema';
+import {
+  accounts,
+  categories,
+  contacts,
+  creditCards,
+  debts,
+  invoices,
+  transactions,
+} from '../../db/schema';
 import { badRequest } from '../../http/errors';
 import { balancesFor } from '../accounts/service';
-import { NO_CATEGORY, totalsByMonth } from '../budgets/service';
+import { budgetStatuses, NO_CATEGORY, totalsByMonth } from '../budgets/service';
 import { cardLedger } from '../cards/service';
 import { installmentsByDebtIds, summaryOf } from '../debts/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
@@ -187,5 +201,208 @@ export function reportRoutes(app: FastifyInstance, { db, today }: SpaceContext) 
       { label: 'Dívidas e financiamentos', amount: owe },
     ].filter((l) => l.amount > 0);
     return { ...netWorth(assetLines, liabilityLines), assetLines, liabilityLines };
+  });
+
+  /** Painel consolidado de valores de terceiros em trânsito agrupados por pessoa (22.2 #1). */
+  app.get('/reports/third-party', async (request): Promise<ThirdPartySummary> => {
+    const spaceId = spaceIdOf(request);
+    const rows = await db
+      .select({
+        id: transactions.id,
+        date: transactions.date,
+        description: transactions.description,
+        type: transactions.type,
+        amount: transactions.amount,
+        pixCounterparty: transactions.pixCounterparty,
+        contactName: contacts.name,
+        accountName: accounts.name,
+        cardName: creditCards.name,
+        invoiceMonth: invoices.referenceMonth,
+      })
+      .from(transactions)
+      .innerJoin(categories, eq(categories.id, transactions.categoryId))
+      .leftJoin(contacts, eq(contacts.id, transactions.contactId))
+      .leftJoin(accounts, eq(accounts.id, transactions.accountId))
+      .leftJoin(creditCards, eq(creditCards.id, transactions.cardId))
+      .leftJoin(invoices, eq(invoices.id, transactions.invoiceId))
+      .where(
+        and(
+          eq(transactions.spaceId, spaceId),
+          isNull(transactions.deletedAt),
+          eq(categories.systemKey, 'third_party'),
+        ),
+      )
+      .orderBy(desc(transactions.date), desc(transactions.id));
+
+    return summarizeThirdParty(
+      rows
+        .filter((r) => r.type === 'income' || r.type === 'expense')
+        .map((r) => ({
+          id: r.id,
+          date: r.date,
+          description: r.description,
+          type: r.type as 'income' | 'expense',
+          amount: r.amount,
+          contactName: r.contactName ?? null,
+          pixCounterparty: r.pixCounterparty ?? null,
+          accountName: r.accountName ?? null,
+          cardName: r.cardName ?? null,
+          invoiceMonth: r.invoiceMonth ?? null,
+        })),
+    );
+  });
+
+  /** Ritual guiado de Fechamento do Mês (22.2 #5). */
+  app.get('/month-close', async (request): Promise<MonthCloseReport> => {
+    const spaceId = spaceIdOf(request);
+    const query = monthCloseQuerySchema.parse(request.query ?? {});
+    const t = today();
+    const curMonth = yearMonthOf(t);
+    const curDay = Number(t.slice(8, 10));
+    const month = query.month ?? (curDay <= 5 ? addYearMonths(curMonth, -1) : curMonth);
+    const staleThreshold = addDays(t, -15);
+
+    const [
+      cardRows,
+      accountRows,
+      uncatRows,
+      reimbRows,
+      thirdPartyRows,
+      expensesByMonth,
+      incomesByMonth,
+      budgets,
+    ] = await Promise.all([
+      db
+        .select()
+        .from(creditCards)
+        .where(
+          and(
+            eq(creditCards.spaceId, spaceId),
+            isNull(creditCards.deletedAt),
+            isNull(creditCards.archivedAt),
+          ),
+        ),
+      db
+        .select()
+        .from(accounts)
+        .where(
+          and(
+            eq(accounts.spaceId, spaceId),
+            isNull(accounts.deletedAt),
+            isNull(accounts.archivedAt),
+            isNull(accounts.parentAccountId),
+          ),
+        ),
+      db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'settled'),
+            isNull(transactions.categoryId),
+            isNull(transactions.transferId),
+            isNull(transactions.invoicePaymentId),
+            sql`${transactions.type} in ('income', 'expense')`,
+          ),
+        ),
+      db
+        .select({ id: transactions.id })
+        .from(transactions)
+        .innerJoin(categories, eq(categories.id, transactions.categoryId))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(transactions.status, 'settled'),
+            eq(categories.systemKey, 'reimbursement'),
+            sql`${transactions.reimbursesTransactionId} is null`,
+          ),
+        ),
+      db
+        .select({
+          id: transactions.id,
+          date: transactions.date,
+          description: transactions.description,
+          type: transactions.type,
+          amount: transactions.amount,
+          pixCounterparty: transactions.pixCounterparty,
+          contactName: contacts.name,
+        })
+        .from(transactions)
+        .innerJoin(categories, eq(categories.id, transactions.categoryId))
+        .leftJoin(contacts, eq(contacts.id, transactions.contactId))
+        .where(
+          and(
+            eq(transactions.spaceId, spaceId),
+            isNull(transactions.deletedAt),
+            eq(categories.systemKey, 'third_party'),
+          ),
+        ),
+      totalsByMonth(db, spaceId, month, month, 'expense'),
+      totalsByMonth(db, spaceId, month, month, 'income'),
+      budgetStatuses(db, spaceId, month),
+    ]);
+
+    const ledgers = await Promise.all(cardRows.map((c) => cardLedger(db, c, t)));
+    const unpaidClosedInvoicesCount = ledgers.reduce(
+      (sum, l) =>
+        sum +
+        l.rows.filter(
+          (r) =>
+            r.remaining > 0 &&
+            (r.status === 'closed' || r.status === 'overdue' || r.status === 'partial'),
+        ).length,
+      0,
+    );
+    const staleAccountsCount = accountRows.filter(
+      (a) => !a.lastReconciledAt || a.lastReconciledAt < staleThreshold,
+    ).length;
+
+    const thirdPartySummary = summarizeThirdParty(
+      thirdPartyRows
+        .filter((r) => r.type === 'income' || r.type === 'expense')
+        .map((r) => ({
+          id: r.id,
+          date: r.date,
+          description: r.description,
+          type: r.type as 'income' | 'expense',
+          amount: r.amount,
+          contactName: r.contactName ?? null,
+          pixCounterparty: r.pixCounterparty ?? null,
+          accountName: null,
+          cardName: null,
+          invoiceMonth: null,
+        })),
+    );
+
+    const expMap = expensesByMonth.get(month) ?? new Map<string, number>();
+    const incMap = incomesByMonth.get(month) ?? new Map<string, number>();
+    const expense = [...expMap.values()].reduce((s, v) => s + v, 0);
+    const income = [...incMap.values()].reduce((s, v) => s + v, 0);
+    const exceededBudgets = budgets.filter((b) => b.progress.level === 'exceeded').length;
+
+    const evaluated = evaluateMonthClose({
+      month,
+      unpaidClosedInvoicesCount,
+      staleAccountsCount,
+      uncategorizedCount: uncatRows.length,
+      unlinkedReimbursementsCount: reimbRows.length,
+      openThirdPartyGroupsCount: thirdPartySummary.openGroupsCount,
+      exceededBudgetsCount: exceededBudgets,
+    });
+
+    return {
+      month,
+      ...evaluated,
+      summary: {
+        income,
+        expense,
+        balance: income - expense,
+        savingsRate: savingsRate(income, expense),
+        exceededBudgets,
+      },
+    };
   });
 }

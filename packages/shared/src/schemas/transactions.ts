@@ -223,3 +223,39 @@ export const transactionListSchema = z.object({
   nextCursor: z.string().nullable(),
 });
 export type TransactionList = z.infer<typeof transactionListSchema>;
+
+export const cleanupUncategorizedItemSchema = z.object({
+  id: z.uuid(),
+  date: isoDateSchema,
+  type: z.enum(['income', 'expense']),
+  amount: z.int(),
+  description: z.string(),
+  accountName: z.string().nullable(),
+  cardName: z.string().nullable(),
+  suggestedCategoryId: z.uuid().nullable(),
+  suggestedCategoryName: z.string().nullable(),
+  suggestionSource: z.enum(['rule', 'history']).nullable(),
+});
+
+export const cleanupReimbursementCandidateSchema = z.object({
+  id: z.uuid(),
+  date: isoDateSchema,
+  amount: z.int(),
+  description: z.string(),
+  exactAmount: z.boolean(),
+});
+
+export const cleanupUnlinkedReimbursementSchema = z.object({
+  id: z.uuid(),
+  date: isoDateSchema,
+  amount: z.int(),
+  description: z.string(),
+  accountName: z.string().nullable(),
+  candidates: z.array(cleanupReimbursementCandidateSchema),
+});
+
+export const transactionCleanupSchema = z.object({
+  uncategorized: z.array(cleanupUncategorizedItemSchema),
+  unlinkedReimbursements: z.array(cleanupUnlinkedReimbursementSchema),
+});
+export type TransactionCleanup = z.infer<typeof transactionCleanupSchema>;

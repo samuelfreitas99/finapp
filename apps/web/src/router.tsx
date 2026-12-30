@@ -14,6 +14,7 @@ import { PlanPage } from './pages/cards/PlanPage';
 import { PlansPage } from './pages/cards/PlansPage';
 import { CategoriesPage } from './pages/categories/CategoriesPage';
 import { EditEntryPage, NewEntryPage } from './pages/transactions/EntryPages';
+import { CleanupPage } from './pages/transactions/CleanupPage';
 import { TransactionsPage } from './pages/transactions/TransactionsPage';
 import { EditRecurrencePage, NewRecurrencePage } from './pages/recurrences/RecurrenceFormPage';
 import { RecurrencesPage } from './pages/recurrences/RecurrencesPage';
@@ -23,7 +24,9 @@ import { DebtsPage } from './pages/debts/DebtsPage';
 import { NewDebtPage } from './pages/debts/NewDebtPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { GoalsPage } from './pages/planning/GoalsPage';
+import { MonthClosePage } from './pages/reports/MonthClosePage';
 import { ReportsPage } from './pages/reports/ReportsPage';
+import { ThirdPartyPage } from './pages/reports/ThirdPartyPage';
 import { InsightsPage } from './pages/insights/InsightsPage';
 import { AssistantPage } from './pages/assistant/AssistantPage';
 import { ImportPage } from './pages/import/ImportPage';
@@ -65,6 +68,7 @@ export const router = createBrowserRouter([
           { path: '/', element: <HomePage /> },
           { path: '/lancamentos', element: <TransactionsPage /> },
           { path: '/lancamentos/:id', element: <EditEntryPage /> },
+          { path: '/faxina', element: <CleanupPage /> },
           { path: '/lancar', element: <NewEntryPage /> },
           { path: '/cartoes', element: <CardsPage /> },
           { path: '/cartoes/novo', element: <NewCardPage /> },
@@ -97,6 +101,8 @@ export const router = createBrowserRouter([
           { path: '/em-dia', element: <CatchUpPage /> },
           { path: '/compromissos', element: <CommitmentsPage /> },
           { path: '/relatorios', element: <ReportsPage /> },
+          { path: '/terceiros', element: <ThirdPartyPage /> },
+          { path: '/fechamento', element: <MonthClosePage /> },
           { path: '/analises', element: <InsightsPage /> },
           { path: '/assistente', element: <AssistantPage /> },
           { path: '/metas', element: <GoalsPage /> },
