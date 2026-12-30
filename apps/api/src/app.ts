@@ -151,7 +151,7 @@ export function buildApp({
     meRoutes(app, db, auth);
     inviteRoutes(app, db);
     notificationRoutes(app, db, push);
-    reminderRoutes(app, db);
+    reminderRoutes(app, db, today);
     spaceRoutes(app, db, today);
     rachaRoutes(app, db, today);
     spaceScoped(app, db, (scoped) => {

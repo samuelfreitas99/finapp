@@ -87,5 +87,26 @@ describe.skipIf(!testDatabaseUrl)('reminders and checklist (integration)', () =>
     ]);
     expect((await call('DELETE', `/api/reminders/${item.id}`)).statusCode).toBe(204);
     expect((await call('POST', '/api/reminders', { title: '' })).statusCode).toBe(400);
+
+    // Sugestões reais do espaço ativo (fechamento no início do mês, atrasados, contas antigas).
+    const spaceId = (await call('GET', '/api/me')).json().activeSpaceId as string;
+    await call('POST', `/api/spaces/${spaceId}/accounts`, {
+      name: 'Nubank',
+      type: 'checking',
+      initialBalance: 100_000,
+      initialDate: '2026-10-01',
+    });
+    const suggestions = (await call('GET', '/api/reminders/suggestions')).json().items;
+    expect(Array.isArray(suggestions)).toBe(true);
+    expect(suggestions.length).toBeGreaterThan(0);
+    expect(suggestions.some((s: { kind: string }) => s.kind === 'stale_account')).toBe(true);
+
+    // Limpeza de itens concluídos (soft-delete).
+    const doneItem = (await call('POST', '/api/reminders', { title: 'Concluído antigo' })).json();
+    await call('PATCH', `/api/reminders/${doneItem.id}`, { done: true });
+    const cleared = (await call('DELETE', '/api/reminders/done')).json();
+    expect(cleared.deleted).toBe(1);
+    const afterClear = (await call('GET', '/api/reminders')).json().items;
+    expect(afterClear.some((r: { id: string }) => r.id === doneItem.id)).toBe(false);
   });
 });
