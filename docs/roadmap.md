@@ -1,6 +1,6 @@
 # Roadmap e progresso
 
-**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 15** (Fases 11–14 concluídas! Plano completo das Fases 11–16 em `docs/plano-fase-11.md`: leia antes de começar; cada item abaixo aponta a seção do plano).
+**Para qualquer IA**: pegue a primeira tarefa não marcada da fase atual, leia os docs indicados, implemente com testes, marque `[x]` aqui no mesmo PR e anote em "Registro" o que foi feito. Fase atual: **Fase 19** (Fases 11–18 concluídas! Auditoria geral e plano completo das Fases 19–22 em `docs/auditoria-geral-2026-12.md`: leia antes de começar).
 
 Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arquitetura.md, API = api.md, DS = design.md.
 
@@ -148,7 +148,7 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 15.9 Testes completos, documentação final, deploy e ativação da IA
 
 ## Fase 16: Limpeza dos dados reais (Samuel, pelo app; checklist em `plano-fase-11.md`)
-- [ ] Dados de produção conferidos e em dia
+- [x] Dados de produção conferidos e em dia (concluído em 29/12/2026; backup `pre-cleanup-final-20261229.sql`, zero faturas pendentes até `2026-12` e saldos conferidos)
 
 ## Fase 17: Polimento de UX, Fluxo "Colocar em dia" e Movimentações Especiais na UI (`docs/plano-fase-17-18.md`)
 - [x] 17.1 Fatura antiga (12 meses + livre) em `/importar` + retorno guiado `?retorno=/em-dia` + botão "Ver fatura" e resumo do que falta
@@ -160,6 +160,26 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - [x] 18.3 Leitura de comprovantes Pix e cupons por imagem (`qwen3.5:4b` visão local)
 - [x] 18.4 Sugestão inteligente de orçamentos + resumo push enriquecido com IA
 - [x] 18.5 Testes completos, documentação final, push e deploy em produção
+
+## Fase 19: Integridade, segurança, backups e motor financeiro (`docs/auditoria-geral-2026-12.md`)
+- [ ] 19.1 Saúde do backup (`restic unlock` + validação offsite + alerta), headers HTTP, silenciar log de `/api/health`, rate limit IA e limpeza das 2 regras arquivadas
+- [ ] 19.2 Isolamento entre espaços e segurança (`me/delete` throttle, `updateCardItem`, `loanItems` `assertContact`, `invites` 404, `index-values`)
+- [ ] 19.3 Importação atômica/idempotente (`extendStart`, `FITID`, `matchId`, `saveRule`), edição de transferências e especiais (`specialKind` no DTO), mutex na fila offline e parser PDF sem float
+- [ ] 19.4 Confiabilidade dos cálculos (Compromissos/Início com dívidas, `propertyWorstCase`, antecipação, recorrências, `invoiceLedger`, reembolsos/orçamentos, lotes, `generateAlerts`, `summaries`, imóvel e arquivados)
+
+## Fase 20: Confiabilidade, precisão e velocidade da IA local (`docs/auditoria-geral-2026-12.md`)
+- [ ] 20.1 Precisão numérica (`formatAmountsForAi` em reais, `dedupeKey` antes do Ollama, prefetch de `ask-stream`, `numCtx: 4096`, `endOfMonth`, `safeParse`, filtros SQL, atalhos sem IA)
+- [ ] 20.2 Fila de prioridade no Ollama (chat acima de importação), validação item-a-item, checagem de `kind`, timeout `pdftoppm`, `RUN_JOBS=false` e limite de polling
+- [ ] 20.3 Memória individual real na importação/chat (seção dedicada, LRU, PII, UI editar/ativar), ações multi-turno persistidas (migração `0034`, parcelas no `ActionConfirmCard`), português informal, guardrails e higiene de `/api/ai/status`
+
+## Fase 21: Polimento de UX/UI, cache reativo, mobile e consistência (`docs/auditoria-geral-2026-12.md`)
+- [ ] 21.1 `useInvalidateFinance()` unificado (`cards`, `budgets`, `reports`, `commitments`, `goals`, `debts`, `insights`, `couple`, `consolidated`, `balanceCheck`)
+- [ ] 21.2 CSS/layout/mobile/z-index (`.form-actions`, `.toggle`, `SelectMenu` em portal, `.assistant-fab` breakpoint `1024px`, `--expense`, caixinhas `360px`)
+- [ ] 21.3 Navegação, filtros e fluxos (`TransactionsPage`, `CardsPage`, `PlanPage`, `ImportPage`, `CatchUpPage`, `ReportsPage`, `PlanningPage`, `RecurrencesPage`, `GoalsPage`, `BudgetsPage`, `InsightsPage`, `RemindersPage`, `EditEntryPage`) + rollout `SelectMenu`
+
+## Fase 22: Performance do banco, retenção e novas ideias (`docs/auditoria-geral-2026-12.md`)
+- [ ] 22.1 Correção de hotspots N+1, remoção de `UPDATE`s em leitura (`cardLedger`), índices em `transactions` (migração `0035`), paginação `overdue`, retenção `ai_import_batches` e paginação de conversas
+- [ ] 22.2 Novas ideias priorizadas (Terceiros em trânsito, Faxina de categorias, Home Disponível vs. Guardado, Simulador conversacional, Fechamento do mês, Saúde do backup na UI)
 
 ## Dúvidas em aberto
 - Imóvel com entrega incerta: a projeção usa a **previsão** de entrega; o "pior caso" (prazo do contrato) ainda não tem visão própria no Planejamento.
@@ -312,3 +332,4 @@ Legenda dos docs: RN = regras-de-negocio.md, MD = modelo-de-dados.md, ARQ = arqu
 - 29/12/2026: correção de transferências próprias sem banco no extrato e proteção em PDF de fatura: `classifyStatementLine` distingue banco externo explícito (ex.: Sicoob) de extrato que omite o banco de origem (Caixa/PagBank/Mercado Pago); `POST /import/preview` cruza contrapartida exata em outra conta (±3 dias) para preencher `targetAccountId` automaticamente e não envia esses Pix à IA; `isInvoicePaymentLine` em fatura reconhece `"Pagamento de/da fatura"` mesmo com sinal invertido e `findShiftedInstallmentPlan` tolera arredondamento de centavos (até `max(10, 2%)`).
 - 29/12/2026: remoção de prefixos bancários em regras/histórico/conciliação e score proporcional de fatura: `stripStatementBoilerplate`, `isGenericRulePattern` e `trigramSimilarity` impedem regras e sugestões baseadas em `"Transferência enviada pelo Pix"` / `"Compra no débito"` / `"Pagamento recebido"`; `POST /import/preview` pontua histórico em memória sobre descrições limpas e usa o cartão da conta de origem como hint para `"Pagamento de fatura"`; `matchInvoiceCandidate` usa penalidade relativa ao valor em vez de valor fixo.
 - 29/12/2026: clareza no "Colocar em dia" e ações em lote para Terceiros/Reembolso: `POST /transactions/batch` ganhou `mark_third_party` e `mark_reimbursement` com botões na seleção múltipla e `SelectMenu` agrupado em `/lancamentos`; `GET /catch-up` ignora caixinhas vazias, `GET /catch-up/summary-ai` agora inclui faturas de cartão em aberto, e `/em-dia` explica exatamente por que o banner continua ativo com botão **`Já está paga (só baixar)`** e checkbox sempre visível.
+- 29/12/2026: limpeza final de produção (backup `pre-cleanup-final-20261229.sql`, MP `2026-10` e `2026-12` quitadas, categorias não-sistema `Terceiros`/`Reembolsos` migradas para técnicas e arquivadas, **Fase 16 concluída**) + auditoria geral completa (motor financeiro/API, IA local, front-end/UX, integridade do banco e infraestrutura/backups) documentada em `docs/auditoria-geral-2026-12.md` com plano das **Fases 19–22** (incluindo alerta operacional do stale lock do `restic` em `finapp-backup`).
