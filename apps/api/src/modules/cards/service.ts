@@ -115,7 +115,7 @@ export interface CardLedger {
 /**
  * Faturas do cartão encadeadas (saldo anterior, total, status) e limite disponível.
  * Inclui todos os meses entre a primeira fatura e `max(último, mês atual + 1, to)`.
- * Atualiza `invoices.status` quando o estado calculado muda.
+ * Somente leitura: o status é sempre calculado dinamicamente pelo core.
  */
 export async function cardLedger(
   db: DbExecutor,
@@ -186,13 +186,6 @@ export async function cardLedger(
       thirdPartyAmount: inv ? Math.max(0, thirdParty.get(inv.id) ?? 0) : 0,
     };
   });
-
-  const stale = ledger.filter((r) => r.invoice && r.invoice.status !== r.status);
-  for (const r of stale) {
-    if (r.invoice) {
-      await db.update(invoices).set({ status: r.status }).where(eq(invoices.id, r.invoice.id));
-    }
-  }
 
   const allPaid = [...paid.values()].reduce((a, b) => a + b, 0);
   return {

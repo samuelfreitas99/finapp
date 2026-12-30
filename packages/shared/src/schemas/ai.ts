@@ -85,5 +85,7 @@ export type AiConversation = z.infer<typeof aiConversationSchema>;
 
 export const aiConversationDetailSchema = aiConversationSchema.extend({
   messages: z.array(aiMessageSchema),
+  hasMore: z.boolean().optional(),
+  nextBefore: z.string().nullable().optional(),
 });
 export type AiConversationDetail = z.infer<typeof aiConversationDetailSchema>;

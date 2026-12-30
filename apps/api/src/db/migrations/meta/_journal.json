@@ -253,6 +253,13 @@
       "when": 1798595594943,
       "tag": "0035_ai_messages_proposed_action",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798598520157,
+      "tag": "0036_transactions_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

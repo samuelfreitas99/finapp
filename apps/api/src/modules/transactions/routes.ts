@@ -1,4 +1,4 @@
-import { adjustmentAmount, compareDates, isPastDue, type ISODate } from '@finapp/core';
+import { adjustmentAmount, compareDates, pastDueCutoffDate, type ISODate } from '@finapp/core';
 import {
   batchTransactionsBodySchema,
   convertToInvoicePaymentBodySchema,
@@ -121,7 +121,7 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
           ? eq(transactions.status, q.status)
           : undefined,
       q.overdue ? isNull(transactions.invoiceId) : undefined,
-      q.overdue ? lt(transactions.date, t) : undefined,
+      q.overdue ? lte(transactions.date, pastDueCutoffDate(t)) : undefined,
       q.paymentMethod ? eq(transactions.paymentMethod, q.paymentMethod) : undefined,
       q.tag
         ? exists(
@@ -153,18 +153,17 @@ export function transactionRoutes(app: FastifyInstance, { db, today }: SpaceCont
         ),
       );
     }
-    const rawRows = await db
+    const rows = await db
       .select()
       .from(transactions)
       .where(and(...filters))
       .orderBy(desc(transactions.date), desc(transactions.id))
       .limit(q.limit + 1);
-    const rows = q.overdue ? rawRows.filter((r) => isPastDue(r.date, t)) : rawRows;
     const page = rows.slice(0, q.limit);
     const last = page.at(-1);
     return {
       items: await withTags(page),
-      nextCursor: rawRows.length > q.limit && last ? encodeCursor(last) : null,
+      nextCursor: rows.length > q.limit && last ? encodeCursor(last) : null,
     };
   });
 

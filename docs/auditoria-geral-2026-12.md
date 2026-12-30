@@ -252,10 +252,10 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
 
 ### Fase 22 — Performance do banco, retenção e novas ideias (P2/P3)
 
-- [ ] **22.1 Performance, índices e retenção**
+- [x] **22.1 Performance, índices e retenção**
   - Eliminar hotspots N+1: cache de `cardLedger` por `cardId` em `GET /installment-plans`, remover `UPDATE`s de dentro de leituras (`cardLedger`), batch `inArray` em `debts`/`reports`/`assistant`, reduzir queries em `racha` e `import/preview`.
-  - Migração `0035`: índice parcial `transactions (space_id, date) WHERE deleted_at IS NULL AND status = 'planned'` e índice em `transactions (invoice_payment_id)`.
-  - Corrigir paginação de `GET /transactions?overdue=true` com data de corte exata em SQL.
+  - Migração `0036`: índice parcial `transactions (space_id, date) WHERE deleted_at IS NULL AND status = 'planned'` e índice parcial em `transactions (invoice_payment_id) WHERE invoice_payment_id IS NOT NULL`.
+  - Corrigir paginação de `GET /transactions?overdue=true` com data de corte exata (`pastDueCutoffDate`) em SQL.
   - Job/rotina de retenção para `ai_import_batches` antigos e paginação em `GET /assistant/conversations` / `:id`.
 - [ ] **22.2 Novas ideias propostas para priorização do Samuel**
   1. **Painel "Terceiros em trânsito":** tela/aba consolidada mostrando quanto você pagou por cada pessoa, quanto já devolveu e o saldo líquido pendente — resolvendo de vez compras feitas no seu cartão para família/amigos.
@@ -263,7 +263,7 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
   3. **Hero da Home com "Disponível vs. Guardado":** separar visualmente saldo livre em conta corrente do saldo guardado em caixinhas/cofrinhos (evitando sensação falsa de dinheiro sobrando).
   4. **Simulador Conversacional completo:** permitir perguntar no chat *"E se eu comprar um sofá de R\$ 2.400 em 10x?"* ou *"E se eu amortizar R\$ 1.000 no imóvel?"* usando a extração determinística da Tarefa `20.1` com gráfico/resumo antes e depois.
   5. **Ritual "Fechamento do Mês":** checklist guiado de 3 minutos (todo dia 1º–5) reunindo faturas fechadas, saldo real vs app, pendências de terceiros e sobra/estouro de orçamentos.
-  6. **Indicador de saúde do Backup local e externo:** mostrar em Configurações a data/hora do último snapshot local e da última cópia no Google Drive (e disparar push/aviso se passar de 48 h sem cópia externa).
+  6. ~~**Indicador de saúde do Backup local e externo**~~ — *descartado da UI a pedido do Samuel (monitoramento mantido apenas no servidor/logs).*
 
 ---
 

@@ -31,7 +31,7 @@ import {
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { z } from 'zod';
-import { installmentPlans, invoices, transactions } from '../../db/schema';
+import { creditCards, installmentPlans, invoices, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
@@ -42,6 +42,7 @@ import {
   cardLedger,
   ensureInvoice,
   findCard,
+  type CardLedger,
   type CardRow,
 } from '../cards/service';
 import { categoryForEntry } from '../categories/routes';
@@ -187,32 +188,51 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
   });
 
   /** Parcelas do plano com o status da fatura (cartão) ou do lançamento (conta). */
-  const planState = async (plan: PlanRow) => {
-    const entries = await db
-      .select()
-      .from(transactions)
-      .where(and(eq(transactions.installmentPlanId, plan.id), isNull(transactions.deletedAt)))
-      .orderBy(asc(transactions.installmentNumber));
+  const planState = async (
+    plan: PlanRow,
+    cache?: {
+      entriesByPlan?: Map<string, TransactionRow[]>;
+      ledgersByCard?: Map<string, CardLedger>;
+    },
+  ) => {
+    const entries =
+      cache?.entriesByPlan?.get(plan.id) ??
+      (await db
+        .select()
+        .from(transactions)
+        .where(and(eq(transactions.installmentPlanId, plan.id), isNull(transactions.deletedAt)))
+        .orderBy(asc(transactions.installmentNumber)));
     const statusOf = new Map<string, InstallmentInvoiceStatus>();
     const monthOf = new Map<string, string>();
     let openMonth: string | null = null;
     if (plan.cardId) {
-      const card = await findCard(db, plan.spaceId, plan.cardId);
-      const ledger = await cardLedger(db, card, today());
+      let ledger = cache?.ledgersByCard?.get(plan.cardId);
+      if (!ledger) {
+        const card = await findCard(db, plan.spaceId, plan.cardId);
+        ledger = await cardLedger(db, card, today());
+        cache?.ledgersByCard?.set(plan.cardId, ledger);
+      }
       openMonth = ledger.currentMonth;
-      const invoiceRows = entries.length
-        ? await db
-            .select()
-            .from(invoices)
-            .where(
-              inArray(
-                invoices.id,
-                entries.map((e) => e.invoiceId).filter((id): id is string => Boolean(id)),
-              ),
-            )
-        : [];
-      const byId = new Map(invoiceRows.map((r) => [r.id, r.referenceMonth]));
-      const statusByMonth = new Map(ledger.rows.map((r) => [r.referenceMonth, r.status]));
+      const byId = new Map<string, string>();
+      const statusByMonth = new Map<string, InstallmentInvoiceStatus>();
+      for (const r of ledger.rows) {
+        statusByMonth.set(r.referenceMonth, r.status);
+        if (r.invoice) byId.set(r.invoice.id, r.referenceMonth);
+      }
+      const missingInvoiceIds = [
+        ...new Set(
+          entries
+            .map((e) => e.invoiceId)
+            .filter((id): id is string => Boolean(id && !byId.has(id))),
+        ),
+      ];
+      if (missingInvoiceIds.length > 0) {
+        const extraRows = await db
+          .select({ id: invoices.id, referenceMonth: invoices.referenceMonth })
+          .from(invoices)
+          .where(inArray(invoices.id, missingInvoiceIds));
+        for (const r of extraRows) byId.set(r.id, r.referenceMonth);
+      }
       for (const e of entries) {
         const month = e.invoiceId ? byId.get(e.invoiceId) : undefined;
         if (!month) continue;
@@ -232,8 +252,13 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
 
   const toPlan = async (
     plan: PlanRow,
+    opts?: {
+      entriesByPlan?: Map<string, TransactionRow[]>;
+      ledgersByCard?: Map<string, CardLedger>;
+      deferStatusUpdate?: { finished: string[]; active: string[] };
+    },
   ): Promise<{ plan: InstallmentPlan; entries: TransactionRow[] }> => {
-    const { entries, statusOf, monthOf } = await planState(plan);
+    const { entries, statusOf, monthOf } = await planState(plan, opts);
     const summary = planSummary(
       entries.map((e) => ({ amount: e.amount, invoiceStatus: statusOf.get(e.id) ?? 'future' })),
     );
@@ -241,7 +266,12 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
     if (status !== 'cancelled') {
       status = entries.length > 0 && summary.remainingCount === 0 ? 'finished' : 'active';
       if (status !== plan.status) {
-        await db.update(installmentPlans).set({ status }).where(eq(installmentPlans.id, plan.id));
+        if (opts?.deferStatusUpdate) {
+          if (status === 'finished') opts.deferStatusUpdate.finished.push(plan.id);
+          else opts.deferStatusUpdate.active.push(plan.id);
+        } else {
+          await db.update(installmentPlans).set({ status }).where(eq(installmentPlans.id, plan.id));
+        }
       }
     }
     const next = entries.find((e) => statusOf.get(e.id) !== 'paid');
@@ -306,7 +336,76 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
         ),
       )
       .orderBy(desc(installmentPlans.firstDate), desc(installmentPlans.id));
-    const plans = await Promise.all(rows.map(async (r) => (await toPlan(r)).plan));
+    if (rows.length === 0) return { items: [] };
+
+    const planIds = rows.map((r) => r.id);
+    const cardIds = [
+      ...new Set(rows.map((r) => r.cardId).filter((id): id is string => Boolean(id))),
+    ];
+    const t = today();
+
+    const [allEntries, cardRows] = await Promise.all([
+      db
+        .select()
+        .from(transactions)
+        .where(
+          and(inArray(transactions.installmentPlanId, planIds), isNull(transactions.deletedAt)),
+        )
+        .orderBy(asc(transactions.installmentNumber)),
+      cardIds.length
+        ? db
+            .select()
+            .from(creditCards)
+            .where(
+              and(
+                eq(creditCards.spaceId, spaceId),
+                inArray(creditCards.id, cardIds),
+                isNull(creditCards.deletedAt),
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
+
+    const entriesByPlan = new Map<string, TransactionRow[]>();
+    for (const entry of allEntries) {
+      if (!entry.installmentPlanId) continue;
+      const list = entriesByPlan.get(entry.installmentPlanId);
+      if (list) list.push(entry);
+      else entriesByPlan.set(entry.installmentPlanId, [entry]);
+    }
+
+    const ledgers = await Promise.all(cardRows.map((c) => cardLedger(db, c, t)));
+    const ledgersByCard = new Map<string, CardLedger>();
+    cardRows.forEach((c, idx) => {
+      const l = ledgers[idx];
+      if (l) ledgersByCard.set(c.id, l);
+    });
+
+    const deferStatusUpdate = { finished: [] as string[], active: [] as string[] };
+    const plans = await Promise.all(
+      rows.map(
+        async (r) => (await toPlan(r, { entriesByPlan, ledgersByCard, deferStatusUpdate })).plan,
+      ),
+    );
+    const statusUpdates: Promise<unknown>[] = [];
+    if (deferStatusUpdate.finished.length > 0) {
+      statusUpdates.push(
+        db
+          .update(installmentPlans)
+          .set({ status: 'finished' })
+          .where(inArray(installmentPlans.id, deferStatusUpdate.finished)),
+      );
+    }
+    if (deferStatusUpdate.active.length > 0) {
+      statusUpdates.push(
+        db
+          .update(installmentPlans)
+          .set({ status: 'active' })
+          .where(inArray(installmentPlans.id, deferStatusUpdate.active)),
+      );
+    }
+    if (statusUpdates.length > 0) await Promise.all(statusUpdates);
+
     return { items: plans.filter((p) => !query.status || p.status === query.status) };
   });
 

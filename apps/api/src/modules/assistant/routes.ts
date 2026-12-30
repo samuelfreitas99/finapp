@@ -17,7 +17,7 @@ import {
   type AssistantAskResponse,
   type AssistantProposedAction,
 } from '@finapp/shared';
-import { and, asc, desc, eq, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt, ne } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AiChatMessage, AiProvider } from '../../ai';
@@ -34,6 +34,16 @@ import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
 
 const clearConversationsQuerySchema = z.object({
   keepId: z.uuid().optional(),
+});
+
+const listConversationsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  before: z.iso.datetime({ offset: true }).optional(),
+});
+
+const listMessagesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+  before: z.iso.datetime({ offset: true }).optional(),
 });
 
 function formatBrl(cents: number): string {
@@ -489,32 +499,40 @@ async function formatFastToolReply(
  * memória individual e histórico persistente por `(space_id, user_id)` (15.7 / 18.2).
  */
 export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
-  app.get('/assistant/conversations', async (request): Promise<{ items: AiConversation[] }> => {
-    const spaceId = spaceIdOf(request);
-    const userId = currentUser(request).id;
-    const rows = await db
-      .select()
-      .from(aiConversations)
-      .where(
-        and(
-          eq(aiConversations.spaceId, spaceId),
-          eq(aiConversations.userId, userId),
-          isNull(aiConversations.deletedAt),
+  app.get(
+    '/assistant/conversations',
+    async (request): Promise<{ items: AiConversation[]; nextCursor: string | null }> => {
+      const spaceId = spaceIdOf(request);
+      const userId = currentUser(request).id;
+      const q = listConversationsQuerySchema.parse(request.query ?? {});
+      const filters = [
+        eq(aiConversations.spaceId, spaceId),
+        eq(aiConversations.userId, userId),
+        isNull(aiConversations.deletedAt),
+      ];
+      if (q.before) filters.push(lt(aiConversations.updatedAt, new Date(q.before)));
+      const rows = await db
+        .select()
+        .from(aiConversations)
+        .where(and(...filters))
+        .orderBy(desc(aiConversations.updatedAt), desc(aiConversations.id))
+        .limit(q.limit + 1);
+      const hasMore = rows.length > q.limit;
+      const page = rows.slice(0, q.limit);
+      const last = page.at(-1);
+      return {
+        items: page.map((r) =>
+          aiConversationSchema.parse({
+            id: r.id,
+            title: r.title,
+            createdAt: r.createdAt.toISOString(),
+            updatedAt: r.updatedAt.toISOString(),
+          }),
         ),
-      )
-      .orderBy(desc(aiConversations.updatedAt))
-      .limit(30);
-    return {
-      items: rows.map((r) =>
-        aiConversationSchema.parse({
-          id: r.id,
-          title: r.title,
-          createdAt: r.createdAt.toISOString(),
-          updatedAt: r.updatedAt.toISOString(),
-        }),
-      ),
-    };
-  });
+        nextCursor: hasMore && last ? last.updatedAt.toISOString() : null,
+      };
+    },
+  );
 
   app.delete('/assistant/conversations', async (request): Promise<{ deleted: number }> => {
     const spaceId = spaceIdOf(request);
@@ -537,6 +555,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
   app.get('/assistant/conversations/:id', async (request): Promise<AiConversationDetail> => {
     const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
     const userId = currentUser(request).id;
+    const q = listMessagesQuerySchema.parse(request.query ?? {});
     const [conv] = await db
       .select()
       .from(aiConversations)
@@ -550,11 +569,17 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       )
       .limit(1);
     if (!conv) throw notFound('Conversa');
-    const msgs = await db
+    const msgFilters = [eq(aiMessages.conversationId, conv.id)];
+    if (q.before) msgFilters.push(lt(aiMessages.createdAt, new Date(q.before)));
+    const rawMsgs = await db
       .select()
       .from(aiMessages)
-      .where(eq(aiMessages.conversationId, conv.id))
-      .orderBy(asc(aiMessages.createdAt));
+      .where(and(...msgFilters))
+      .orderBy(desc(aiMessages.createdAt), desc(aiMessages.id))
+      .limit(q.limit + 1);
+    const hasMore = rawMsgs.length > q.limit;
+    const msgs = rawMsgs.slice(0, q.limit).reverse();
+    const oldest = msgs[0];
     return aiConversationDetailSchema.parse({
       id: conv.id,
       title: conv.title,
@@ -569,6 +594,8 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         proposedAction: m.proposedAction ?? null,
         createdAt: m.createdAt.toISOString(),
       })),
+      hasMore,
+      nextBefore: hasMore && oldest ? oldest.createdAt.toISOString() : null,
     });
   });
 

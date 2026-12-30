@@ -530,4 +530,79 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(list.map((c) => c.id)).toEqual([c2]);
     expect(list.some((c) => c.id === c1)).toBe(false);
   });
+
+  it('paginates conversations and conversation messages (22.1)', async () => {
+    const convA = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'Primeira conversa paginada' },
+      })
+    ).json().conversationId as string;
+    await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { conversationId: convA, message: 'Segunda pergunta' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { conversationId: convA, message: 'Terceira pergunta' },
+    });
+    const convB = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/spaces/${spaceA}/assistant/ask`,
+        headers: { cookie: cookieA, origin: appUrl },
+        payload: { message: 'Segunda conversa paginada' },
+      })
+    ).json().conversationId as string;
+
+    const page1 = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations?limit=1`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(page1.items).toHaveLength(1);
+    expect(page1.items[0].id).toBe(convB);
+    expect(page1.nextCursor).toBeTruthy();
+
+    const page2 = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations?limit=1&before=${encodeURIComponent(page1.nextCursor)}`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0].id).toBe(convA);
+
+    const msgPage1 = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations/${convA}?limit=2`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(msgPage1.messages).toHaveLength(2);
+    expect(msgPage1.hasMore).toBe(true);
+    expect(msgPage1.nextBefore).toBeTruthy();
+    expect(msgPage1.messages[0].role).toBe('user');
+    expect(msgPage1.messages[1].role).toBe('assistant');
+
+    const msgPage2 = (
+      await app.inject({
+        method: 'GET',
+        url: `/api/spaces/${spaceA}/assistant/conversations/${convA}?limit=2&before=${encodeURIComponent(msgPage1.nextBefore)}`,
+        headers: { cookie: cookieA },
+      })
+    ).json();
+    expect(msgPage2.messages.length).toBeGreaterThanOrEqual(2);
+    expect(msgPage2.messages[0].createdAt < msgPage1.messages[0].createdAt).toBe(true);
+  });
 });

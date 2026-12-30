@@ -109,3 +109,18 @@ export function isPastDue(dueDate: ISODate, today: ISODate, holidays?: HolidaySe
   const set = holidays ?? nationalHolidayDates(year, year + 1);
   return compareDates(today, businessDayAdjust(dueDate, 'next', set)) > 0;
 }
+
+/**
+ * Maior data `d` tal que `isPastDue(d, today, holidays)` é verdadeiro.
+ * Permite filtrar atrasados direto no SQL (`date <= cutoff`) com paginação exata.
+ * @see RN 2
+ */
+export function pastDueCutoffDate(today: ISODate, holidays?: HolidaySet): ISODate {
+  const year = Number(today.slice(0, 4));
+  const set = holidays ?? nationalHolidayDates(year - 1, year);
+  let candidate = addDays(today, -1);
+  for (let i = 0; i < 31 && !isPastDue(candidate, today, set); i++) {
+    candidate = addDays(candidate, -1);
+  }
+  return candidate;
+}

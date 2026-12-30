@@ -144,6 +144,25 @@ export async function installmentsOf(db: DbExecutor, debtId: string) {
     .where(and(eq(debtInstallments.debtId, debtId), isNull(debtInstallments.deletedAt)));
 }
 
+/** Parcelas ativas de várias dívidas em uma única consulta, agrupadas por `debtId`. */
+export async function installmentsByDebtIds(
+  db: DbExecutor,
+  debtIds: readonly string[],
+): Promise<Map<string, InstallmentRow[]>> {
+  const map = new Map<string, InstallmentRow[]>();
+  if (debtIds.length === 0) return map;
+  const rows = await db
+    .select()
+    .from(debtInstallments)
+    .where(and(inArray(debtInstallments.debtId, [...debtIds]), isNull(debtInstallments.deletedAt)));
+  for (const r of rows) {
+    const list = map.get(r.debtId);
+    if (list) list.push(r);
+    else map.set(r.debtId, [r]);
+  }
+  return map;
+}
+
 export async function phasesOf(db: DbExecutor, debtId: string) {
   const rows = await db
     .select()
