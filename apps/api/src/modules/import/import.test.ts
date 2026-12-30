@@ -16,7 +16,7 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
   let market: string;
   let salary: string;
 
-  type Method = 'GET' | 'POST' | 'DELETE';
+  type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
   const api = (method: Method, path: string, payload?: unknown) =>
     app.inject({
       method,
@@ -1290,5 +1290,134 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     });
     expect(res.statusCode).toBeGreaterThanOrEqual(400);
     expect(res.statusCode).toBeLessThan(500);
+  });
+
+  it('keeps extendStart idempotent on retry and handles soft-deleted importKey conflicts on matchId', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Idempotente',
+        type: 'checking',
+        initialBalance: 50000,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+
+    const item = {
+      importKey: 'fit:early-idem-1',
+      date: '2026-09-20',
+      type: 'expense' as const,
+      amount: 12000,
+      description: 'Compra antiga',
+    };
+
+    const first = await api('POST', '/import/commit', {
+      accountId: acc.id,
+      extendStart: true,
+      items: [item],
+    });
+    expect(first.statusCode).toBe(200);
+    const afterFirst = (await api('GET', '/accounts'))
+      .json()
+      .items.find((a: { id: string }) => a.id === acc.id);
+    expect(afterFirst.initialDate).toBe('2026-09-20');
+    expect(afterFirst.initialBalance).toBe(62000);
+    expect(afterFirst.balance).toBe(50000);
+
+    // Reenvio idêntico não pode alterar initialBalance de novo.
+    const second = await api('POST', '/import/commit', {
+      accountId: acc.id,
+      extendStart: true,
+      items: [item],
+    });
+    expect(second.statusCode).toBe(200);
+    const afterSecond = (await api('GET', '/accounts'))
+      .json()
+      .items.find((a: { id: string }) => a.id === acc.id);
+    expect(afterSecond.initialBalance).toBe(62000);
+    expect(afterSecond.balance).toBe(50000);
+
+    // Excluir o lançamento mantém o importKey ocupado; confirmar um previsto com a mesma chave não dá 500.
+    const createdTx = (
+      await api('GET', `/transactions?accountId=${acc.id}&q=${encodeURIComponent('Compra antiga')}`)
+    ).json().items[0];
+    expect((await api('DELETE', `/transactions/${createdTx.id}`)).statusCode).toBe(204);
+
+    const planned = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        status: 'planned',
+        amount: 12000,
+        date: '2026-10-05',
+        description: 'Previsto conflito',
+        accountId: acc.id,
+      })
+    ).json();
+    const matchRes = await api('POST', '/import/commit', {
+      accountId: acc.id,
+      items: [
+        {
+          importKey: 'fit:early-idem-1',
+          date: '2026-10-05',
+          type: 'expense',
+          amount: 12000,
+          description: 'Previsto conflito',
+          matchId: planned.id,
+        },
+      ],
+    });
+    expect(matchRes.statusCode).toBe(200);
+    expect(matchRes.json().confirmed).toBe(1);
+  });
+
+  it('saveRule updates an existing rule pointing to an archived category', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Regra',
+        type: 'checking',
+        initialBalance: 0,
+        initialDate: '2026-10-01',
+      })
+    ).json();
+    const oldCat = (
+      await api('POST', '/categories', { name: 'Antiga Arq', kind: 'expense' })
+    ).json();
+    const newCat = (
+      await api('POST', '/categories', { name: 'Nova Ativa', kind: 'expense' })
+    ).json();
+
+    expect(
+      (
+        await api('POST', '/category-rules', {
+          pattern: 'padaria estrela',
+          categoryId: oldCat.id,
+        })
+      ).statusCode,
+    ).toBe(201);
+    expect((await api('PATCH', `/categories/${oldCat.id}`, { archived: true })).statusCode).toBe(
+      200,
+    );
+
+    const commitRes = await api('POST', '/import/commit', {
+      accountId: acc.id,
+      items: [
+        {
+          importKey: 'fit:rule-reactivate-1',
+          date: '2026-10-06',
+          type: 'expense',
+          amount: 1500,
+          description: 'Padaria Estrela',
+          categoryId: newCat.id,
+          saveRule: true,
+        },
+      ],
+    });
+    expect(commitRes.statusCode).toBe(200);
+    expect(commitRes.json().rulesCreated).toBe(1);
+
+    const rules = (await api('GET', '/category-rules')).json().items as {
+      pattern: string;
+      categoryId: string;
+    }[];
+    expect(rules.find((r) => r.pattern === 'padaria estrela')?.categoryId).toBe(newCat.id);
   });
 });

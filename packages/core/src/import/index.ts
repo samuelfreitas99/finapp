@@ -308,8 +308,13 @@ export function parseCSVStatement(text: string, { invert = false } = {}): Parsed
  */
 export function importKeys(entries: readonly StatementEntry[]): string[] {
   const seen = new Map<string, number>();
+  const seenFit = new Map<string, number>();
   return entries.map((e) => {
-    if (e.fitId) return `fit:${e.fitId}`;
+    if (e.fitId) {
+      const n = (seenFit.get(e.fitId) ?? 0) + 1;
+      seenFit.set(e.fitId, n);
+      return n === 1 ? `fit:${e.fitId}` : `fit:${e.fitId}#${n}`;
+    }
     const base = `${e.date}|${e.amount}|${normalizeText(e.description).slice(0, 80)}`;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);

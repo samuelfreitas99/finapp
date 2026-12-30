@@ -151,4 +151,21 @@ describe('parseBrazilianPdfStatement (15.8)', () => {
     const res = parseBrazilianPdfStatement('Documento sem formato tabular conhecido.', 2026);
     expect(res.entries).toEqual([]);
   });
+
+  it('parses BRL amounts with exact integer cents and infers debit sign when unsigned', () => {
+    const sample = [
+      '10/12/2026 Pagamento boleto internet 120,50',
+      '11/12/2026 Compra farmacia 19,99',
+      '12/12/2026 Pix recebido venda +11.239,28',
+      '13/12/2026 Saldo final 1.155,61',
+    ].join('\n');
+
+    const res = parseBrazilianPdfStatement(sample, 2026);
+    expect(res.entries).toEqual([
+      { date: '2026-12-10', description: 'Pagamento boleto internet', amount: -12050, fitId: null },
+      { date: '2026-12-11', description: 'Compra farmacia', amount: -1999, fitId: null },
+      { date: '2026-12-12', description: 'Pix recebido venda', amount: 1123928, fitId: null },
+    ]);
+    expect(res.ledgerBalance).toEqual({ amount: 115561, date: '2026-12-13' });
+  });
 });

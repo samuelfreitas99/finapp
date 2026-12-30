@@ -51,21 +51,30 @@ export const isOffline = (err: unknown) =>
   (typeof navigator !== 'undefined' && !navigator.onLine);
 
 /**
- * Envia a fila. Para no primeiro erro de rede (tenta de novo depois); lançamentos que o
- * servidor recusar (dados inválidos) saem da fila e são devolvidos para avisar.
+ * Envia a fila com trava contra execuções concorrentes (evita duplicatas quando a montagem
+ * do banner e o evento `online` disparam juntos). Para no primeiro erro de rede; itens
+ * recusados pelo servidor (dados inválidos) saem da fila e são devolvidos para avisar.
  */
-export async function flushQueue(): Promise<{ sent: number; rejected: QueuedEntry[] }> {
-  let sent = 0;
-  const rejected: QueuedEntry[] = [];
-  for (const item of queued()) {
-    try {
-      await api(spacePath(item.spaceId, '/transactions'), { method: 'POST', body: item.body });
-      sent++;
-    } catch (err) {
-      if (isOffline(err)) break;
-      rejected.push(item);
+let inflightFlush: Promise<{ sent: number; rejected: QueuedEntry[] }> | null = null;
+
+export function flushQueue(): Promise<{ sent: number; rejected: QueuedEntry[] }> {
+  if (inflightFlush) return inflightFlush;
+  inflightFlush = (async () => {
+    let sent = 0;
+    const rejected: QueuedEntry[] = [];
+    for (const item of queued()) {
+      try {
+        await api(spacePath(item.spaceId, '/transactions'), { method: 'POST', body: item.body });
+        sent++;
+      } catch (err) {
+        if (isOffline(err)) break;
+        rejected.push(item);
+      }
+      save(queued().filter((q) => q.id !== item.id));
     }
-    save(queued().filter((q) => q.id !== item.id));
-  }
-  return { sent, rejected };
+    return { sent, rejected };
+  })().finally(() => {
+    inflightFlush = null;
+  });
+  return inflightFlush;
 }

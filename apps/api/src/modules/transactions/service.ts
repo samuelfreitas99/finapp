@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
 import {
+  categories,
   contacts,
   debtInstallments,
   invoicePayments,
@@ -20,6 +21,7 @@ export interface TransactionExtra {
   debtId?: string | null;
   invoiceMonth?: string | null;
   invoiceCardId?: string | null;
+  specialKind?: 'reimbursement' | 'third_party' | null;
 }
 
 export function toTransaction(
@@ -41,6 +43,7 @@ export function toTransaction(
     invoiceMonth: extra.invoiceMonth ?? null,
     invoiceCardId: extra.invoiceCardId ?? null,
     invoicePaymentId: row.invoicePaymentId,
+    specialKind: extra.specialKind ?? null,
     reimbursesTransactionId: row.reimbursesTransactionId,
     linkedTransactionId: row.linkedTransactionId,
     installmentPlanId: row.installmentPlanId,
@@ -76,7 +79,10 @@ export async function enrichTransactions(
   const payIds = [
     ...new Set(rows.map((r) => r.invoicePaymentId).filter((id): id is string => Boolean(id))),
   ];
-  const [tagMap, debtInstRows, paymentRows] = await Promise.all([
+  const catIds = [
+    ...new Set(rows.map((r) => r.categoryId).filter((id): id is string => Boolean(id))),
+  ];
+  const [tagMap, debtInstRows, paymentRows, catRows] = await Promise.all([
     tagsOf(
       db,
       rows.map((r) => r.id),
@@ -93,9 +99,21 @@ export async function enrichTransactions(
           .from(invoicePayments)
           .where(inArray(invoicePayments.id, payIds))
       : [],
+    catIds.length
+      ? db
+          .select({ id: categories.id, systemKey: categories.systemKey })
+          .from(categories)
+          .where(inArray(categories.id, catIds))
+      : [],
   ]);
   const debtByInst = new Map(debtInstRows.map((d) => [d.id, d.debtId]));
   const invIdByPayment = new Map(paymentRows.map((p) => [p.id, p.invoiceId]));
+  const specialByCat = new Map<string, 'reimbursement' | 'third_party' | null>(
+    catRows.map((c) => [
+      c.id,
+      c.systemKey === 'reimbursement' || c.systemKey === 'third_party' ? c.systemKey : null,
+    ]),
+  );
   const allInvIds = [
     ...new Set([
       ...rows.map((r) => r.invoiceId).filter((id): id is string => Boolean(id)),
@@ -122,6 +140,7 @@ export async function enrichTransactions(
       debtId: r.debtInstallmentId ? (debtByInst.get(r.debtInstallmentId) ?? null) : null,
       invoiceMonth: inv?.referenceMonth ?? null,
       invoiceCardId: inv?.cardId ?? null,
+      specialKind: r.categoryId ? (specialByCat.get(r.categoryId) ?? null) : null,
     });
   });
 }

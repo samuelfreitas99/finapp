@@ -1256,701 +1256,766 @@ export function importRoutes(
       }
     }
 
-    // Trazer o que é de antes do início da conta: recua o início e acerta o saldo inicial
-    // (saldo inicial novo = antigo − efeito dos itens anteriores), o saldo de hoje não muda.
-    let startDate = target.kind === 'account' ? target.account.initialDate : '';
-    let newInitialDate: string | null = null;
-    if (target.kind === 'account' && body.extendStart) {
-      const earlier = body.items.filter((i) => !i.matchId && i.date < startDate);
-      if (earlier.length) {
-        const effect = earlier.reduce(
-          (s, i) => s + (i.type === 'income' ? i.amount : -i.amount),
-          0,
-        );
-        newInitialDate = earlier.map((i) => i.date).sort()[0] as string;
-        await db
-          .update(accounts)
-          .set({
-            initialDate: newInitialDate,
-            initialBalance: target.account.initialBalance - effect,
-          })
-          .where(eq(accounts.id, target.account.id));
-        startDate = newInitialDate;
-      }
-    }
-    const usable = body.items.filter((i) =>
-      target.kind === 'account'
-        ? i.date >= startDate
-        : !isInvoicePaymentLine(i.description, i.type === 'income' ? i.amount : -i.amount),
-    );
     const now = new Date();
     const t = today();
+    const learnedMemories: { content: string; kind: 'rule_note' | 'habit' }[] = [];
 
-    // Itens que são um lançamento existente: confirma o previsto ou liga o feito à mão.
-    const txIdByImportKey = new Map<string, string>();
-    let confirmed = 0;
-    let linked = 0;
-    for (const item of usable.filter((i) => i.matchId)) {
-      txIdByImportKey.set(item.importKey, item.matchId as string);
-      await db.transaction(async (tx) => {
-        const [row] = await tx
-          .select()
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.id, item.matchId as string),
-              eq(transactions.spaceId, spaceId),
-              target.kind === 'account'
-                ? or(
-                    eq(transactions.accountId, target.account.id),
+    const { created, confirmed, linked, rulesCreated, newInitialDate } = await db.transaction(
+      async (tx) => {
+        // Trazer o que é de antes do início da conta: recua o início e acerta o saldo inicial
+        // (saldo inicial novo = antigo − efeito dos itens anteriores), o saldo de hoje não muda.
+        // Ignora importKeys já existentes para ser 100% idempotente em reenvios.
+        let startDate = target.kind === 'account' ? target.account.initialDate : '';
+        let newInitialDate: string | null = null;
+        if (target.kind === 'account' && body.extendStart) {
+          const candidates = body.items.filter((i) => !i.matchId && i.date < startDate);
+          if (candidates.length) {
+            const existingEarlyKeys = new Set(
+              (
+                await tx
+                  .select({ key: transactions.importKey })
+                  .from(transactions)
+                  .where(
                     and(
-                      eq(transactions.status, 'planned'),
-                      isNull(transactions.invoiceId),
-                      isNull(transactions.transferId),
+                      eq(transactions.accountId, target.account.id),
+                      inArray(
+                        transactions.importKey,
+                        candidates.map((i) => i.importKey),
+                      ),
                     ),
                   )
-                : eq(transactions.invoiceId, invoiceId as string),
-              inArray(
-                transactions.type,
-                item.type === 'income' ? ['income', 'transfer_in'] : ['expense', 'transfer_out'],
-              ),
-              isNull(transactions.deletedAt),
-            ),
-          );
-        if (!row) return;
-        if (row.status === 'planned') {
-          if (row.transferId) {
-            const legs = await transferLegs(tx, spaceId, row.transferId);
-            await tx
-              .update(transactions)
-              .set({
-                status: 'settled',
-                settledAt: now,
-                estimated: false,
-                amount: item.amount,
-                date: item.date,
-              })
-              .where(
-                inArray(
-                  transactions.id,
-                  legs.map((l) => l.id),
-                ),
+              ).flatMap((r) => (r.key ? [r.key] : [])),
+            );
+            const earlier = candidates.filter((i) => !existingEarlyKeys.has(i.importKey));
+            if (earlier.length) {
+              const effect = earlier.reduce(
+                (s, i) => s + (i.type === 'income' ? i.amount : -i.amount),
+                0,
               );
-            await tx
-              .update(transactions)
-              .set({ importKey: item.importKey })
-              .where(eq(transactions.id, row.id));
-          } else {
-            await tx
-              .update(transactions)
-              .set({
-                ...(target.kind === 'account' ? { accountId: target.account.id } : {}),
-                status: 'settled',
-                settledAt: now,
-                estimated: false,
-                amount: item.amount,
-                date: item.date,
-                importKey: item.importKey,
-                ...(row.categoryId ? {} : { categoryId: item.categoryId ?? null }),
-              })
-              .where(eq(transactions.id, row.id));
-            if (row.debtInstallmentId) {
-              await recordInstallmentPayment(tx, {
-                installmentId: row.debtInstallmentId,
-                amount: item.amount,
-                date: item.date,
-                transactionId: row.id,
-                today: t,
-                userId,
-              });
+              newInitialDate = earlier.map((i) => i.date).sort()[0] as string;
+              await tx
+                .update(accounts)
+                .set({
+                  initialDate: newInitialDate,
+                  initialBalance: target.account.initialBalance - effect,
+                })
+                .where(eq(accounts.id, target.account.id));
+              startDate = newInitialDate;
             }
           }
-          confirmed++;
-        } else if (row.status === 'settled' && !row.importKey) {
-          await tx
-            .update(transactions)
-            .set({ importKey: item.importKey })
-            .where(eq(transactions.id, row.id));
-          linked++;
         }
-      });
-    }
+        const usable = body.items.filter((i) =>
+          target.kind === 'account'
+            ? i.date >= startDate
+            : !isInvoicePaymentLine(i.description, i.type === 'income' ? i.amount : -i.amount),
+        );
 
-    const toCreate = usable.filter((i) => !i.matchId);
-    const transferItems = toCreate.filter((i) => target.kind === 'account' && i.transferAccountId);
-    const invoicePayItems = toCreate.filter(
-      (i) => target.kind === 'account' && !i.transferAccountId && i.invoicePaymentTarget,
-    );
-    const loanItems = toCreate.filter(
-      (i) =>
-        target.kind === 'account' &&
-        !i.transferAccountId &&
-        !i.invoicePaymentTarget &&
-        (i.specialAction?.kind === 'loan_given' || i.specialAction?.kind === 'loan_received'),
-    );
-    const replanItems = toCreate.filter((i) => target.kind === 'card' && i.replanPlan);
-    const planItems = toCreate.filter(
-      (i) => target.kind === 'card' && !i.replanPlan && i.installmentPlan,
-    );
-    const regularItems = toCreate.filter(
-      (i) =>
-        !(
-          target.kind === 'account' &&
-          (i.transferAccountId ||
-            i.invoicePaymentTarget ||
-            i.specialAction?.kind === 'loan_given' ||
-            i.specialAction?.kind === 'loan_received')
-        ) && !(target.kind === 'card' && (i.replanPlan || i.installmentPlan)),
-    );
-    let created = 0;
-
-    // Fatura de cartão: reposiciona parcelamentos deslocados e liga `import_key` na parcela atual (12.4).
-    if (replanItems.length && target.kind === 'card') {
-      const invRows = await db
-        .select()
-        .from(invoices)
-        .where(and(eq(invoices.cardId, target.card.id), isNull(invoices.deletedAt)));
-      const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
-      const overrides = (ym: string) => {
-        const r = byMonth.get(ym);
-        return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
-      };
-      for (const item of replanItems) {
-        const rp = item.replanPlan as { planId: string; number: number };
-        const ok = await db.transaction(async (tx) => {
-          const [existsKey] = await tx
-            .select({ id: transactions.id })
+        // Itens que são um lançamento existente: confirma o previsto ou liga o feito à mão.
+        const txIdByImportKey = new Map<string, string>();
+        let confirmed = 0;
+        let linked = 0;
+        for (const item of usable.filter((i) => i.matchId)) {
+          txIdByImportKey.set(item.importKey, item.matchId as string);
+          const [row] = await tx
+            .select()
             .from(transactions)
             .where(
               and(
-                eq(transactions.cardId, target.card.id),
-                eq(transactions.importKey, item.importKey),
-              ),
-            )
-            .limit(1);
-          if (existsKey) return false;
-          const [plan] = await tx
-            .select()
-            .from(installmentPlans)
-            .where(
-              and(
-                eq(installmentPlans.id, rp.planId),
-                eq(installmentPlans.spaceId, spaceId),
-                eq(installmentPlans.cardId, target.card.id),
-                isNull(installmentPlans.deletedAt),
+                eq(transactions.id, item.matchId as string),
+                eq(transactions.spaceId, spaceId),
+                target.kind === 'account'
+                  ? or(
+                      eq(transactions.accountId, target.account.id),
+                      and(
+                        eq(transactions.status, 'planned'),
+                        isNull(transactions.invoiceId),
+                        isNull(transactions.transferId),
+                      ),
+                    )
+                  : eq(transactions.invoiceId, invoiceId as string),
+                inArray(
+                  transactions.type,
+                  item.type === 'income' ? ['income', 'transfer_in'] : ['expense', 'transfer_out'],
+                ),
+                isNull(transactions.deletedAt),
               ),
             );
-          if (!plan) return false;
-          const entries = await tx
-            .select({
-              tx: transactions,
-              referenceMonth: invoices.referenceMonth,
-            })
+          if (!row) continue;
+          const [keyConflict] = await tx
+            .select({ id: transactions.id })
             .from(transactions)
-            .innerJoin(invoices, eq(invoices.id, transactions.invoiceId))
-            .where(and(eq(transactions.installmentPlanId, plan.id), isNull(transactions.deletedAt)))
-            .orderBy(asc(transactions.installmentNumber));
-          if (!entries.length) return false;
-          const replanned = replanCardInstallments(
-            entries.map((e) => ({
-              number: e.tx.installmentNumber ?? 1,
-              amount: e.tx.amount,
-              invoiceMonth: e.referenceMonth,
-              anticipated: e.tx.anticipated,
-            })),
-            { number: rp.number, invoiceMonth: target.month },
-            cardConfig(target.card),
-            overrides,
-          );
-          let maxM = target.month;
-          for (let idx = 0; idx < entries.length; idx++) {
-            const cur = entries[idx];
-            const rep = replanned[idx];
-            if (!cur || !rep) continue;
-            if (rep.toInvoiceMonth > maxM) maxM = rep.toInvoiceMonth;
-            const targetInv = await ensureInvoice(tx, target.card, rep.toInvoiceMonth, userId);
-            const settled = compareDates(rep.date, t) <= 0;
+            .where(
+              and(
+                target.kind === 'account'
+                  ? eq(transactions.accountId, target.account.id)
+                  : eq(transactions.cardId, target.card.id),
+                eq(transactions.importKey, item.importKey),
+                ne(transactions.id, row.id),
+              ),
+            )
+            .limit(1);
+          const safeImportKey = keyConflict ? undefined : item.importKey;
+          if (row.status === 'planned') {
+            if (row.transferId) {
+              const legs = await transferLegs(tx, spaceId, row.transferId);
+              await tx
+                .update(transactions)
+                .set({
+                  status: 'settled',
+                  settledAt: now,
+                  estimated: false,
+                  amount: item.amount,
+                  date: item.date,
+                })
+                .where(
+                  inArray(
+                    transactions.id,
+                    legs.map((l) => l.id),
+                  ),
+                );
+              if (safeImportKey) {
+                await tx
+                  .update(transactions)
+                  .set({ importKey: safeImportKey })
+                  .where(eq(transactions.id, row.id));
+              }
+            } else {
+              await tx
+                .update(transactions)
+                .set({
+                  ...(target.kind === 'account' ? { accountId: target.account.id } : {}),
+                  status: 'settled',
+                  settledAt: now,
+                  estimated: false,
+                  amount: item.amount,
+                  date: item.date,
+                  ...(safeImportKey ? { importKey: safeImportKey } : {}),
+                  ...(row.categoryId ? {} : { categoryId: item.categoryId ?? null }),
+                })
+                .where(eq(transactions.id, row.id));
+              if (row.debtInstallmentId) {
+                await recordInstallmentPayment(tx, {
+                  installmentId: row.debtInstallmentId,
+                  amount: item.amount,
+                  date: item.date,
+                  transactionId: row.id,
+                  today: t,
+                  userId,
+                });
+              }
+            }
+            confirmed++;
+          } else if (row.status === 'settled' && !row.importKey && safeImportKey) {
             await tx
               .update(transactions)
-              .set({
-                invoiceId: targetInv.id,
-                date: rep.date,
-                status: settled ? 'settled' : 'planned',
-                settledAt: settled ? (cur.tx.settledAt ?? now) : null,
-                ...(cur.tx.installmentNumber === rp.number ? { importKey: item.importKey } : {}),
+              .set({ importKey: safeImportKey })
+              .where(eq(transactions.id, row.id));
+            linked++;
+          }
+        }
+
+        const toCreate = usable.filter((i) => !i.matchId);
+        const transferItems = toCreate.filter(
+          (i) => target.kind === 'account' && i.transferAccountId,
+        );
+        const invoicePayItems = toCreate.filter(
+          (i) => target.kind === 'account' && !i.transferAccountId && i.invoicePaymentTarget,
+        );
+        const loanItems = toCreate.filter(
+          (i) =>
+            target.kind === 'account' &&
+            !i.transferAccountId &&
+            !i.invoicePaymentTarget &&
+            (i.specialAction?.kind === 'loan_given' || i.specialAction?.kind === 'loan_received'),
+        );
+        const replanItems = toCreate.filter((i) => target.kind === 'card' && i.replanPlan);
+        const planItems = toCreate.filter(
+          (i) => target.kind === 'card' && !i.replanPlan && i.installmentPlan,
+        );
+        const regularItems = toCreate.filter(
+          (i) =>
+            !(
+              target.kind === 'account' &&
+              (i.transferAccountId ||
+                i.invoicePaymentTarget ||
+                i.specialAction?.kind === 'loan_given' ||
+                i.specialAction?.kind === 'loan_received')
+            ) && !(target.kind === 'card' && (i.replanPlan || i.installmentPlan)),
+        );
+        let created = 0;
+
+        // Fatura de cartão: reposiciona parcelamentos deslocados e liga `import_key` na parcela atual (12.4).
+        if (replanItems.length && target.kind === 'card') {
+          const invRows = await tx
+            .select()
+            .from(invoices)
+            .where(and(eq(invoices.cardId, target.card.id), isNull(invoices.deletedAt)));
+          const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
+          const overrides = (ym: string) => {
+            const r = byMonth.get(ym);
+            return r
+              ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride }
+              : undefined;
+          };
+          for (const item of replanItems) {
+            const rp = item.replanPlan as { planId: string; number: number };
+            const [existsKey] = await tx
+              .select({ id: transactions.id })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.cardId, target.card.id),
+                  eq(transactions.importKey, item.importKey),
+                ),
+              )
+              .limit(1);
+            if (existsKey) continue;
+            const [plan] = await tx
+              .select()
+              .from(installmentPlans)
+              .where(
+                and(
+                  eq(installmentPlans.id, rp.planId),
+                  eq(installmentPlans.spaceId, spaceId),
+                  eq(installmentPlans.cardId, target.card.id),
+                  isNull(installmentPlans.deletedAt),
+                ),
+              );
+            if (!plan) continue;
+            const entries = await tx
+              .select({
+                tx: transactions,
+                referenceMonth: invoices.referenceMonth,
               })
-              .where(eq(transactions.id, cur.tx.id));
+              .from(transactions)
+              .innerJoin(invoices, eq(invoices.id, transactions.invoiceId))
+              .where(
+                and(eq(transactions.installmentPlanId, plan.id), isNull(transactions.deletedAt)),
+              )
+              .orderBy(asc(transactions.installmentNumber));
+            if (!entries.length) continue;
+            const replanned = replanCardInstallments(
+              entries.map((e) => ({
+                number: e.tx.installmentNumber ?? 1,
+                amount: e.tx.amount,
+                invoiceMonth: e.referenceMonth,
+                anticipated: e.tx.anticipated,
+              })),
+              { number: rp.number, invoiceMonth: target.month },
+              cardConfig(target.card),
+              overrides,
+            );
+            let maxM = target.month;
+            for (let idx = 0; idx < entries.length; idx++) {
+              const cur = entries[idx];
+              const rep = replanned[idx];
+              if (!cur || !rep) continue;
+              if (rep.toInvoiceMonth > maxM) maxM = rep.toInvoiceMonth;
+              const targetInv = await ensureInvoice(tx, target.card, rep.toInvoiceMonth, userId);
+              const settled = compareDates(rep.date, t) <= 0;
+              await tx
+                .update(transactions)
+                .set({
+                  invoiceId: targetInv.id,
+                  date: rep.date,
+                  status: settled ? 'settled' : 'planned',
+                  settledAt: settled ? (cur.tx.settledAt ?? now) : null,
+                  ...(cur.tx.installmentNumber === rp.number ? { importKey: item.importKey } : {}),
+                })
+                .where(eq(transactions.id, cur.tx.id));
+            }
+            await cardLedger(tx, target.card, t, { to: maxM });
+            linked++;
           }
-          await cardLedger(tx, target.card, t, { to: maxM });
-          return true;
-        });
-        if (ok) linked++;
-      }
-    }
+        }
 
-    // Fatura de cartão: cria parcelamento k..N ancorado na fatura atual (12.4).
-    if (planItems.length && target.kind === 'card') {
-      const invRows = await db
-        .select()
-        .from(invoices)
-        .where(and(eq(invoices.cardId, target.card.id), isNull(invoices.deletedAt)));
-      const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
-      const overrides = (ym: string) => {
-        const r = byMonth.get(ym);
-        return r ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride } : undefined;
-      };
-      for (const item of planItems) {
-        const spec = item.installmentPlan as {
-          description: string;
-          current: number;
-          total: number;
-        };
-        const ok = await db.transaction(async (tx) => {
-          const [existsKey] = await tx
-            .select({ id: transactions.id })
-            .from(transactions)
-            .where(
-              and(
-                eq(transactions.cardId, target.card.id),
-                eq(transactions.importKey, item.importKey),
-              ),
-            )
-            .limit(1);
-          if (existsKey) return false;
-          const generated = cardInstallments({
-            card: cardConfig(target.card),
-            installmentAmount: item.amount,
-            installments: spec.total,
-            startInstallment: spec.current,
-            anchorInvoiceMonth: target.month,
-            currentDate: t,
-            overrides,
-          });
-          const firstDate = invoicePeriod(
-            cardConfig(target.card),
-            addYearMonths(target.month, -(spec.current - 1)),
-            overrides,
-          ).end;
-          const [plan] = await tx
-            .insert(installmentPlans)
-            .values({
-              spaceId,
-              createdBy: userId,
-              description: spec.description,
-              totalAmount: item.amount * spec.total,
+        // Fatura de cartão: cria parcelamento k..N ancorado na fatura atual (12.4).
+        if (planItems.length && target.kind === 'card') {
+          const invRows = await tx
+            .select()
+            .from(invoices)
+            .where(and(eq(invoices.cardId, target.card.id), isNull(invoices.deletedAt)));
+          const byMonth = new Map(invRows.map((r) => [r.referenceMonth, r]));
+          const overrides = (ym: string) => {
+            const r = byMonth.get(ym);
+            return r
+              ? { closingDate: r.closingDateOverride, dueDate: r.dueDateOverride }
+              : undefined;
+          };
+          for (const item of planItems) {
+            const spec = item.installmentPlan as {
+              description: string;
+              current: number;
+              total: number;
+            };
+            const [existsKey] = await tx
+              .select({ id: transactions.id })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.cardId, target.card.id),
+                  eq(transactions.importKey, item.importKey),
+                ),
+              )
+              .limit(1);
+            if (existsKey) continue;
+            const generated = cardInstallments({
+              card: cardConfig(target.card),
+              installmentAmount: item.amount,
               installments: spec.total,
-              firstDate,
-              cardId: target.card.id,
-              categoryId: item.categoryId ?? null,
               startInstallment: spec.current,
-            })
-            .returning();
-          if (!plan) throw new Error('falha ao criar parcelamento na importação');
-          let maxM = target.month;
-          for (const g of generated) {
-            const invMonth = g.invoiceMonth as string;
-            if (invMonth > maxM) maxM = invMonth;
-            const inv = await ensureInvoice(tx, target.card, invMonth, userId);
-            const isCurrent = g.number === spec.current;
-            const settled = isCurrent || compareDates(g.date, t) <= 0;
-            await tx.insert(transactions).values({
-              spaceId,
-              createdBy: userId,
-              type: 'expense',
-              status: settled ? 'settled' : 'planned',
-              amount: g.amount,
-              date: g.date,
-              description: `${spec.description} (${g.number}/${spec.total})`,
-              cardId: target.card.id,
-              invoiceId: inv.id,
-              categoryId: item.categoryId ?? null,
-              paymentMethod: 'credit',
-              installmentPlanId: plan.id,
-              installmentNumber: g.number,
-              importKey: isCurrent ? item.importKey : null,
-              settledAt: settled ? now : null,
+              anchorInvoiceMonth: target.month,
+              currentDate: t,
+              overrides,
             });
+            const firstDate = invoicePeriod(
+              cardConfig(target.card),
+              addYearMonths(target.month, -(spec.current - 1)),
+              overrides,
+            ).end;
+            const [plan] = await tx
+              .insert(installmentPlans)
+              .values({
+                spaceId,
+                createdBy: userId,
+                description: spec.description,
+                totalAmount: item.amount * spec.total,
+                installments: spec.total,
+                firstDate,
+                cardId: target.card.id,
+                categoryId: item.categoryId ?? null,
+                startInstallment: spec.current,
+              })
+              .returning();
+            if (!plan) throw new Error('falha ao criar parcelamento na importação');
+            let maxM = target.month;
+            for (const g of generated) {
+              const invMonth = g.invoiceMonth as string;
+              if (invMonth > maxM) maxM = invMonth;
+              const inv = await ensureInvoice(tx, target.card, invMonth, userId);
+              const isCurrent = g.number === spec.current;
+              const settled = isCurrent || compareDates(g.date, t) <= 0;
+              await tx.insert(transactions).values({
+                spaceId,
+                createdBy: userId,
+                type: 'expense',
+                status: settled ? 'settled' : 'planned',
+                amount: g.amount,
+                date: g.date,
+                description: `${spec.description} (${g.number}/${spec.total})`,
+                cardId: target.card.id,
+                invoiceId: inv.id,
+                categoryId: item.categoryId ?? null,
+                paymentMethod: 'credit',
+                installmentPlanId: plan.id,
+                installmentNumber: g.number,
+                importKey: isCurrent ? item.importKey : null,
+                settledAt: settled ? now : null,
+              });
+            }
+            await cardLedger(tx, target.card, t, { to: maxM });
+            created++;
           }
-          await cardLedger(tx, target.card, t, { to: maxM });
-          return true;
-        });
-        if (ok) created++;
-      }
-    }
+        }
 
-    if (invoicePayItems.length && target.kind === 'account') {
-      for (const item of invoicePayItems) {
-        const payTarget = item.invoicePaymentTarget as { cardId: string; referenceMonth: string };
-        const cardRow = await findCard(db, spaceId, payTarget.cardId);
-        const inserted = await db.transaction(async (tx) => {
-          const [existsKey] = await tx
-            .select({ id: transactions.id })
-            .from(transactions)
-            .where(
-              and(
-                eq(transactions.accountId, target.account.id),
-                eq(transactions.importKey, item.importKey),
-              ),
-            )
-            .limit(1);
-          if (existsKey) return false;
-          await payInvoice(tx, {
-            spaceId,
-            card: cardRow,
-            month: payTarget.referenceMonth,
-            accountId: target.account.id,
-            amount: item.amount,
-            date: item.date,
-            userId,
-            description: item.description,
-            importKey: item.importKey,
-          });
-          await cardLedger(tx, cardRow, t, { to: payTarget.referenceMonth });
-          return true;
-        });
-        if (inserted) created++;
-      }
-    }
-
-    if (transferItems.length && target.kind === 'account') {
-      if (body.extendCounterpartStart) {
-        const existingTransferKeys = new Set(
-          (
-            await db
-              .select({ key: transactions.importKey })
+        if (invoicePayItems.length && target.kind === 'account') {
+          for (const item of invoicePayItems) {
+            const payTarget = item.invoicePaymentTarget as {
+              cardId: string;
+              referenceMonth: string;
+            };
+            const cardRow = await findCard(tx, spaceId, payTarget.cardId);
+            const [existsKey] = await tx
+              .select({ id: transactions.id })
               .from(transactions)
               .where(
                 and(
                   eq(transactions.accountId, target.account.id),
-                  inArray(
-                    transactions.importKey,
-                    transferItems.map((i) => i.importKey),
-                  ),
+                  eq(transactions.importKey, item.importKey),
                 ),
               )
-          ).flatMap((r) => (r.key ? [r.key] : [])),
-        );
-        const byCounterpart = new Map<string, typeof transferItems>();
-        for (const item of transferItems) {
-          if (existingTransferKeys.has(item.importKey)) continue;
-          const destId = item.transferAccountId as string;
-          const list = byCounterpart.get(destId) ?? [];
-          list.push(item);
-          byCounterpart.set(destId, list);
-        }
-        for (const [counterpartId, itemsForCounterpart] of byCounterpart) {
-          const counterpart = await findAccount(db, spaceId, counterpartId);
-          const earlier = itemsForCounterpart.filter((i) => i.date < counterpart.initialDate);
-          if (earlier.length === 0) continue;
-          const earliestDate = earlier.map((i) => i.date).sort()[0] as string;
-          const [existingTx] = await db
-            .select({ id: transactions.id })
-            .from(transactions)
-            .where(and(eq(transactions.accountId, counterpart.id), isNull(transactions.deletedAt)))
-            .limit(1);
-          const effect = earlier.reduce(
-            (s, i) => s + (i.type === 'expense' ? i.amount : -i.amount),
-            0,
-          );
-          // Caixinha recém-criada (saldo inicial 0 e sem lançamentos): mantém saldo inicial 0
-          // para que os depósitos componham o saldo guardado. Conta já usada: preserva saldo atual.
-          const nextInitialBalance =
-            counterpart.initialBalance === 0 && !existingTx
-              ? 0
-              : counterpart.initialBalance - effect;
-          await db
-            .update(accounts)
-            .set({ initialDate: earliestDate, initialBalance: nextInitialBalance })
-            .where(eq(accounts.id, counterpart.id));
-        }
-      }
-      const transferCatId = await systemCategoryId(db, spaceId, 'transfer');
-      for (const item of transferItems) {
-        const counterpartId = item.transferAccountId as string;
-        const inserted = await db.transaction(async (tx) => {
-          const [existsKey] = await tx
-            .select({ id: transactions.id })
-            .from(transactions)
-            .where(
-              and(
-                eq(transactions.accountId, target.account.id),
-                eq(transactions.importKey, item.importKey),
-              ),
-            )
-            .limit(1);
-          if (existsKey) return false;
-          const transferId = uuidv7();
-          const outAccount = item.type === 'expense' ? target.account.id : counterpartId;
-          const inAccount = item.type === 'expense' ? counterpartId : target.account.id;
-          const common = {
-            spaceId,
-            createdBy: userId,
-            status: 'settled' as const,
-            amount: item.amount,
-            date: item.date,
-            description: item.description,
-            categoryId: transferCatId,
-            transferId,
-            settledAt: now,
-          };
-          await tx.insert(transactions).values([
-            {
-              ...common,
-              type: 'transfer_out' as const,
-              accountId: outAccount,
-              importKey: outAccount === target.account.id ? item.importKey : null,
-            },
-            {
-              ...common,
-              type: 'transfer_in' as const,
-              accountId: inAccount,
-              importKey: inAccount === target.account.id ? item.importKey : null,
-            },
-          ]);
-          return true;
-        });
-        if (inserted) created++;
-      }
-    }
-
-    if (loanItems.length && target.kind === 'account') {
-      const loanCatId = await systemCategoryId(db, spaceId, 'loan');
-      for (const item of loanItems) {
-        const isGiven = item.specialAction?.kind === 'loan_given';
-        const inserted = await db.transaction(async (tx) => {
-          const [existsKey] = await tx
-            .select({ id: transactions.id })
-            .from(transactions)
-            .where(
-              and(
-                eq(transactions.accountId, target.account.id),
-                eq(transactions.importKey, item.importKey),
-              ),
-            )
-            .limit(1);
-          if (existsKey) return false;
-          if (item.specialAction?.contactId) {
-            await assertContact(tx, spaceId, item.specialAction.contactId);
+              .limit(1);
+            if (existsKey) continue;
+            await payInvoice(tx, {
+              spaceId,
+              card: cardRow,
+              month: payTarget.referenceMonth,
+              accountId: target.account.id,
+              amount: item.amount,
+              date: item.date,
+              userId,
+              description: item.description,
+              importKey: item.importKey,
+            });
+            await cardLedger(tx, cardRow, t, { to: payTarget.referenceMonth });
+            created++;
           }
-          const dueDate = addDays(item.date, 30);
-          await insertDebt(
-            tx,
-            spaceId,
-            userId,
-            {
-              name: item.description.slice(0, 80),
-              direction: isGiven ? 'owed_to_me' : 'i_owe',
-              kind: 'personal_loan',
-              principal: item.amount,
-              contactId: item.specialAction?.contactId ?? null,
-              paymentAccountId: target.account.id,
-              paidInstallments: 0,
-              phases: [
+        }
+
+        if (transferItems.length && target.kind === 'account') {
+          if (body.extendCounterpartStart) {
+            const existingTransferKeys = new Set(
+              (
+                await tx
+                  .select({ key: transactions.importKey })
+                  .from(transactions)
+                  .where(
+                    and(
+                      eq(transactions.accountId, target.account.id),
+                      inArray(
+                        transactions.importKey,
+                        transferItems.map((i) => i.importKey),
+                      ),
+                    ),
+                  )
+              ).flatMap((r) => (r.key ? [r.key] : [])),
+            );
+            const byCounterpart = new Map<string, typeof transferItems>();
+            for (const item of transferItems) {
+              if (existingTransferKeys.has(item.importKey)) continue;
+              const destId = item.transferAccountId as string;
+              const list = byCounterpart.get(destId) ?? [];
+              list.push(item);
+              byCounterpart.set(destId, list);
+            }
+            for (const [counterpartId, itemsForCounterpart] of byCounterpart) {
+              const counterpart = await findAccount(tx, spaceId, counterpartId);
+              const earlier = itemsForCounterpart.filter((i) => i.date < counterpart.initialDate);
+              if (earlier.length === 0) continue;
+              const earliestDate = earlier.map((i) => i.date).sort()[0] as string;
+              const [existingTx] = await tx
+                .select({ id: transactions.id })
+                .from(transactions)
+                .where(
+                  and(eq(transactions.accountId, counterpart.id), isNull(transactions.deletedAt)),
+                )
+                .limit(1);
+              const effect = earlier.reduce(
+                (s, i) => s + (i.type === 'expense' ? i.amount : -i.amount),
+                0,
+              );
+              const nextInitialBalance =
+                counterpart.initialBalance === 0 && !existingTx
+                  ? 0
+                  : counterpart.initialBalance - effect;
+              await tx
+                .update(accounts)
+                .set({ initialDate: earliestDate, initialBalance: nextInitialBalance })
+                .where(eq(accounts.id, counterpart.id));
+            }
+          }
+          const transferCatId = await systemCategoryId(tx, spaceId, 'transfer');
+          for (const item of transferItems) {
+            const counterpartId = item.transferAccountId as string;
+            const [existsKey] = await tx
+              .select({ id: transactions.id })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.accountId, target.account.id),
+                  eq(transactions.importKey, item.importKey),
+                ),
+              )
+              .limit(1);
+            if (existsKey) continue;
+            const transferId = uuidv7();
+            const outAccount = item.type === 'expense' ? target.account.id : counterpartId;
+            const inAccount = item.type === 'expense' ? counterpartId : target.account.id;
+            const common = {
+              spaceId,
+              createdBy: userId,
+              status: 'settled' as const,
+              amount: item.amount,
+              date: item.date,
+              description: item.description,
+              categoryId: transferCatId,
+              transferId,
+              settledAt: now,
+            };
+            await tx.insert(transactions).values([
+              {
+                ...common,
+                type: 'transfer_out' as const,
+                accountId: outAccount,
+                importKey: outAccount === target.account.id ? item.importKey : null,
+              },
+              {
+                ...common,
+                type: 'transfer_in' as const,
+                accountId: inAccount,
+                importKey: inAccount === target.account.id ? item.importKey : null,
+              },
+            ]);
+            created++;
+          }
+        }
+
+        if (loanItems.length && target.kind === 'account') {
+          const loanCatId = await systemCategoryId(tx, spaceId, 'loan');
+          for (const item of loanItems) {
+            const isGiven = item.specialAction?.kind === 'loan_given';
+            const [existsKey] = await tx
+              .select({ id: transactions.id })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.accountId, target.account.id),
+                  eq(transactions.importKey, item.importKey),
+                ),
+              )
+              .limit(1);
+            if (existsKey) continue;
+            if (item.specialAction?.contactId) {
+              await assertContact(tx, spaceId, item.specialAction.contactId);
+            }
+            const dueDate = addDays(item.date, 30);
+            await insertDebt(
+              tx,
+              spaceId,
+              userId,
+              {
+                name: item.description.slice(0, 80),
+                direction: isGiven ? 'owed_to_me' : 'i_owe',
+                kind: 'personal_loan',
+                principal: item.amount,
+                contactId: item.specialAction?.contactId ?? null,
+                paymentAccountId: target.account.id,
+                paidInstallments: 0,
+                phases: [
+                  {
+                    name: 'Empréstimo',
+                    system: 'fixed',
+                    total: item.amount,
+                    index: 'none',
+                    installments: 1,
+                    firstDueDate: dueDate,
+                    endsAtCompletion: false,
+                    startsAfterCompletion: false,
+                  },
+                ],
+              },
+              [
                 {
-                  name: 'Empréstimo',
-                  system: 'fixed',
-                  total: item.amount,
-                  index: 'none',
-                  installments: 1,
-                  firstDueDate: dueDate,
-                  endsAtCompletion: false,
-                  startsAfterCompletion: false,
+                  number: 1,
+                  phase: 0,
+                  phaseNumber: 1,
+                  dueDate,
+                  amount: item.amount,
+                  principalPart: item.amount,
+                  interestPart: 0,
+                  balanceAfter: 0,
+                  estimated: false,
                 },
               ],
-            },
-            [
-              {
-                number: 1,
-                phase: 0,
-                phaseNumber: 1,
-                dueDate,
-                amount: item.amount,
-                principalPart: item.amount,
-                interestPart: 0,
-                balanceAfter: 0,
-                estimated: false,
-              },
-            ],
-          );
-          await tx.insert(transactions).values({
-            spaceId,
-            type: isGiven ? 'expense' : 'income',
-            status: 'settled',
-            amount: item.amount,
-            date: item.date,
-            description: item.description,
-            categoryId: loanCatId,
-            accountId: target.account.id,
-            contactId: item.specialAction?.contactId ?? null,
-            importKey: item.importKey,
-            settledAt: now,
-            createdBy: userId,
-          });
-          return true;
-        });
-        if (inserted) created++;
-      }
-    }
-
-    const reimbursementCatId = regularItems.some((i) => i.specialAction?.kind === 'reimbursement')
-      ? await systemCategoryId(db, spaceId, 'reimbursement')
-      : null;
-    const thirdPartyCatId = regularItems.some((i) => i.specialAction?.kind === 'third_party')
-      ? await systemCategoryId(db, spaceId, 'third_party')
-      : null;
-
-    const firstPassRegular = regularItems.filter((i) => !i.specialAction?.reimbursesImportKey);
-    const deferredReimbursements = regularItems.filter((i) =>
-      Boolean(i.specialAction?.reimbursesImportKey),
-    );
-
-    const insertRegularChunk = async (
-      chunk: typeof regularItems,
-      resolveReimbursesId: (item: (typeof regularItems)[number]) => string | null,
-    ) => {
-      const inserted = await db
-        .insert(transactions)
-        .values(
-          chunk.map((i) => {
-            const specialKind = i.specialAction?.kind;
-            const resolvedCategoryId =
-              specialKind === 'reimbursement'
-                ? reimbursementCatId
-                : specialKind === 'third_party'
-                  ? thirdPartyCatId
-                  : (i.categoryId ?? null);
-            return {
+            );
+            await tx.insert(transactions).values({
               spaceId,
-              type: i.type,
-              status: 'settled' as const,
-              amount: i.amount,
-              date: i.date,
-              description: i.description,
-              categoryId: resolvedCategoryId,
-              reimbursesTransactionId:
-                specialKind === 'reimbursement' ? resolveReimbursesId(i) : null,
-              linkedTransactionId:
-                specialKind === 'third_party'
-                  ? (i.specialAction?.linkedTransactionId ?? null)
-                  : null,
-              // Cartão: despesa é compra e receita é estorno, todos na fatura escolhida.
-              ...(target.kind === 'account'
-                ? { accountId: target.account.id }
-                : { cardId: target.card.id, invoiceId, paymentMethod: 'credit' as const }),
-              importKey: i.importKey,
+              type: isGiven ? 'expense' : 'income',
+              status: 'settled',
+              amount: item.amount,
+              date: item.date,
+              description: item.description,
+              categoryId: loanCatId,
+              accountId: target.account.id,
+              contactId: item.specialAction?.contactId ?? null,
+              importKey: item.importKey,
               settledAt: now,
               createdBy: userId,
-            };
-          }),
+            });
+            created++;
+          }
+        }
+
+        const reimbursementCatId = regularItems.some(
+          (i) => i.specialAction?.kind === 'reimbursement',
         )
-        .onConflictDoNothing()
-        .returning({ id: transactions.id, importKey: transactions.importKey });
-      for (const row of inserted) {
-        if (row.importKey) txIdByImportKey.set(row.importKey, row.id);
-      }
-      created += inserted.length;
-    };
+          ? await systemCategoryId(tx, spaceId, 'reimbursement')
+          : null;
+        const thirdPartyCatId = regularItems.some((i) => i.specialAction?.kind === 'third_party')
+          ? await systemCategoryId(tx, spaceId, 'third_party')
+          : null;
 
-    for (let start = 0; start < firstPassRegular.length; start += 200) {
-      const chunk = firstPassRegular.slice(start, start + 200);
-      await insertRegularChunk(chunk, (i) => i.specialAction?.reimbursesTransactionId ?? null);
-    }
+        const firstPassRegular = regularItems.filter((i) => !i.specialAction?.reimbursesImportKey);
+        const deferredReimbursements = regularItems.filter((i) =>
+          Boolean(i.specialAction?.reimbursesImportKey),
+        );
 
-    if (deferredReimbursements.length > 0) {
-      const missingKeys = [
-        ...new Set(
-          deferredReimbursements
-            .map((i) => i.specialAction?.reimbursesImportKey)
-            .filter((k): k is string => Boolean(k && !txIdByImportKey.has(k))),
-        ),
-      ];
-      if (missingKeys.length > 0) {
-        const existingExpenses = await db
-          .select({ id: transactions.id, importKey: transactions.importKey })
-          .from(transactions)
-          .where(
-            and(
-              eq(transactions.spaceId, spaceId),
-              target.kind === 'account'
-                ? eq(transactions.accountId, target.account.id)
-                : eq(transactions.cardId, target.card.id),
-              inArray(transactions.importKey, missingKeys),
-              isNull(transactions.deletedAt),
+        const insertRegularChunk = async (
+          chunk: typeof regularItems,
+          resolveReimbursesId: (item: (typeof regularItems)[number]) => string | null,
+        ) => {
+          const inserted = await tx
+            .insert(transactions)
+            .values(
+              chunk.map((i) => {
+                const specialKind = i.specialAction?.kind;
+                const resolvedCategoryId =
+                  specialKind === 'reimbursement'
+                    ? reimbursementCatId
+                    : specialKind === 'third_party'
+                      ? thirdPartyCatId
+                      : (i.categoryId ?? null);
+                return {
+                  spaceId,
+                  type: i.type,
+                  status: 'settled' as const,
+                  amount: i.amount,
+                  date: i.date,
+                  description: i.description,
+                  categoryId: resolvedCategoryId,
+                  reimbursesTransactionId:
+                    specialKind === 'reimbursement' ? resolveReimbursesId(i) : null,
+                  linkedTransactionId:
+                    specialKind === 'third_party'
+                      ? (i.specialAction?.linkedTransactionId ?? null)
+                      : null,
+                  ...(target.kind === 'account'
+                    ? { accountId: target.account.id }
+                    : { cardId: target.card.id, invoiceId, paymentMethod: 'credit' as const }),
+                  importKey: i.importKey,
+                  settledAt: now,
+                  createdBy: userId,
+                };
+              }),
+            )
+            .onConflictDoNothing()
+            .returning({ id: transactions.id, importKey: transactions.importKey });
+          for (const row of inserted) {
+            if (row.importKey) txIdByImportKey.set(row.importKey, row.id);
+          }
+          created += inserted.length;
+        };
+
+        for (let start = 0; start < firstPassRegular.length; start += 200) {
+          const chunk = firstPassRegular.slice(start, start + 200);
+          await insertRegularChunk(chunk, (i) => i.specialAction?.reimbursesTransactionId ?? null);
+        }
+
+        if (deferredReimbursements.length > 0) {
+          const missingKeys = [
+            ...new Set(
+              deferredReimbursements
+                .map((i) => i.specialAction?.reimbursesImportKey)
+                .filter((k): k is string => Boolean(k && !txIdByImportKey.has(k))),
             ),
-          );
-        for (const row of existingExpenses) {
-          if (row.importKey) txIdByImportKey.set(row.importKey, row.id);
+          ];
+          if (missingKeys.length > 0) {
+            const existingExpenses = await tx
+              .select({ id: transactions.id, importKey: transactions.importKey })
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.spaceId, spaceId),
+                  target.kind === 'account'
+                    ? eq(transactions.accountId, target.account.id)
+                    : eq(transactions.cardId, target.card.id),
+                  inArray(transactions.importKey, missingKeys),
+                  isNull(transactions.deletedAt),
+                ),
+              );
+            for (const row of existingExpenses) {
+              if (row.importKey) txIdByImportKey.set(row.importKey, row.id);
+            }
+          }
+          for (let start = 0; start < deferredReimbursements.length; start += 200) {
+            const chunk = deferredReimbursements.slice(start, start + 200);
+            await insertRegularChunk(chunk, (i) => {
+              const key = i.specialAction?.reimbursesImportKey;
+              return (
+                (key ? txIdByImportKey.get(key) : null) ??
+                i.specialAction?.reimbursesTransactionId ??
+                null
+              );
+            });
+          }
         }
-      }
-      for (let start = 0; start < deferredReimbursements.length; start += 200) {
-        const chunk = deferredReimbursements.slice(start, start + 200);
-        await insertRegularChunk(chunk, (i) => {
-          const key = i.specialAction?.reimbursesImportKey;
-          return (
-            (key ? txIdByImportKey.get(key) : null) ??
-            i.specialAction?.reimbursesTransactionId ??
-            null
-          );
-        });
-      }
-    }
 
-    let rulesCreated = 0;
-    for (const item of body.items) {
-      if (
-        !item.saveRule ||
-        !item.categoryId ||
-        item.categoryId === invoicePayCatId ||
-        item.transferAccountId ||
-        item.specialAction
-      )
-        continue;
-      const pattern = suggestRulePattern(item.description);
-      if (pattern.length < 2 || isGenericRulePattern(pattern)) continue;
-      const rule = await db
-        .insert(categoryRules)
-        .values({ spaceId, pattern, categoryId: item.categoryId, createdBy: userId })
-        .onConflictDoNothing()
-        .returning({ id: categoryRules.id });
-      rulesCreated += rule.length;
-      if (rule.length > 0) {
-        const [cat] = await db
-          .select({ name: categories.name })
-          .from(categories)
-          .where(eq(categories.id, item.categoryId))
-          .limit(1);
-        if (cat) {
-          void recordLearnedMemory(
-            db,
-            spaceId,
-            userId,
-            `Estabelecimento "${pattern}" costuma ser classificado como ${cat.name}.`,
-            'rule_note',
-          ).catch(() => {});
+        let rulesCreated = 0;
+        for (const item of body.items) {
+          if (
+            !item.saveRule ||
+            !item.categoryId ||
+            item.categoryId === invoicePayCatId ||
+            item.transferAccountId ||
+            item.specialAction
+          )
+            continue;
+          const pattern = suggestRulePattern(item.description);
+          if (pattern.length < 2 || isGenericRulePattern(pattern)) continue;
+          const [existingRule] = await tx
+            .select({
+              id: categoryRules.id,
+              deletedAt: categoryRules.deletedAt,
+              catDeletedAt: categories.deletedAt,
+              catArchivedAt: categories.archivedAt,
+            })
+            .from(categoryRules)
+            .leftJoin(categories, eq(categories.id, categoryRules.categoryId))
+            .where(and(eq(categoryRules.spaceId, spaceId), eq(categoryRules.pattern, pattern)))
+            .limit(1);
+          let saved = false;
+          if (!existingRule) {
+            const inserted = await tx
+              .insert(categoryRules)
+              .values({ spaceId, pattern, categoryId: item.categoryId, createdBy: userId })
+              .onConflictDoNothing()
+              .returning({ id: categoryRules.id });
+            saved = inserted.length > 0;
+          } else if (
+            existingRule.deletedAt !== null ||
+            existingRule.catDeletedAt !== null ||
+            existingRule.catArchivedAt !== null
+          ) {
+            await tx
+              .update(categoryRules)
+              .set({
+                categoryId: item.categoryId,
+                deletedAt: null,
+                updatedAt: now,
+              })
+              .where(eq(categoryRules.id, existingRule.id));
+            saved = true;
+          }
+          if (saved) {
+            rulesCreated++;
+            const [cat] = await tx
+              .select({ name: categories.name })
+              .from(categories)
+              .where(eq(categories.id, item.categoryId))
+              .limit(1);
+            if (cat) {
+              learnedMemories.push({
+                content: `Estabelecimento "${pattern}" costuma ser classificado como ${cat.name}.`,
+                kind: 'rule_note',
+              });
+            }
+          }
         }
-      }
-    }
-    // Aprende naturezas especiais confirmadas pelo usuário (sem PII).
-    for (const item of body.items) {
-      if (!item.specialAction) continue;
-      const label =
-        item.specialAction.kind === 'reimbursement'
-          ? 'reembolso'
-          : item.specialAction.kind === 'third_party'
-            ? 'valor de terceiro em trânsito'
-            : item.specialAction.kind === 'loan_given'
-              ? 'empréstimo concedido'
-              : 'empréstimo recebido';
-      const pat = suggestRulePattern(item.description);
-      if (pat.length >= 3) {
-        void recordLearnedMemory(
-          db,
-          spaceId,
-          userId,
-          `Movimentações com "${pat}" costumam ser ${label}.`,
-          'habit',
-        ).catch(() => {});
-      }
+        for (const item of body.items) {
+          if (!item.specialAction) continue;
+          const label =
+            item.specialAction.kind === 'reimbursement'
+              ? 'reembolso'
+              : item.specialAction.kind === 'third_party'
+                ? 'valor de terceiro em trânsito'
+                : item.specialAction.kind === 'loan_given'
+                  ? 'empréstimo concedido'
+                  : 'empréstimo recebido';
+          const pat = suggestRulePattern(item.description);
+          if (pat.length >= 3) {
+            learnedMemories.push({
+              content: `Movimentações com "${pat}" costumam ser ${label}.`,
+              kind: 'habit',
+            });
+          }
+        }
+
+        return { created, confirmed, linked, rulesCreated, newInitialDate };
+      },
+    );
+
+    for (const mem of learnedMemories) {
+      void recordLearnedMemory(db, spaceId, userId, mem.content, mem.kind).catch(() => {});
     }
     let balanceCheck: BalanceCheck | null = null;
     if (target.kind === 'account' && body.statementBalance) {

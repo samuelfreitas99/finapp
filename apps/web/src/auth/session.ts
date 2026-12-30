@@ -1,18 +1,47 @@
 import type { MeResponse, Onboarding, UpdateOnboardingBody } from '@finapp/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError } from '../lib/api';
+import { isOffline } from '../lib/offline-queue';
 
 export const meKey = ['me'] as const;
+const ME_CACHE_KEY = 'finapp.meCache';
 
-/** Sessão atual (`null` se não estiver logado). */
+function readMeCache(): MeResponse | null {
+  try {
+    const raw = localStorage.getItem(ME_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as MeResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMeCache(me: MeResponse | null) {
+  try {
+    if (me) localStorage.setItem(ME_CACHE_KEY, JSON.stringify(me));
+    else localStorage.removeItem(ME_CACHE_KEY);
+  } catch {
+    // armazenamento indisponível
+  }
+}
+
+/** Sessão atual (`null` se não estiver logado). Offline a frio usa o último `/api/me` salvo. */
 export function useMe() {
   return useQuery({
     queryKey: meKey,
     queryFn: async () => {
       try {
-        return await api<MeResponse>('/api/me');
+        const me = await api<MeResponse>('/api/me');
+        writeMeCache(me);
+        return me;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) return null;
+        if (err instanceof ApiError && err.status === 401) {
+          writeMeCache(null);
+          return null;
+        }
+        if (isOffline(err)) {
+          const cached = readMeCache();
+          if (cached) return cached;
+        }
         throw err;
       }
     },
@@ -66,6 +95,7 @@ export function useSignOut() {
   return useMutation({
     mutationFn: () => api('/api/auth/sign-out', { method: 'POST', body: {} }),
     onSuccess: () => {
+      writeMeCache(null);
       qc.clear();
       qc.setQueryData(meKey, null);
     },

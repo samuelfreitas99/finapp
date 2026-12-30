@@ -32,23 +32,38 @@ function updateBalance(current: LedgerBalance | null, next: LedgerBalance): Ledg
   return current;
 }
 
-function parseBrlCents(raw: string): number | null {
+function parseBrlCentsWithSign(raw: string): { amount: number; explicitSign: boolean } | null {
   let cleaned = raw.replace(/r\$/gi, '').replace(/\s+/g, '').trim();
   const inParens = /^\(.*\)$/.test(cleaned);
   if (inParens) cleaned = cleaned.slice(1, -1);
   const isNegative =
     inParens || cleaned.startsWith('-') || cleaned.endsWith('-') || /d$/i.test(cleaned);
   const isPositive = !isNegative && (cleaned.startsWith('+') || /c$/i.test(cleaned));
-  const numStr = cleaned
-    .replace(/[+\-dcDC]/g, '')
-    .replace(/\./g, '')
-    .replace(',', '.');
-  const num = Number(numStr);
-  if (!Number.isFinite(num) || num === 0) return null;
-  const cents = Math.round(Math.abs(num) * 100);
-  if (isNegative) return -cents;
-  if (isPositive) return cents;
-  return cents;
+  const stripped = cleaned.replace(/[+\-dcDC]/g, '');
+  // Aritmética inteira exata (sem float): aceita formato BR (1.234,56) ou ponto decimal (1234.56).
+  let intPart: string;
+  let fracPart = '00';
+  if (stripped.includes(',')) {
+    const [i = '', f = ''] = stripped.split(',');
+    if (stripped.split(',').length > 2) return null;
+    intPart = i.replace(/\./g, '');
+    fracPart = f;
+  } else if (/^\d+\.\d{1,2}$/.test(stripped)) {
+    const [i = '', f = ''] = stripped.split('.');
+    intPart = i;
+    fracPart = f;
+  } else {
+    intPart = stripped.replace(/\./g, '');
+  }
+  if (!/^\d+$/.test(intPart) || !/^\d{0,2}$/.test(fracPart)) return null;
+  const cents = Number(intPart) * 100 + Number(fracPart.padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents) || cents === 0) return null;
+  const explicitSign = isNegative || isPositive;
+  return { amount: isNegative ? -cents : cents, explicitSign };
+}
+
+function parseBrlCents(raw: string): number | null {
+  return parseBrlCentsWithSign(raw)?.amount ?? null;
 }
 
 function normalizeDate(token: string, referenceYear: number): string | null {
@@ -325,10 +340,13 @@ export function parseBrazilianPdfStatement(
         .replace(/^\d{4,}\s+/, '')
         .replace(/[|]+/g, ' ')
         .trim();
-      const amount = parseBrlCents(m2[3]);
+      const parsed = parseBrlCentsWithSign(m2[3]);
       const runningBal = parseBrlCents(m2[4]);
-      if (!date || !description || amount === null) continue;
-      entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
+      if (!date || !description || !parsed) continue;
+      const signed = parsed.explicitSign
+        ? parsed.amount
+        : inferDirectionSign(normalizeText(description)) * Math.abs(parsed.amount);
+      entries.push({ date, description, amount: opts.invert ? -signed : signed, fitId: null });
       if (runningBal !== null) {
         lastBalanceDate = date;
         ledgerBalance = updateBalance(ledgerBalance, { amount: runningBal, date });
@@ -340,9 +358,12 @@ export function parseBrazilianPdfStatement(
     if (!m1?.[1] || !m1[2] || !m1[3]) continue;
     const date = normalizeDate(m1[1], referenceYear);
     const description = m1[2].replace(/[|]+/g, ' ').trim();
-    const amount = parseBrlCents(m1[3]);
-    if (!date || !description || amount === null) continue;
-    entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
+    const parsed = parseBrlCentsWithSign(m1[3]);
+    if (!date || !description || !parsed) continue;
+    const signed = parsed.explicitSign
+      ? parsed.amount
+      : inferDirectionSign(normalizeText(description)) * Math.abs(parsed.amount);
+    entries.push({ date, description, amount: opts.invert ? -signed : signed, fitId: null });
   }
 
   // Fallback para layouts multilinha (ex.: Caixa mobile onde data, descrição, valor e saldo vêm em linhas separadas).
@@ -377,9 +398,12 @@ export function parseBrazilianPdfStatement(
         i = j;
         continue;
       }
-      const amount = parseBrlCents(amtLine);
-      if (amount === null) continue;
-      entries.push({ date, description, amount: opts.invert ? -amount : amount, fitId: null });
+      const parsed = parseBrlCentsWithSign(amtLine);
+      if (!parsed) continue;
+      const signed = parsed.explicitSign
+        ? parsed.amount
+        : inferDirectionSign(normalizeText(description)) * Math.abs(parsed.amount);
+      entries.push({ date, description, amount: opts.invert ? -signed : signed, fitId: null });
 
       const balLine = lines[j + 1];
       if (balLine && onlyAmountRe.test(balLine)) {
