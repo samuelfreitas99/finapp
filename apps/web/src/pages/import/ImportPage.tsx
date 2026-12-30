@@ -415,14 +415,22 @@ export function ImportPage() {
                   ? 'create'
                   : 'none';
               let specialKind: Line['specialKind'] = '';
-              if (!isCard && !r.match && !isOwnTransfer && !invCand) {
+              if (!r.match && !isOwnTransfer && !invCand) {
                 if (r.classification?.kind === 'reimbursement' && r.type === 'income') {
                   specialKind = 'reimbursement';
                 } else if (r.classification?.kind === 'third_party_transit') {
                   specialKind = 'third_party';
-                } else if (r.classification?.kind === 'loan_given' && r.type === 'expense') {
+                } else if (
+                  !isCard &&
+                  r.classification?.kind === 'loan_given' &&
+                  r.type === 'expense'
+                ) {
                   specialKind = 'loan_given';
-                } else if (r.classification?.kind === 'loan_received' && r.type === 'income') {
+                } else if (
+                  !isCard &&
+                  r.classification?.kind === 'loan_received' &&
+                  r.type === 'income'
+                ) {
                   specialKind = 'loan_received';
                 }
               }
@@ -481,14 +489,22 @@ export function ImportPage() {
                   const sug = byKey.get(line.importKey);
                   if (!sug) return line;
                   let nextSpecial = line.specialKind;
-                  if (!isCard && !line.match && !line.treatAsTransfer && !nextSpecial) {
+                  if (!line.match && !line.treatAsTransfer && !nextSpecial) {
                     if (sug.specialKind === 'reimbursement' && line.type === 'income') {
                       nextSpecial = 'reimbursement';
                     } else if (sug.specialKind === 'third_party_transit') {
                       nextSpecial = 'third_party';
-                    } else if (sug.specialKind === 'loan_given' && line.type === 'expense') {
+                    } else if (
+                      !isCard &&
+                      sug.specialKind === 'loan_given' &&
+                      line.type === 'expense'
+                    ) {
                       nextSpecial = 'loan_given';
-                    } else if (sug.specialKind === 'loan_received' && line.type === 'income') {
+                    } else if (
+                      !isCard &&
+                      sug.specialKind === 'loan_received' &&
+                      line.type === 'income'
+                    ) {
                       nextSpecial = 'loan_received';
                     }
                   }
@@ -772,7 +788,11 @@ export function ImportPage() {
               ? { cardId: l.invoiceCardId, referenceMonth: l.invoiceRefMonth }
               : null,
           specialAction:
-            !isCard && !l.match && !l.treatAsTransfer && !l.linkInvoice && l.specialKind
+            !l.match &&
+            !l.treatAsTransfer &&
+            !l.linkInvoice &&
+            l.specialKind &&
+            (!isCard || l.specialKind === 'reimbursement' || l.specialKind === 'third_party')
               ? (() => {
                   const ref = l.specialKind === 'reimbursement' ? l.reimbursesTransactionId : '';
                   const isSameImport = ref.startsWith('import:');
@@ -1465,9 +1485,31 @@ export function ImportPage() {
                     l.installmentAction !== 'replan' && (
                       <div className="import-line__cat">
                         {l.specialKind ? (
-                          <span className="muted">
-                            Categoria técnica aplicada automaticamente para esta natureza.
-                          </span>
+                          <div className="form-actions" style={{ alignItems: 'center' }}>
+                            <span className="muted">
+                              Categoria técnica aplicada automaticamente (
+                              {l.specialKind === 'third_party'
+                                ? 'Valor de terceiro'
+                                : l.specialKind === 'reimbursement'
+                                  ? 'Reembolso'
+                                  : l.specialKind === 'loan_given'
+                                    ? 'Empréstimo concedido'
+                                    : 'Empréstimo recebido'}
+                              ).
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--sm"
+                              onClick={() =>
+                                update(i, {
+                                  specialKind: '',
+                                  reimbursesTransactionId: '',
+                                })
+                              }
+                            >
+                              Voltar para categoria comum
+                            </button>
+                          </div>
                         ) : (
                           <>
                             {!l.chosenCategory &&
@@ -1509,6 +1551,23 @@ export function ImportPage() {
                               title="Categoria"
                               value={l.chosenCategory}
                               onChange={(val) => {
+                                if (val === '__special__:third_party') {
+                                  update(i, {
+                                    specialKind: 'third_party',
+                                    chosenCategory: '',
+                                    reimbursesTransactionId: '',
+                                    saveRule: false,
+                                  });
+                                  return;
+                                }
+                                if (val === '__special__:reimbursement') {
+                                  update(i, {
+                                    specialKind: 'reimbursement',
+                                    chosenCategory: '',
+                                    saveRule: false,
+                                  });
+                                  return;
+                                }
                                 if (val === '__new__') {
                                   setCreatingCatRow(i);
                                   setNewCatName(l.aiSuggestion?.suggestedNewCategory ?? '');
@@ -1532,6 +1591,26 @@ export function ImportPage() {
                                     ]
                                   : []),
                                 { value: '', label: 'Sem categoria' },
+                                ...(!l.invoicePayment
+                                  ? [
+                                      {
+                                        value: '__special__:third_party',
+                                        label: 'Valor de terceiro',
+                                        group: 'Especiais (fora do resultado)',
+                                        subtitle: 'Compra ou repasse para outra pessoa',
+                                      },
+                                      ...(l.type === 'income'
+                                        ? [
+                                            {
+                                              value: '__special__:reimbursement',
+                                              label: 'Reembolso',
+                                              group: 'Especiais (fora do resultado)',
+                                              subtitle: 'Devolução que abate da despesa original',
+                                            },
+                                          ]
+                                        : []),
+                                    ]
+                                  : []),
                                 ...groupedOptionsFor(l.type).map((c) => ({
                                   value: c.id,
                                   label: c.label,
@@ -1628,7 +1707,7 @@ export function ImportPage() {
                               )}
                           </>
                         )}
-                        {!isCard && !l.invoicePayment && (
+                        {!l.invoicePayment && (
                           <div className="field">
                             <SelectMenu
                               compact
@@ -1649,7 +1728,13 @@ export function ImportPage() {
                               options={[
                                 {
                                   value: '',
-                                  label: l.type === 'income' ? 'Receita comum' : 'Despesa comum',
+                                  label: isCard
+                                    ? l.type === 'income'
+                                      ? 'Estorno / crédito comum'
+                                      : 'Compra comum'
+                                    : l.type === 'income'
+                                      ? 'Receita comum'
+                                      : 'Despesa comum',
                                 },
                                 ...(l.type === 'income'
                                   ? [
@@ -1663,9 +1748,11 @@ export function ImportPage() {
                                 {
                                   value: 'third_party',
                                   label: 'Valor de terceiro',
-                                  subtitle: 'Dinheiro em trânsito (não conta no resultado)',
+                                  subtitle: isCard
+                                    ? 'Compra para outra pessoa (separada na fatura)'
+                                    : 'Dinheiro em trânsito (não conta no resultado)',
                                 },
-                                ...(l.type === 'expense'
+                                ...(!isCard && l.type === 'expense'
                                   ? [
                                       {
                                         value: 'loan_given',
@@ -1674,7 +1761,7 @@ export function ImportPage() {
                                       },
                                     ]
                                   : []),
-                                ...(l.type === 'income'
+                                ...(!isCard && l.type === 'income'
                                   ? [
                                       {
                                         value: 'loan_received',

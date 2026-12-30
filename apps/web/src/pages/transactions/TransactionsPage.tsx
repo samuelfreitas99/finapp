@@ -5,6 +5,7 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  FileUp,
   ListOrdered,
   Plus,
   Scale,
@@ -305,7 +306,11 @@ export function TransactionsPage() {
       <PageHeader
         title="Lançamentos"
         action={
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Link to="/importar?retorno=/lancamentos" className="btn btn--ghost">
+              <FileUp size={18} aria-hidden="true" />
+              Importar
+            </Link>
             <button
               type="button"
               className="btn"

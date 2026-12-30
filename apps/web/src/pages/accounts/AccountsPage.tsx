@@ -1,6 +1,6 @@
 import { todayIn } from '@finapp/core';
 import type { Account } from '@finapp/shared';
-import { ChevronRight, Landmark, PiggyBank, Plus } from 'lucide-react';
+import { ChevronRight, FileUp, Landmark, PiggyBank, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { MoneyInput } from '../../components/MoneyInput';
@@ -131,10 +131,16 @@ export function AccountsPage() {
         title="Contas"
         back="/mais"
         action={
-          <Link to="/contas/nova" className="btn btn--primary">
-            <Plus size={18} aria-hidden="true" />
-            Nova conta
-          </Link>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Link to="/importar?retorno=/contas" className="btn btn--ghost">
+              <FileUp size={18} aria-hidden="true" />
+              Importar
+            </Link>
+            <Link to="/contas/nova" className="btn btn--primary">
+              <Plus size={18} aria-hidden="true" />
+              Nova conta
+            </Link>
+          </div>
         }
       />
 

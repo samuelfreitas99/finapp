@@ -1544,6 +1544,9 @@ export function importRoutes(
 
         // Fatura de cartão: cria parcelamento k..N ancorado na fatura atual (12.4).
         if (planItems.length && target.kind === 'card') {
+          const planThirdPartyCatId = planItems.some((i) => i.specialAction?.kind === 'third_party')
+            ? await systemCategoryId(tx, spaceId, 'third_party')
+            : null;
           const invRows = await tx
             .select()
             .from(invoices)
@@ -1556,6 +1559,10 @@ export function importRoutes(
               : undefined;
           };
           for (const item of planItems) {
+            const planCategoryId =
+              item.specialAction?.kind === 'third_party'
+                ? planThirdPartyCatId
+                : (item.categoryId ?? null);
             const spec = item.installmentPlan as {
               description: string;
               current: number;
@@ -1596,7 +1603,7 @@ export function importRoutes(
                 installments: spec.total,
                 firstDate,
                 cardId: target.card.id,
-                categoryId: item.categoryId ?? null,
+                categoryId: planCategoryId,
                 startInstallment: spec.current,
               })
               .returning();
@@ -1618,7 +1625,7 @@ export function importRoutes(
                 description: `${spec.description} (${g.number}/${spec.total})`,
                 cardId: target.card.id,
                 invoiceId: inv.id,
-                categoryId: item.categoryId ?? null,
+                categoryId: planCategoryId,
                 paymentMethod: 'credit',
                 installmentPlanId: plan.id,
                 installmentNumber: g.number,

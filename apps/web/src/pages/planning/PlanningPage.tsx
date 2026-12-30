@@ -128,8 +128,8 @@ export function PlanningPage() {
     setReviewBusy(true);
     try {
       const qs = new URLSearchParams();
-      if (includeCardAverage) qs.set('includeCardAverage', '1');
-      if (propertyWorstCase) qs.set('propertyWorstCase', '1');
+      qs.set('includeCardAverage', String(includeCardAverage));
+      qs.set('propertyWorstCase', String(propertyWorstCase));
       const res = await api<ProjectionReview>(
         spacePath(spaceId, `/projection/ai-review?${qs.toString()}`),
       );

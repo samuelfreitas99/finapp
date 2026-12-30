@@ -1420,4 +1420,64 @@ describe.skipIf(!testDatabaseUrl)('import API (integration)', () => {
     }[];
     expect(rules.find((r) => r.pattern === 'padaria estrela')?.categoryId).toBe(newCat.id);
   });
+
+  it('commits card purchases, card installments as third_party, and card credits as reimbursement', async () => {
+    const card = (
+      await api('POST', '/cards', {
+        name: 'Cartão Especiais',
+        limitAmount: 500_000,
+        closingDay: 5,
+        dueDay: 12,
+      })
+    ).json();
+    const commitRes = await api('POST', '/import/commit', {
+      cardId: card.id,
+      invoiceMonth: '2026-10',
+      items: [
+        {
+          importKey: 'card:tp-single-1',
+          date: '2026-09-20',
+          type: 'expense',
+          amount: 15_000,
+          description: 'Compra amigo avulsa',
+          specialAction: { kind: 'third_party' },
+        },
+        {
+          importKey: 'card:tp-inst-1',
+          date: '2026-09-21',
+          type: 'expense',
+          amount: 10_000,
+          description: 'Celular amigo 2/3',
+          specialAction: { kind: 'third_party' },
+          installmentPlan: { description: 'Celular amigo', current: 2, total: 3 },
+        },
+        {
+          importKey: 'card:reimb-1',
+          date: '2026-09-22',
+          type: 'income',
+          amount: 5_000,
+          description: 'Reembolso loja',
+          specialAction: { kind: 'reimbursement' },
+        },
+      ],
+    });
+    expect(commitRes.statusCode).toBe(200);
+    expect(commitRes.json().created).toBe(3);
+
+    const cats = (await api('GET', '/categories?includeSystem=true')).json().items as {
+      id: string;
+      systemKey: string | null;
+    }[];
+    const tpCatId = cats.find((c) => c.systemKey === 'third_party')?.id;
+    const reimbCatId = cats.find((c) => c.systemKey === 'reimbursement')?.id;
+    expect(tpCatId).toBeTruthy();
+    expect(reimbCatId).toBeTruthy();
+
+    const inv = (await api('GET', `/cards/${card.id}/invoices/2026-10`)).json();
+    expect(inv.thirdPartyAmount).toBe(25_000);
+    const items = inv.entries as { description: string; categoryId: string | null }[];
+    expect(items.find((i) => i.description === 'Compra amigo avulsa')?.categoryId).toBe(tpCatId);
+    expect(items.find((i) => i.description.startsWith('Celular amigo'))?.categoryId).toBe(tpCatId);
+    expect(items.find((i) => i.description === 'Reembolso loja')?.categoryId).toBe(reimbCatId);
+  });
 });

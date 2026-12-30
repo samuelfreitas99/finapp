@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CalendarCheck,
   CreditCard,
+  FileUp,
   Landmark,
   Plus,
   Sparkles,
@@ -161,6 +162,12 @@ export function HomePage() {
             <Sparkles size={18} aria-hidden="true" /> Análises e simulador
           </span>
           <span className="home-shortcut__hint">Recorrências, alertas e cenários</span>
+        </Link>
+        <Link to="/importar" className="home-shortcut">
+          <span className="home-shortcut__head">
+            <FileUp size={18} aria-hidden="true" /> Importar extrato
+          </span>
+          <span className="home-shortcut__hint">OFX, CSV, PDF ou print</span>
         </Link>
       </section>
 
