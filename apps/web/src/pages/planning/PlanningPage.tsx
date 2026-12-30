@@ -1,16 +1,27 @@
 import { parseYearMonth } from '@finapp/core';
 import type { ProjectionMonthDto } from '@finapp/shared';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { BarChart } from '../../components/BarChart';
 import { PageHeader } from '../../components/PageHeader';
+import { useToast } from '../../components/Toast';
+import { api, spacePath } from '../../lib/api';
 import { monthLabel } from '../../lib/dates';
 import { compactBRL, formatDate, money, monthShort } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
 import { projectionItemHref } from '../../lib/links';
-import { useProjection, useProjectionMonth } from '../../lib/queries';
+import { useProjection, useProjectionMonth, useSpaceId } from '../../lib/queries';
 import { errorText } from '../transactions/EntryForm';
+
+interface ProjectionReview {
+  source: 'ai' | 'deterministic';
+  summary: string;
+  lowestMonth: { month: string; closingBalance: number };
+  negativeMonths: { month: string; closingBalance: number }[];
+  breakdown: { invoices: number; fixed: number; debts: number; other: number };
+}
 
 const RANGES = [6, 12, 24] as const;
 
@@ -107,7 +118,28 @@ export function PlanningPage() {
   const opts = { includeCardAverage, propertyWorstCase };
   const projection = useProjection(months, opts);
   const { hidden } = useHiddenValues();
+  const spaceId = useSpaceId();
+  const toast = useToast();
   const [selected, setSelected] = useState<string | null>(null);
+  const [review, setReview] = useState<ProjectionReview | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+
+  const loadReview = async () => {
+    setReviewBusy(true);
+    try {
+      const qs = new URLSearchParams();
+      if (includeCardAverage) qs.set('includeCardAverage', '1');
+      if (propertyWorstCase) qs.set('propertyWorstCase', '1');
+      const res = await api<ProjectionReview>(
+        spacePath(spaceId, `/projection/ai-review?${qs.toString()}`),
+      );
+      setReview(res);
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
 
   const data = projection.data?.months ?? [];
   const sel = data.find((m) => m.month === selected) ?? data[0];
@@ -190,6 +222,37 @@ export function PlanningPage() {
               hoje: {money(projection.data?.startingBalance ?? 0, hidden)}
             </span>
           </div>
+        </section>
+      )}
+
+      {projection.data && (
+        <section className="card card--pad stack" aria-label="Análise da projeção">
+          <div className="section-head">
+            <h2>Visão geral dos próximos 6 meses</h2>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={reviewBusy}
+              onClick={() => void loadReview()}
+            >
+              <Sparkles size={15} aria-hidden="true" />
+              {reviewBusy ? 'Analisando…' : 'Analisar projeção'}
+            </button>
+          </div>
+          {reviewBusy && <AiLoadingBanner compact label="Analisando projeção…" />}
+          {review && !reviewBusy && (
+            <div className="stack" role="status">
+              <p>{review.summary}</p>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ justifySelf: 'start' }}
+                onClick={() => setReview(null)}
+              >
+                Fechar análise
+              </button>
+            </div>
+          )}
         </section>
       )}
 

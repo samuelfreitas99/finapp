@@ -11,6 +11,7 @@ import {
   parseISODate,
   planSummary,
   replanCardInstallments,
+  yearMonthOf,
   type Installment,
   type InstallmentInvoiceStatus,
   type ISODate,
@@ -35,7 +36,9 @@ import { creditCards, installmentPlans, invoices, transactions } from '../../db/
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
+import { createShortTtlCache, formatBrlForAi } from '../../ai';
 import { accountForEntry } from '../accounts/service';
+import { sanitizeAssistantReply } from '../assistant/guardrails';
 import {
   cardConfig,
   cardForEntry,
@@ -59,7 +62,8 @@ const label = (description: string, k: number, n: number) => `${description} (${
  * antecipação e cancelamento.
  * @see docs/api.md › Faturas e parcelamentos, RN 5
  */
-export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function installmentRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
+  const reviewCache = createShortTtlCache<string>(5 * 60_000);
   /** Gera as parcelas pela regra do core (sem gravar). */
   const generate = async (
     tx: DbExecutor,
@@ -407,6 +411,208 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
     if (statusUpdates.length > 0) await Promise.all(statusUpdates);
 
     return { items: plans.filter((p) => !query.status || p.status === query.status) };
+  });
+
+  /** Análise sob demanda dos parcelamentos ativos: peso mensal, próximos meses e o que termina logo. */
+  app.get('/installment-plans/ai-review', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const t = today();
+    const currentYm = yearMonthOf(t);
+    const rows = await db
+      .select()
+      .from(installmentPlans)
+      .where(
+        and(
+          eq(installmentPlans.spaceId, spaceId),
+          eq(installmentPlans.status, 'active'),
+          isNull(installmentPlans.deletedAt),
+        ),
+      )
+      .orderBy(desc(installmentPlans.firstDate));
+
+    const nextMonthsKeys = [
+      addYearMonths(currentYm, 1),
+      addYearMonths(currentYm, 2),
+      addYearMonths(currentYm, 3),
+    ];
+    const monthTotals = new Map<string, number>([
+      [currentYm, 0],
+      ...nextMonthsKeys.map((m): [string, number] => [m, 0]),
+    ]);
+
+    if (rows.length === 0) {
+      return {
+        source: 'deterministic' as const,
+        summary: 'Você não tem parcelamentos ativos no momento.',
+        currentMonthTotal: 0,
+        nextMonths: nextMonthsKeys.map((month) => ({ month, amount: 0 })),
+        endingSoon: [],
+        freedMonthlyAfterEndingSoon: 0,
+        largestActive: null,
+      };
+    }
+
+    const planIds = rows.map((r) => r.id);
+    const cardIds = [
+      ...new Set(rows.map((r) => r.cardId).filter((id): id is string => Boolean(id))),
+    ];
+    const [allEntries, cardRows] = await Promise.all([
+      db
+        .select()
+        .from(transactions)
+        .where(
+          and(inArray(transactions.installmentPlanId, planIds), isNull(transactions.deletedAt)),
+        )
+        .orderBy(asc(transactions.installmentNumber)),
+      cardIds.length
+        ? db
+            .select()
+            .from(creditCards)
+            .where(
+              and(
+                eq(creditCards.spaceId, spaceId),
+                inArray(creditCards.id, cardIds),
+                isNull(creditCards.deletedAt),
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
+
+    const entriesByPlan = new Map<string, TransactionRow[]>();
+    for (const e of allEntries) {
+      if (!e.installmentPlanId) continue;
+      const list = entriesByPlan.get(e.installmentPlanId);
+      if (list) list.push(e);
+      else entriesByPlan.set(e.installmentPlanId, [e]);
+    }
+
+    const ledgers = await Promise.all(cardRows.map((c) => cardLedger(db, c, t)));
+    const ledgersByCard = new Map<string, CardLedger>();
+    cardRows.forEach((c, idx) => {
+      const l = ledgers[idx];
+      if (l) ledgersByCard.set(c.id, l);
+    });
+
+    const activePlans = (
+      await Promise.all(
+        rows.map(async (r) => (await toPlan(r, { entriesByPlan, ledgersByCard })).plan),
+      )
+    ).filter((p) => p.status === 'active');
+
+    for (const plan of activePlans) {
+      const entries = entriesByPlan.get(plan.id) ?? [];
+      const cardLedgerData = plan.cardId ? ledgersByCard.get(plan.cardId) : undefined;
+      for (const e of entries) {
+        let ym: string | null;
+        if (plan.cardId && e.invoiceId && cardLedgerData) {
+          const invRow = cardLedgerData.rows.find((row) => row.invoice?.id === e.invoiceId);
+          ym = invRow?.referenceMonth ?? null;
+        } else {
+          ym = yearMonthOf(e.date);
+        }
+        if (ym && monthTotals.has(ym)) {
+          monthTotals.set(ym, (monthTotals.get(ym) ?? 0) + e.amount);
+        }
+      }
+    }
+
+    const currentMonthTotal = monthTotals.get(currentYm) ?? 0;
+    const nextMonths = nextMonthsKeys.map((month) => ({
+      month,
+      amount: monthTotals.get(month) ?? 0,
+    }));
+    const endingSoon = activePlans
+      .filter((p) => p.summary.remainingCount > 0 && p.summary.remainingCount <= 2)
+      .map((p) => ({
+        id: p.id,
+        description: p.description,
+        remainingCount: p.summary.remainingCount,
+        installmentAmount: p.next?.amount ?? 0,
+      }))
+      .sort((a, b) => a.remainingCount - b.remainingCount);
+    const freedMonthlyAfterEndingSoon = endingSoon.reduce((s, p) => s + p.installmentAmount, 0);
+    const largest = activePlans
+      .filter((p) => p.next !== null)
+      .sort((a, b) => (b.next?.amount ?? 0) - (a.next?.amount ?? 0))[0];
+    const largestActive = largest?.next
+      ? {
+          id: largest.id,
+          description: largest.description,
+          amount: largest.next.amount,
+          remainingCount: largest.summary.remainingCount,
+        }
+      : null;
+
+    const fmt = (cents: number) =>
+      (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    const summaryParts = [
+      `Você tem ${activePlans.length} parcelamento(s) ativo(s) somando ${fmt(currentMonthTotal)} neste mês.`,
+    ];
+    if (endingSoon.length > 0) {
+      summaryParts.push(
+        `${endingSoon.length} termina(m) em até 2 parcelas, liberando cerca de ${fmt(freedMonthlyAfterEndingSoon)}/mês.`,
+      );
+    }
+    if (largestActive) {
+      summaryParts.push(
+        `A maior parcela atual é "${largestActive.description}" (${fmt(largestActive.amount)}).`,
+      );
+    }
+    const fallback = summaryParts.join(' ');
+
+    if (!ai?.isEnabled()) {
+      return {
+        source: 'deterministic' as const,
+        summary: fallback,
+        currentMonthTotal,
+        nextMonths,
+        endingSoon,
+        freedMonthlyAfterEndingSoon,
+        largestActive,
+      };
+    }
+
+    const cacheKey = `${spaceId}:${currentYm}:${activePlans.length}:${currentMonthTotal}:${freedMonthlyAfterEndingSoon}`;
+    const cached = reviewCache.get(cacheKey);
+    if (cached) {
+      return {
+        source: 'ai' as const,
+        summary: cached,
+        currentMonthTotal,
+        nextMonths,
+        endingSoon,
+        freedMonthlyAfterEndingSoon,
+        largestActive,
+      };
+    }
+
+    const rawAi = await ai.summarizeInsights({
+      context: 'Análise curta e prática dos parcelamentos ativos do usuário',
+      ativos: activePlans.length,
+      totalMesAtual: formatBrlForAi(currentMonthTotal),
+      proximosMeses: nextMonths.map((m) => ({ mes: m.month, total: formatBrlForAi(m.amount) })),
+      terminandoLogo: endingSoon.length,
+      folgaMensalLiberada: formatBrlForAi(freedMonthlyAfterEndingSoon),
+      maiorParcela: largestActive
+        ? {
+            descricao: largestActive.description,
+            valor: formatBrlForAi(largestActive.amount),
+            restantes: largestActive.remainingCount,
+          }
+        : null,
+    });
+    const aiText = rawAi ? sanitizeAssistantReply(rawAi) : '';
+    if (aiText) reviewCache.set(cacheKey, aiText);
+
+    return {
+      source: aiText ? ('ai' as const) : ('deterministic' as const),
+      summary: aiText || fallback,
+      currentMonthTotal,
+      nextMonths,
+      endingSoon,
+      freedMonthlyAfterEndingSoon,
+      largestActive,
+    };
   });
 
   app.get('/installment-plans/:id', async (request) => {

@@ -1,14 +1,22 @@
 import type { Goal } from '@finapp/shared';
-import { Archive, Flag, Trash2, Undo2 } from 'lucide-react';
+import { Archive, Flag, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { MoneyInput } from '../../components/MoneyInput';
 import { PageHeader } from '../../components/PageHeader';
 import { SelectMenu } from '../../components/SelectMenu';
 import { useToast } from '../../components/Toast';
+import { api, spacePath } from '../../lib/api';
 import { formatDate, money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useAccounts, useGoalDeposits, useGoalMutations, useGoals } from '../../lib/queries';
+import {
+  useAccounts,
+  useGoalDeposits,
+  useGoalMutations,
+  useGoals,
+  useSpaceId,
+} from '../../lib/queries';
 import { errorText } from '../transactions/EntryForm';
 
 interface Draft {
@@ -177,7 +185,34 @@ function GoalCard({
 /** Metas de poupança (RN 8): alvo, prazo, aporte mensal sugerido. */
 export function GoalsPage() {
   const toast = useToast();
+  const spaceId = useSpaceId();
   const goals = useGoals();
+  const [review, setReview] = useState<{
+    source: 'ai' | 'deterministic';
+    summary: string;
+    totalMonthlySuggested: number;
+    avgMonthlySurplus: number;
+    feasible: boolean;
+  } | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+
+  const loadReview = async () => {
+    setReviewBusy(true);
+    try {
+      const res = await api<{
+        source: 'ai' | 'deterministic';
+        summary: string;
+        totalMonthlySuggested: number;
+        avgMonthlySurplus: number;
+        feasible: boolean;
+      }>(spacePath(spaceId, '/goals/ai-review'));
+      setReview(res);
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
   const accounts = useAccounts();
   const { create, update, deposit, remove } = useGoalMutations();
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -252,6 +287,36 @@ export function GoalsPage() {
           ) : undefined
         }
       />
+      {items.length > 0 && !draft && (
+        <section className="card card--pad stack" aria-label="Viabilidade das metas">
+          <div className="section-head">
+            <h2>Suas metas cabem no orçamento?</h2>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={reviewBusy}
+              onClick={() => void loadReview()}
+            >
+              <Sparkles size={15} aria-hidden="true" />
+              {reviewBusy ? 'Analisando…' : 'Analisar metas'}
+            </button>
+          </div>
+          {reviewBusy && <AiLoadingBanner compact label="Analisando metas…" />}
+          {review && !reviewBusy && (
+            <div className="stack" role="status">
+              <p>{review.summary}</p>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ justifySelf: 'start' }}
+                onClick={() => setReview(null)}
+              >
+                Fechar análise
+              </button>
+            </div>
+          )}
+        </section>
+      )}
       {goals.isError && (
         <p className="alert alert--error" role="alert">
           {errorText(goals.error)}

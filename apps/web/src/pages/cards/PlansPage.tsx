@@ -1,13 +1,37 @@
-import { Plus } from 'lucide-react';
+import { Plus, Sparkles } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
+import { AiLoadingBanner } from '../../components/AiLoadingBanner';
 import { PageHeader } from '../../components/PageHeader';
 import { SelectMenu } from '../../components/SelectMenu';
+import { useToast } from '../../components/Toast';
+import { api, spacePath } from '../../lib/api';
 import { currentMonth, monthLabel } from '../../lib/dates';
 import { money } from '../../lib/format';
 import { useHiddenValues } from '../../lib/hidden-values';
-import { useAccounts, useCards, useInstallmentPlans } from '../../lib/queries';
+import { useAccounts, useCards, useInstallmentPlans, useSpaceId } from '../../lib/queries';
+import { errorText } from '../transactions/EntryForm';
 import { PlanList } from './PlanList';
+
+interface InstallmentReview {
+  source: 'ai' | 'deterministic';
+  summary: string;
+  currentMonthTotal: number;
+  nextMonths: { month: string; amount: number }[];
+  endingSoon: {
+    id: string;
+    description: string;
+    remainingCount: number;
+    installmentAmount: number;
+  }[];
+  freedMonthlyAfterEndingSoon: number;
+  largestActive: {
+    id: string;
+    description: string;
+    amount: number;
+    remainingCount: number;
+  } | null;
+}
 
 type StatusTab = 'active' | 'ending' | 'finished' | 'cancelled';
 type SortBy = 'default' | 'ending_first' | 'highest';
@@ -15,10 +39,26 @@ type SortBy = 'default' | 'ending_first' | 'highest';
 /** Todos os parcelamentos: no cartão e carnês/boletos nas contas (RN 5.6, 14.2). */
 export function PlansPage() {
   const { hidden } = useHiddenValues();
+  const spaceId = useSpaceId();
+  const toast = useToast();
   const [tab, setTab] = useState<StatusTab>('active');
   const [showCancelled, setShowCancelled] = useState(false);
   const [source, setSource] = useState<string>('all');
   const [sortBy, setSortBy] = useState<SortBy>('default');
+  const [review, setReview] = useState<InstallmentReview | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
+
+  const loadReview = async () => {
+    setReviewBusy(true);
+    try {
+      const res = await api<InstallmentReview>(spacePath(spaceId, '/installment-plans/ai-review'));
+      setReview(res);
+    } catch (err) {
+      toast({ text: errorText(err) });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
 
   const apiStatus = tab === 'ending' ? 'active' : tab;
   const plans = useInstallmentPlans({ status: apiStatus });
@@ -67,11 +107,45 @@ export function PlansPage() {
       />
 
       {monthlyParcelSum > 0 && (
-        <section className="card card--pad" aria-label="Resumo mensal de parcelas">
-          <p>
-            Em <strong>{monthLabel(thisMonth)}</strong> você paga{' '}
-            <strong className="num">{money(monthlyParcelSum, hidden)}</strong> de parcelas ativas.
-          </p>
+        <section className="card card--pad stack" aria-label="Resumo mensal de parcelas">
+          <div className="section-head">
+            <p>
+              Em <strong>{monthLabel(thisMonth)}</strong> você paga{' '}
+              <strong className="num">{money(monthlyParcelSum, hidden)}</strong> de parcelas ativas.
+            </p>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={reviewBusy}
+              onClick={() => void loadReview()}
+            >
+              <Sparkles size={15} aria-hidden="true" />
+              {reviewBusy ? 'Analisando…' : 'Analisar parcelamentos'}
+            </button>
+          </div>
+          {reviewBusy && <AiLoadingBanner compact label="Analisando parcelamentos…" />}
+          {review && !reviewBusy && (
+            <div className="stack" role="status">
+              <p>{review.summary}</p>
+              {review.endingSoon.length > 0 && (
+                <p className="muted">
+                  Folga prevista após quitar as que terminam logo:{' '}
+                  <strong className="num">
+                    {money(review.freedMonthlyAfterEndingSoon, hidden)}/mês
+                  </strong>
+                  .
+                </p>
+              )}
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                style={{ justifySelf: 'start' }}
+                onClick={() => setReview(null)}
+              >
+                Fechar análise
+              </button>
+            </div>
+          )}
         </section>
       )}
 

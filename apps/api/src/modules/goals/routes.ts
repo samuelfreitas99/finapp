@@ -1,4 +1,4 @@
-import { goalProgress } from '@finapp/core';
+import { addYearMonths, goalProgress, yearMonthOf } from '@finapp/core';
 import {
   createGoalBodySchema,
   goalDepositBodySchema,
@@ -12,9 +12,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Db } from '../../db/client';
 import { accounts, goalDeposits, goals } from '../../db/schema';
+import { createShortTtlCache, formatBrlForAi } from '../../ai';
 import { badRequest, notFound } from '../../http/errors';
 import { currentUser } from '../../plugins/auth';
 import { balancesFor, findAccount } from '../accounts/service';
+import { sanitizeAssistantReply } from '../assistant/guardrails';
+import { totalsByMonth } from '../budgets/service';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 
 type GoalRow = typeof goals.$inferSelect;
@@ -99,7 +102,8 @@ async function toGoals(db: Db, spaceId: string, rows: GoalRow[], today: string):
 }
 
 /** Metas de poupança em estilo cofrinho, com aporte mensal sugerido. @see RN 8 */
-export function goalRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
+export function goalRoutes(app: FastifyInstance, { db, today, ai }: SpaceContext) {
+  const reviewCache = createShortTtlCache<string>(5 * 60_000);
   const find = async (spaceId: string, id: string) => {
     const [row] = await db
       .select()
@@ -122,6 +126,99 @@ export function goalRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
       .where(and(eq(goals.spaceId, spaceId), isNull(goals.deletedAt)))
       .orderBy(sql`${goals.archivedAt} asc nulls first`, asc(goals.targetDate), asc(goals.name));
     return { items: await toGoals(db, spaceId, rows, today()) };
+  });
+
+  /** Análise sob demanda das metas: aporte mensal necessário vs sobra média dos últimos 3 meses. */
+  app.get('/goals/ai-review', async (request) => {
+    const spaceId = spaceIdOf(request);
+    const t = today();
+    const currentYm = yearMonthOf(t);
+    const fromYm = addYearMonths(currentYm, -2);
+    const [rows, incMap, expMap] = await Promise.all([
+      db
+        .select()
+        .from(goals)
+        .where(and(eq(goals.spaceId, spaceId), isNull(goals.deletedAt), isNull(goals.archivedAt)))
+        .orderBy(asc(goals.targetDate), asc(goals.name)),
+      totalsByMonth(db, spaceId, fromYm, currentYm, 'income'),
+      totalsByMonth(db, spaceId, fromYm, currentYm, 'expense'),
+    ]);
+    const activeGoals = await toGoals(db, spaceId, rows, t);
+    const sumMap = (m: Map<string, number> | undefined) =>
+      m ? [...m.values()].reduce((s, v) => s + v, 0) : 0;
+    const months3 = [fromYm, addYearMonths(currentYm, -1), currentYm];
+    const totalIncome3 = months3.reduce((s, ym) => s + sumMap(incMap.get(ym)), 0);
+    const totalExpense3 = months3.reduce((s, ym) => s + sumMap(expMap.get(ym)), 0);
+    const avgMonthlySurplus = Math.round((totalIncome3 - totalExpense3) / 3);
+
+    const totalTarget = activeGoals.reduce((s, g) => s + g.targetAmount, 0);
+    const totalSaved = activeGoals.reduce((s, g) => s + g.saved, 0);
+    const totalMonthlySuggested = activeGoals.reduce((s, g) => s + (g.suggestedMonthly ?? 0), 0);
+    const feasible = totalMonthlySuggested === 0 || avgMonthlySurplus >= totalMonthlySuggested;
+
+    const fmt = (cents: number) =>
+      (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    let fallback: string;
+    if (activeGoals.length === 0) {
+      fallback = 'Você ainda não tem metas ativas. Crie uma meta para acompanhar seu progresso.';
+    } else if (totalMonthlySuggested === 0) {
+      fallback = `Você tem ${activeGoals.length} meta(s) ativa(s) com ${fmt(totalSaved)} guardados de ${fmt(totalTarget)}. Defina um prazo para calcular o aporte mensal ideal.`;
+    } else if (feasible) {
+      fallback = `Suas ${activeGoals.length} meta(s) pedem ${fmt(totalMonthlySuggested)}/mês e sua sobra média recente é ${fmt(avgMonthlySurplus)}/mês: o plano cabe no seu orçamento.`;
+    } else {
+      fallback = `Suas ${activeGoals.length} meta(s) pedem ${fmt(totalMonthlySuggested)}/mês, acima da sobra média recente de ${fmt(avgMonthlySurplus)}/mês. Considere ajustar algum prazo ou reforçar entradas.`;
+    }
+
+    if (!ai?.isEnabled() || activeGoals.length === 0) {
+      return {
+        source: 'deterministic' as const,
+        summary: fallback,
+        activeCount: activeGoals.length,
+        totalTarget,
+        totalSaved,
+        totalMonthlySuggested,
+        avgMonthlySurplus,
+        feasible,
+      };
+    }
+
+    const cacheKey = `${spaceId}:${currentYm}:${activeGoals.length}:${totalSaved}:${totalMonthlySuggested}:${avgMonthlySurplus}`;
+    const cached = reviewCache.get(cacheKey);
+    if (cached) {
+      return {
+        source: 'ai' as const,
+        summary: cached,
+        activeCount: activeGoals.length,
+        totalTarget,
+        totalSaved,
+        totalMonthlySuggested,
+        avgMonthlySurplus,
+        feasible,
+      };
+    }
+
+    const rawAi = await ai.summarizeInsights({
+      context: 'Análise curta de viabilidade das metas financeiras',
+      metasAtivas: activeGoals.length,
+      totalAlvo: formatBrlForAi(totalTarget),
+      totalGuardado: formatBrlForAi(totalSaved),
+      aporteMensalSugerido: formatBrlForAi(totalMonthlySuggested),
+      sobraMediaMensal: formatBrlForAi(avgMonthlySurplus),
+      cabeNoOrcamento: feasible,
+    });
+    const aiText = rawAi ? sanitizeAssistantReply(rawAi) : '';
+    if (aiText) reviewCache.set(cacheKey, aiText);
+
+    return {
+      source: aiText ? ('ai' as const) : ('deterministic' as const),
+      summary: aiText || fallback,
+      activeCount: activeGoals.length,
+      totalTarget,
+      totalSaved,
+      totalMonthlySuggested,
+      avgMonthlySurplus,
+      feasible,
+    };
   });
 
   app.post('/goals', async (request, reply) => {
