@@ -67,6 +67,7 @@ export interface AiProvider {
     lines: readonly AiImportLineInput[],
     categories: readonly AiCategoryOption[],
     examples: readonly AiImportExample[],
+    opts?: { signal?: AbortSignal },
   ): Promise<AiImportSuggestion[]>;
   parseQuickEntry(
     text: string,

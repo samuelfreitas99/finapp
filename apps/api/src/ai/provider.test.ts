@@ -7,9 +7,10 @@ import {
   createAiProvider,
   createNoneAiProvider,
   createOllamaAiProvider,
+  formatBrlForAi,
   maskSensitiveText,
 } from './index';
-import { parseRawPdfRows } from './schemas';
+import { parseRawImportSuggestions, parseRawPdfRows } from './schemas';
 
 const appUrl = 'http://localhost:5174';
 
@@ -371,6 +372,110 @@ describe('AI provider layer (15.2)', () => {
       { date: '2026-11-10', description: 'DEBITO PRESTACAO HAB', signedAmountCents: -52555 },
       { date: '2026-11-07', description: 'CRED PIX CHAVE', signedAmountCents: 52600 },
     ]);
+  });
+
+  it('formats BRL cents with integer arithmetic for AI prompts (20.1)', () => {
+    expect(formatBrlForAi(0)).toBe('R$ 0,00');
+    expect(formatBrlForAi(5)).toBe('R$ 0,05');
+    expect(formatBrlForAi(123456)).toBe('R$ 1.234,56');
+    expect(formatBrlForAi(-9990)).toBe('-R$ 99,90');
+  });
+
+  it('parseRawImportSuggestions validates per-item and trims long fields (20.2)', () => {
+    const items = parseRawImportSuggestions({
+      items: [
+        { id: '', category: 'Mercado', confidence: 0.9, reason: 'sem id deve sair' },
+        {
+          id: 'k1',
+          category: 'Mercado',
+          confidence: 1.5,
+          reason: 'a'.repeat(320),
+        },
+        {
+          id: 'k2',
+          category: 'Transporte',
+          confidence: 0.8,
+          reason: 'válida',
+        },
+      ],
+    });
+    expect(items).toHaveLength(2);
+    expect(items[0]?.id).toBe('k1');
+    expect(items[0]?.confidence).toBe(1);
+    expect(items[0]?.reason.length).toBe(240);
+    expect(items[1]?.id).toBe('k2');
+  });
+
+  it('parseRawPdfRows filters accented SALDO DISPONÍVEL lines (20.2)', () => {
+    const rows = parseRawPdfRows({
+      rows: [
+        { date: '2026-11-10', description: 'SALDO DISPONÍVEL', signedAmountCents: 10000 },
+        { date: '2026-11-10', description: 'PADARIA BOM PAO', signedAmountCents: -1250 },
+      ],
+    });
+    expect(rows).toEqual([
+      { date: '2026-11-10', description: 'PADARIA BOM PAO', signedAmountCents: -1250 },
+    ]);
+  });
+
+  it('suggestImportLines enforces matched category kind matches line type (20.2)', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          message: {
+            content: JSON.stringify({
+              items: [
+                {
+                  id: 'exp-1',
+                  category: 'Salário',
+                  confidence: 0.9,
+                  reason: 'Categoria errada de receita em despesa.',
+                },
+                {
+                  id: 'inc-1',
+                  category: 'Salário',
+                  confidence: 0.95,
+                  reason: 'Receita compatível.',
+                },
+              ],
+            }),
+          },
+        }),
+        { status: 200 },
+      );
+    });
+    const ai = createOllamaAiProvider({
+      url: 'http://ollama.local:11434',
+      model: 'qwen3.5:4b',
+      timeoutMs: 5000,
+      fetchImpl: fetchMock,
+    });
+    const suggestions = await ai.suggestImportLines(
+      [
+        {
+          id: 'exp-1',
+          description: 'LOJA XYZ',
+          amount: 10000,
+          type: 'expense',
+          date: '2026-12-10',
+        },
+        {
+          id: 'inc-1',
+          description: 'EMPRESA PAGTO',
+          amount: 300000,
+          type: 'income',
+          date: '2026-12-05',
+        },
+      ],
+      [
+        { id: 'cat-sal', name: 'Salário', kind: 'income' },
+        { id: 'cat-out', name: 'Outros', kind: 'expense' },
+      ],
+      [],
+    );
+    expect(suggestions).toHaveLength(2);
+    expect(suggestions.find((s) => s.importKey === 'exp-1')?.categoryId).toBeNull();
+    expect(suggestions.find((s) => s.importKey === 'inc-1')?.categoryId).toBe('cat-sal');
   });
 
   it.skipIf(!testDatabaseUrl)(

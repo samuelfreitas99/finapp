@@ -3,9 +3,11 @@ import { createNoneAiProvider } from './none';
 import { createOllamaAiProvider } from './ollama';
 import type { AiLogger, AiProvider } from './provider';
 
+export * from './format';
 export * from './provider';
 export * from './none';
 export * from './ollama';
+export * from './queue';
 export * from './redact';
 export * from './schemas';
 

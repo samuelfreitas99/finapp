@@ -124,12 +124,19 @@ export async function parseQuickEntryForSpace(
     });
     if (aiRes) {
       source = 'ai';
+      const nextKind = parsed.amount ? parsed.kind : aiRes.kind;
       const accId = parsed.accountId ?? findByNameHint(accRows, aiRes.accountHint);
       const toAccId = parsed.toAccountId ?? findByNameHint(accRows, aiRes.toAccountHint);
       const cId = parsed.cardId ?? findByNameHint(cardRows, aiRes.cardHint);
-      const catId = parsed.categoryId ?? findByNameHint(catRows, aiRes.categoryHint);
+      const catId =
+        parsed.categoryId ??
+        (nextKind === 'expense' || nextKind === 'income'
+          ? findByNameHint(
+              catRows.filter((c) => c.kind === nextKind),
+              aiRes.categoryHint,
+            )
+          : null);
       const ctId = parsed.contactId ?? findByNameHint(contactRows, aiRes.contactHint);
-      const nextKind = parsed.amount ? parsed.kind : aiRes.kind;
       const nextAmount = parsed.amount ?? aiRes.amountCents ?? null;
       const nextMissing: string[] = [];
       if (!nextAmount) nextMissing.push('amount');

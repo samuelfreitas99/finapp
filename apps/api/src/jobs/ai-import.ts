@@ -10,6 +10,9 @@ export const AI_IMPORT_MAX_LINES = 100;
 /** Pacote de linhas por chamada ao Ollama (medido em 37,5 s/10 linhas no i5-12400). */
 export const AI_IMPORT_CHUNK_SIZE = 10;
 
+/** Controladores ativos por `(spaceId:userId)` para abortar lotes substituídos por nova prévia. */
+const activeImportBatches = new Map<string, AbortController>();
+
 export interface AiImportJobPayload {
   batchId: string;
   spaceId: string;
@@ -123,11 +126,44 @@ export async function processAiImportBatch(
       description: maskSensitiveText(l.description, redactOpts),
     }));
 
+    const batchKey = `${payload.spaceId}:${payload.userId}`;
+    const prevController = activeImportBatches.get(batchKey);
+    if (prevController) prevController.abort();
+    const controller = new AbortController();
+    activeImportBatches.set(batchKey, controller);
+
     const suggestions: AiImportSuggestion[] = [];
-    for (let i = 0; i < maskedLines.length; i += AI_IMPORT_CHUNK_SIZE) {
-      const chunk = maskedLines.slice(i, i + AI_IMPORT_CHUNK_SIZE);
-      const chunkSuggestions = await ai.suggestImportLines(chunk, catOptions, examples);
-      suggestions.push(...chunkSuggestions);
+    try {
+      for (let i = 0; i < maskedLines.length; i += AI_IMPORT_CHUNK_SIZE) {
+        if (controller.signal.aborted) break;
+        const chunk = maskedLines.slice(i, i + AI_IMPORT_CHUNK_SIZE);
+        const chunkSuggestions = await ai.suggestImportLines(chunk, catOptions, examples, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) break;
+        suggestions.push(...chunkSuggestions);
+      }
+    } finally {
+      if (activeImportBatches.get(batchKey) === controller) {
+        activeImportBatches.delete(batchKey);
+      }
+    }
+
+    if (controller.signal.aborted) {
+      await db
+        .update(aiImportBatches)
+        .set({
+          status: 'failed',
+          error: 'Cancelado por nova importação',
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(aiImportBatches.id, payload.batchId),
+            eq(aiImportBatches.spaceId, payload.spaceId),
+          ),
+        );
+      return [];
     }
 
     await db

@@ -156,15 +156,28 @@ describe.skipIf(!testDatabaseUrl)('push summaries (integration)', () => {
     await call('PATCH', '/api/notification-settings', {
       types: [{ type: 'weekly_summary', enabled: true }],
     });
+    let calls = 0;
+    let capturedPayload: Record<string, unknown> = {};
     const fakeAiOk: AiProvider = {
       ...createNoneAiProvider(),
       provider: 'ollama',
       model: 'qwen3.5:4b',
       isEnabled: () => true,
-      summarizeInsights: async () =>
-        'Bom controle esta semana, fique de olho na categoria principal. Segunda frase ignorada.',
+      summarizeInsights: async (payload) => {
+        calls += 1;
+        capturedPayload = payload;
+        return 'Bom controle esta semana, fique de olho na categoria principal. Segunda frase ignorada.';
+      },
     };
     expect(await generateSummaries(db, '2026-10-12', fakeAiOk)).toBe(1);
+    expect(calls).toBe(1);
+    expect(String(capturedPayload.receitas)).toMatch(/^R\$ /);
+    expect(String(capturedPayload.despesas)).toMatch(/^R\$ /);
+    expect(capturedPayload.incomeCents).toBeUndefined();
+    expect(capturedPayload.expenseCents).toBeUndefined();
+    // Segunda execução no mesmo período não chama a IA novamente (dedupeKey checado antes).
+    expect(await generateSummaries(db, '2026-10-12', fakeAiOk)).toBe(0);
+    expect(calls).toBe(1);
     const list1 = await mine('weekly_summary');
     const added1 = list1.find((n) => n.dedupeKey.includes('2026-W42'));
     expect(added1?.body).toContain('Bom controle esta semana');

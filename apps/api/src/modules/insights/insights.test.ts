@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createNoneAiProvider, type AiProvider } from '../../ai';
 import { buildApp } from '../../app';
 import { createAuth } from '../../auth/auth';
 import { createAdminInvite } from '../../cli/create-invite';
@@ -20,6 +21,8 @@ describe.skipIf(!testDatabaseUrl)('insights and simulations API (15.5)', () => {
       ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }),
     });
 
+  const aiSummarySpy = vi.fn<AiProvider['summarizeInsights']>();
+
   beforeAll(async () => {
     const temp = await createTempDb();
     drop = temp.drop;
@@ -29,7 +32,14 @@ describe.skipIf(!testDatabaseUrl)('insights and simulations API (15.5)', () => {
       appUrl,
       production: false,
     });
-    app = buildApp({ db: temp.db, auth, appUrl, today: () => '2026-12-20' });
+    const fakeAi: AiProvider = {
+      ...createNoneAiProvider(),
+      provider: 'ollama',
+      model: 'qwen3.5:4b',
+      isEnabled: () => true,
+      summarizeInsights: aiSummarySpy,
+    };
+    app = buildApp({ db: temp.db, auth, appUrl, today: () => '2026-12-20', ai: fakeAi });
     const res = await app.inject({
       method: 'POST',
       url: '/api/auth/sign-up/email',
@@ -119,5 +129,19 @@ describe.skipIf(!testDatabaseUrl)('insights and simulations API (15.5)', () => {
     expect(sim.estimated).toBe(true);
     expect(sim.months).toHaveLength(3);
     expect(sim.deltaEndBalance).toBe(-300000);
+
+    aiSummarySpy.mockResolvedValueOnce('Resumo com valores formatados.');
+    const nar1 = await api('GET', '/insights?narrative=true');
+    const nar2 = await api('GET', '/insights?narrative=true');
+    expect(nar1.statusCode).toBe(200);
+    expect(nar1.json().narrative).toBe('Resumo com valores formatados.');
+    expect(nar2.json().narrative).toBe('Resumo com valores formatados.');
+    expect(aiSummarySpy).toHaveBeenCalledTimes(1);
+    const payload = aiSummarySpy.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(String(payload.receitaAtual)).toMatch(/^R\$ /);
+    expect(String(payload.despesaAtual)).toMatch(/^R\$ /);
+    const spikes = payload.picosCategoria as { valorAtual: string; mediaAnterior: string }[];
+    expect(spikes[0]?.valorAtual).toMatch(/^R\$ /);
+    expect(spikes[0]?.mediaAnterior).toMatch(/^R\$ /);
   });
 });

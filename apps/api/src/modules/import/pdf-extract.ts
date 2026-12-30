@@ -108,19 +108,23 @@ export async function renderPdfPagesToJpegBase64(base64: string, maxPages = 3): 
     const pdfPath = join(dir, 'input.pdf');
     const outPrefix = join(dir, 'page');
     await writeFile(pdfPath, buf);
-    await execFileAsync('pdftoppm', [
-      '-jpeg',
-      '-jpegopt',
-      'quality=80',
-      '-scale-to',
-      '1800',
-      '-f',
-      '1',
-      '-l',
-      String(maxPages),
-      pdfPath,
-      outPrefix,
-    ]);
+    await execFileAsync(
+      'pdftoppm',
+      [
+        '-jpeg',
+        '-jpegopt',
+        'quality=80',
+        '-scale-to',
+        '1800',
+        '-f',
+        '1',
+        '-l',
+        String(maxPages),
+        pdfPath,
+        outPrefix,
+      ],
+      { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 },
+    );
     const files = (await readdir(dir)).filter((f) => /\.jpe?g$/i.test(f)).sort();
     const images: string[] = [];
     for (const f of files.slice(0, maxPages)) {

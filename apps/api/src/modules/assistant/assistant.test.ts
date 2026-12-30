@@ -164,16 +164,45 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(data.reply).toContain('245,00');
   });
 
-  it('returns disabled or unavailable cleanly without 500 error', async () => {
+  it('returns disabled for open LLM questions when AI is off, while deterministic routes keep working (20.1)', async () => {
     aiEnabled = false;
     const offRes = await app.inject({
       method: 'POST',
       url: `/api/spaces/${spaceA}/assistant/ask`,
       headers: { cookie: cookieA, origin: appUrl },
-      payload: { message: 'Olá' },
+      payload: { message: 'Como posso melhorar meus gastos analisando meu comportamento?' },
     });
     expect(offRes.statusCode).toBe(200);
     expect(offRes.json().mode).toBe('disabled');
+
+    const greetOff = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Olá' },
+    });
+    expect(greetOff.statusCode).toBe(200);
+    expect(greetOff.json().mode).toBe('ai');
+
+    const fastOff = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Quanto tenho disponível atualmente?' },
+    });
+    expect(fastOff.statusCode).toBe(200);
+    expect(fastOff.json().mode).toBe('ai');
+    expect(fastOff.json().toolsUsed).toEqual(['Resumo do mês']);
+
+    const proposeOff = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'Gastei 50 no mercado hoje' },
+    });
+    expect(proposeOff.statusCode).toBe(200);
+    expect(proposeOff.json().mode).toBe('ai');
+    expect(proposeOff.json().proposedAction?.type).toBe('create_entry');
 
     aiEnabled = true;
     chatSpy.mockResolvedValueOnce({ content: '', toolCalls: [] });
@@ -185,6 +214,23 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     });
     expect(downRes.statusCode).toBe(200);
     expect(downRes.json().mode).toBe('unavailable');
+  });
+
+  it('handles invalid tool args gracefully and filters system categories in SQL (20.1)', async () => {
+    const bad = (await executeAssistantTool(
+      'get_category_spending',
+      { from: 'invalid-date', to: '2026-12', kind: 'expense' },
+      { db, spaceId: spaceA, today: '2026-12-20' },
+    )) as { error?: string };
+    expect(bad.error).toContain('Parâmetros inválidos');
+
+    const top = (await executeAssistantTool(
+      'get_top_expenses',
+      { from: '2026-12-01', to: '2026-12-20', limit: 1 },
+      { db, spaceId: spaceA, today: '2026-12-20' },
+    )) as { items: { description: string }[] };
+    expect(top.items).toHaveLength(1);
+    expect(top.items[0]?.description).toBe('Restaurante Bom');
   });
 
   it('handles greetings, guardrails and common queries instantly without calling LLM', async () => {

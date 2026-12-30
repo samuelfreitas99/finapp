@@ -29,6 +29,7 @@ import { loadUserMemories } from '../ai-memory/service';
 import { parseQuickEntryForSpace } from '../quick-entry/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { classifyAssistantInput, sanitizeAssistantReply, type FastToolIntent } from './guardrails';
+import { buildPrefetchToolArgs, formatPrefetchContext } from './prefetch';
 import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
 
 const clearConversationsQuerySchema = z.object({
@@ -613,19 +614,6 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         .where(eq(aiConversations.id, conversationId));
     };
 
-    if (!ai?.isEnabled()) {
-      const reply =
-        'O assistente financeiro está desativado neste servidor. Todos os relatórios, saldos e projeções continuam funcionando normalmente.';
-      await persistTurn('disabled', reply, []);
-      return assistantAskResponseSchema.parse({
-        mode: 'disabled',
-        reply,
-        toolsUsed: [],
-        generatedAt,
-        ...(conversationId ? { conversationId } : {}),
-      });
-    }
-
     const t = today();
     const recentHistory = persistedHistory.length > 0 ? persistedHistory : body.history;
     const lastTurn = recentHistory.at(-1);
@@ -654,7 +642,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         db,
         spaceId,
         today: t,
-        ...(ai ? { ai } : {}),
+        ...(ai?.isEnabled() ? { ai } : {}),
       });
       await persistTurn('ai', action.reply, []);
       return assistantAskResponseSchema.parse({
@@ -675,6 +663,19 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         mode: 'ai',
         reply: fast.reply,
         toolsUsed: fast.toolsUsed,
+        generatedAt,
+        ...(conversationId ? { conversationId } : {}),
+      });
+    }
+
+    if (!ai?.isEnabled()) {
+      const reply =
+        'O assistente financeiro está desativado neste servidor. Todos os relatórios, saldos e projeções continuam funcionando normalmente.';
+      await persistTurn('disabled', reply, []);
+      return assistantAskResponseSchema.parse({
+        mode: 'disabled',
+        reply,
+        toolsUsed: [],
         generatedAt,
         ...(conversationId ? { conversationId } : {}),
       });
@@ -889,14 +890,6 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
     };
 
     try {
-      if (!ai?.isEnabled()) {
-        const text =
-          'O assistente financeiro está desativado neste servidor. Todos os relatórios, saldos e projeções continuam funcionando normalmente.';
-        sendEvent('delta', { text });
-        await finish('disabled', text, []);
-        return;
-      }
-
       const t = today();
       const recentHistory = persistedHistory.length > 0 ? persistedHistory : body.history;
       const lastTurn = recentHistory.at(-1);
@@ -919,7 +912,7 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
           db,
           spaceId,
           today: t,
-          ...(ai ? { ai } : {}),
+          ...(ai?.isEnabled() ? { ai } : {}),
         });
         sendEvent('delta', { text: action.reply });
         await finish('ai', action.reply, [], action.proposedAction);
@@ -934,31 +927,27 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
         return;
       }
 
+      if (!ai?.isEnabled()) {
+        const text =
+          'O assistente financeiro está desativado neste servidor. Todos os relatórios, saldos e projeções continuam funcionando normalmente.';
+        sendEvent('delta', { text });
+        await finish('disabled', text, []);
+        return;
+      }
+
       // Caminho LLM otimizado: pré-busca determinística em paralelo (sem round-trip de tool calling).
       sendEvent('status', { phase: 'consulting', label: 'Consultando seus dados…' });
       const ym = yearMonthOf(t);
-      const normMsg = normalizeText(body.message);
-      const targetYm = /\b(passado|anterior)\b/.test(normMsg) ? addYearMonths(ym, -1) : ym;
       const prefetchNames = classified.toolNames.slice(0, 2);
       const prefetchResults = await Promise.all(
         prefetchNames.map(async (name) => {
-          const args: Record<string, unknown> =
-            name === 'get_category_spending'
-              ? { from: targetYm, to: targetYm, kind: 'expense' }
-              : name === 'get_projection'
-                ? { months: 6 }
-                : name === 'simulate_scenario'
-                  ? { label: body.message.slice(0, 60), months: 6 }
-                  : {};
+          const args = buildPrefetchToolArgs(name, body.message, t);
           const data = await executeAssistantTool(name, args, { db, spaceId, today: t });
           return { name, label: TOOL_LABELS[name] ?? name, data };
         }),
       );
       const toolsUsed = prefetchResults.map((r) => r.label);
-      const contextBlock = prefetchResults
-        .map((r) => `[${r.label}]\n${JSON.stringify(r.data)}`)
-        .join('\n\n')
-        .slice(0, 3500);
+      const contextBlock = formatPrefetchContext(prefetchResults, 3500);
 
       const memories = await loadUserMemories(db, spaceId, userId, 8);
       const memoryBlock = memories.length
@@ -990,11 +979,11 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
       sendEvent('status', { phase: 'writing', label: 'Preparando resposta…' });
       let rawText = '';
       if (ai.chatStream) {
-        rawText = await ai.chatStream(messages, { maxTokens: 420, numCtx: 2048 }, (chunk) => {
+        rawText = await ai.chatStream(messages, { maxTokens: 420, numCtx: 4096 }, (chunk) => {
           sendEvent('delta', { text: chunk });
         });
       } else {
-        const res = await ai.chatWithTools(messages, [], { maxTokens: 420, numCtx: 2048 });
+        const res = await ai.chatWithTools(messages, [], { maxTokens: 420, numCtx: 4096 });
         rawText = res.content;
         if (rawText) sendEvent('delta', { text: sanitizeAssistantReply(rawText) });
       }

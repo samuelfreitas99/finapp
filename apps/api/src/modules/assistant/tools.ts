@@ -1,11 +1,13 @@
 import {
+  addDays,
   addYearMonths,
+  endOfMonth,
   lowestProjectedBalance,
   projectCashFlow,
   yearMonthOf,
   type ISODate,
 } from '@finapp/core';
-import { and, desc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AiToolDefinition } from '../../ai';
 import type { Db } from '../../db/client';
@@ -184,11 +186,18 @@ export async function executeAssistantTool(
       };
     }
     case 'get_category_spending': {
-      const args = categoryArgsSchema.parse({
+      const parsedArgs = categoryArgsSchema.safeParse({
         from: rawArgs.from ?? currentMonth,
         to: rawArgs.to ?? currentMonth,
         kind: rawArgs.kind ?? 'expense',
       });
+      if (!parsedArgs.success) {
+        return {
+          error: 'Parâmetros inválidos para consulta',
+          issues: parsedArgs.error.issues.map((i) => i.message),
+        };
+      }
+      const args = parsedArgs.data;
       const byMonth = await totalsByMonth(db, spaceId, args.from, args.to, args.kind);
       const cats = await db
         .select({ id: categories.id, name: categories.name })
@@ -210,7 +219,14 @@ export async function executeAssistantTool(
       return { from: args.from, to: args.to, kind: args.kind, total: brl(total), items };
     }
     case 'get_top_expenses': {
-      const args = topExpensesArgsSchema.parse(rawArgs);
+      const parsedArgs = topExpensesArgsSchema.safeParse(rawArgs);
+      if (!parsedArgs.success) {
+        return {
+          error: 'Parâmetros inválidos para consulta',
+          issues: parsedArgs.error.issues.map((i) => i.message),
+        };
+      }
+      const args = parsedArgs.data;
       const from = (args.from ?? `${currentMonth}-01`) as ISODate;
       const to = (args.to ?? today) as ISODate;
       const rows = await db
@@ -219,7 +235,6 @@ export async function executeAssistantTool(
           description: transactions.description,
           amount: transactions.amount,
           categoryName: categories.name,
-          isSystem: categories.isSystem,
         })
         .from(transactions)
         .leftJoin(categories, eq(categories.id, transactions.categoryId))
@@ -229,21 +244,20 @@ export async function executeAssistantTool(
             isNull(transactions.deletedAt),
             eq(transactions.status, 'settled'),
             eq(transactions.type, 'expense'),
+            isNull(transactions.transferId),
+            or(isNull(transactions.categoryId), eq(categories.isSystem, false)),
             gte(transactions.date, from),
             lte(transactions.date, to),
           ),
         )
         .orderBy(desc(transactions.amount))
-        .limit(args.limit * 2);
-      const filtered = rows
-        .filter((r) => !r.isSystem)
-        .slice(0, args.limit)
-        .map((r) => ({
-          date: r.date,
-          description: r.description,
-          category: r.categoryName ?? 'Sem categoria',
-          amount: brl(r.amount),
-        }));
+        .limit(args.limit);
+      const filtered = rows.map((r) => ({
+        date: r.date,
+        description: r.description,
+        category: r.categoryName ?? 'Sem categoria',
+        amount: brl(r.amount),
+      }));
       return { from, to, items: filtered };
     }
     case 'get_cards_and_invoices': {
@@ -277,15 +291,21 @@ export async function executeAssistantTool(
       return { cards: result };
     }
     case 'get_projection': {
-      const args = projectionArgsSchema.parse(rawArgs);
+      const parsedArgs = projectionArgsSchema.safeParse(rawArgs);
+      if (!parsedArgs.success) {
+        return {
+          error: 'Parâmetros inválidos para consulta',
+          issues: parsedArgs.error.issues.map((i) => i.message),
+        };
+      }
+      const args = parsedArgs.data;
       const endMonth = addYearMonths(currentMonth, args.months - 1);
-      const collected = await collectProjectionEntries(
-        db,
-        spaceId,
-        today,
-        `${endMonth}-28` as ISODate,
-        { includeCardAverage: args.includeCardAverage ?? true },
-      );
+      const monthEnd = endOfMonth(`${endMonth}-01` as ISODate);
+      const horizon60 = addDays(today, 60);
+      const until = monthEnd > horizon60 ? monthEnd : horizon60;
+      const collected = await collectProjectionEntries(db, spaceId, today, until, {
+        includeCardAverage: args.includeCardAverage ?? true,
+      });
       const months = projectCashFlow({
         startingBalance: collected.startingBalance,
         entries: collected.entries,
@@ -359,7 +379,14 @@ export async function executeAssistantTool(
       };
     }
     case 'simulate_scenario': {
-      const args = simulateArgsSchema.parse(rawArgs);
+      const parsedArgs = simulateArgsSchema.safeParse(rawArgs);
+      if (!parsedArgs.success) {
+        return {
+          error: 'Parâmetros inválidos para consulta',
+          issues: parsedArgs.error.issues.map((i) => i.message),
+        };
+      }
+      const args = parsedArgs.data;
       const sim = await runSpaceSimulation(db, spaceId, today, args.months, {
         label: args.label,
         monthlyExpenseDelta: args.monthlyExpenseDeltaCents,
