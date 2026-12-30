@@ -108,10 +108,20 @@ export function HomePage() {
     <>
       <TopBar />
 
-      {/* 1) Saldo · Previsto fim do mês · A pagar no mês */}
+      {/* 1) Saldo · Disponível vs. Guardado · Previsto fim do mês · A pagar no mês */}
       <section className="hero" aria-label="Saldo">
         <span className="hero__label">Saldo nas contas</span>
         <strong className="hero__value num">{money(d.balance, hidden)}</strong>
+        {d.reservedBalance !== 0 && (
+          <Link to="/contas" className="hero__reserve" aria-label="Ver contas e reservas">
+            <span>
+              Disponível <strong className="num">{money(d.availableBalance, hidden)}</strong>
+            </span>
+            <span>
+              Guardado <strong className="num">{money(d.reservedBalance, hidden)}</strong>
+            </span>
+          </Link>
+        )}
         <div className="hero__split">
           <div>
             <span>Previsto fim de {monthShort(month)}</span>

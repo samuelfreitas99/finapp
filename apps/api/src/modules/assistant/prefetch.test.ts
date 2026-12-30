@@ -77,6 +77,25 @@ describe('assistant prefetch parameter extraction (20.1)', () => {
       monthlyExpenseDeltaCents: 0,
       monthlyIncomeDeltaCents: 0,
     });
+
+    const installParams = extractPrefetchParams(
+      'E se eu comprar um sofá de R$ 2.400 em 10x?',
+      '2026-12-20',
+    );
+    expect(installParams.installmentPurchase).toEqual({
+      totalCents: 240000,
+      installments: 10,
+      installmentCents: 24000,
+    });
+
+    const amortParams = extractPrefetchParams(
+      'E se eu amortizar R$ 1.000 no imóvel?',
+      '2026-12-20',
+    );
+    expect(amortParams.debtAmortization).toEqual({
+      extraAmountCents: 100000,
+      debtQuery: 'imovel',
+    });
   });
 
   it('formats context as structured lines and truncates only at line boundaries', () => {

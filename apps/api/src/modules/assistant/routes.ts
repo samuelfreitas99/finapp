@@ -29,8 +29,13 @@ import { loadUserMemories } from '../ai-memory/service';
 import { parseQuickEntryForSpace } from '../quick-entry/routes';
 import { spaceIdOf, type SpaceContext } from '../spaces/scope';
 import { classifyAssistantInput, sanitizeAssistantReply, type FastToolIntent } from './guardrails';
-import { buildPrefetchToolArgs, formatPrefetchContext } from './prefetch';
-import { ASSISTANT_TOOLS, executeAssistantTool, TOOL_LABELS } from './tools';
+import { buildPrefetchToolArgs, extractPrefetchParams, formatPrefetchContext } from './prefetch';
+import {
+  ASSISTANT_TOOLS,
+  executeAssistantTool,
+  simulateDebtAmortization,
+  TOOL_LABELS,
+} from './tools';
 
 const clearConversationsQuerySchema = z.object({
   keepId: z.uuid().optional(),
@@ -249,8 +254,130 @@ const MAX_TOOL_ROUNDS = 4;
 
 async function formatFastToolReply(
   intent: FastToolIntent,
-  ctx: { db: Parameters<typeof executeAssistantTool>[2]['db']; spaceId: string; today: string },
+  ctx: {
+    db: Parameters<typeof executeAssistantTool>[2]['db'];
+    spaceId: string;
+    today: string;
+    message?: string;
+  },
 ): Promise<{ reply: string; toolsUsed: string[] }> {
+  if (intent === 'simulate') {
+    const rawMsg = ctx.message ?? '';
+    const params = extractPrefetchParams(rawMsg, ctx.today);
+    const { simulation, installmentPurchase, debtAmortization } = params;
+    const hasDelta =
+      simulation.monthlyExpenseDeltaCents > 0 ||
+      simulation.monthlyIncomeDeltaCents > 0 ||
+      simulation.oneTimeExpenseCents > 0;
+
+    if (debtAmortization) {
+      const [debtSim, cashSim] = await Promise.all([
+        simulateDebtAmortization(
+          ctx.db,
+          ctx.spaceId,
+          ctx.today,
+          debtAmortization.extraAmountCents,
+          debtAmortization.debtQuery,
+        ),
+        executeAssistantTool(
+          'simulate_scenario',
+          {
+            label: `Amortização de ${formatBrl(debtAmortization.extraAmountCents)}`,
+            months: 6,
+            oneTimeExpenseCents: debtAmortization.extraAmountCents,
+          },
+          ctx,
+        ),
+      ]);
+      const c = cashSim as {
+        baseEndBalance: string;
+        endBalance: string;
+        deltaEndBalance: string;
+        lowestBalance: string;
+        negativeMonths: string[];
+      };
+      const negWarning =
+        c.negativeMonths.length > 0
+          ? `\n- **Atenção:** saldo negativo estimado em ${c.negativeMonths.join(', ')}`
+          : '';
+
+      if (debtSim) {
+        return {
+          toolsUsed: [
+            TOOL_LABELS.get_debts_summary ?? 'Dívidas e empréstimos',
+            TOOL_LABELS.simulate_scenario ?? 'Simulação “E se…”',
+          ],
+          reply:
+            `Simulação de amortização extra em **${debtSim.debtName}** (valores **estimados**):\n\n` +
+            `- **Aporte extra:** ${formatBrl(debtSim.extraAmount)}\n` +
+            `- **Saldo devedor (antes → depois):** ${formatBrl(debtSim.balanceBefore)} → **${formatBrl(debtSim.balanceAfter)}**\n\n` +
+            `**Reduzir prazo:**\n` +
+            `- Economia estimada em juros: **${formatBrl(debtSim.reduceTermInterestSaved)}**\n` +
+            `- Redução de **${debtSim.reduceTermMonthsSaved} mês(es)** no prazo\n\n` +
+            `**Reduzir parcela:**\n` +
+            `- Economia estimada em juros: **${formatBrl(debtSim.reduceInstallmentInterestSaved)}**\n` +
+            `- Próxima parcela (antes → depois): ${formatBrl(debtSim.nextInstallmentBefore)} → **${formatBrl(debtSim.nextInstallmentAfterReduceInstallment)}**\n\n` +
+            `**Impacto no caixa (6 meses, estimativa):**\n` +
+            `- Saldo final (base → simulado): ${c.baseEndBalance} → **${c.endBalance}** (${c.deltaEndBalance})\n` +
+            `- Menor saldo no período: ${c.lowestBalance}` +
+            negWarning,
+        };
+      }
+
+      return {
+        toolsUsed: [TOOL_LABELS.simulate_scenario ?? 'Simulação “E se…”'],
+        reply:
+          `Não encontrei uma dívida ativa SAC/Price compatível para simular os juros, mas calculei o **impacto estimado no caixa** de um aporte de **${formatBrl(debtAmortization.extraAmountCents)}**:\n\n` +
+          `- **Saldo final (base → simulado):** ${c.baseEndBalance} → **${c.endBalance}** (${c.deltaEndBalance})\n` +
+          `- **Menor saldo no período:** ${c.lowestBalance}` +
+          negWarning,
+      };
+    }
+
+    if (!hasDelta) {
+      return {
+        toolsUsed: [],
+        reply:
+          'Para simular um cenário, informe o valor (ex.: *"E se eu comprar um sofá de R$ 2.400 em 10x?"*, *"E se eu economizar R$ 300 por mês?"* ou *"E se eu amortizar R$ 1.000 no imóvel?"*).',
+      };
+    }
+
+    const sim = (await executeAssistantTool(
+      'simulate_scenario',
+      buildPrefetchToolArgs('simulate_scenario', rawMsg, ctx.today),
+      ctx,
+    )) as {
+      label: string;
+      baseEndBalance: string;
+      endBalance: string;
+      deltaEndBalance: string;
+      lowestBalance: string;
+      negativeMonths: string[];
+      monthlySavingsCapacity: string;
+    };
+    const header = installmentPurchase
+      ? `Simulação de compra parcelada: **${formatBrl(installmentPurchase.totalCents)}** (**${installmentPurchase.installments}x de ${formatBrl(installmentPurchase.installmentCents)}**, **estimativa**):`
+      : simulation.monthlyExpenseDeltaCents > 0
+        ? `Simulação de gasto mensal extra de **${formatBrl(simulation.monthlyExpenseDeltaCents)}/mês** (**estimativa**):`
+        : simulation.monthlyIncomeDeltaCents > 0
+          ? `Simulação de ganho/economia mensal de **${formatBrl(simulation.monthlyIncomeDeltaCents)}/mês** (**estimativa**):`
+          : `Simulação de gasto pontual de **${formatBrl(simulation.oneTimeExpenseCents)}** (**estimativa**):`;
+    const negLine =
+      sim.negativeMonths.length > 0
+        ? `\n- **Atenção — meses negativos estimados:** ${sim.negativeMonths.join(', ')}`
+        : '\n- **Risco de negativo:** nenhum mês negativo estimado no período.';
+    return {
+      toolsUsed: [TOOL_LABELS.simulate_scenario ?? 'Simulação “E se…”'],
+      reply:
+        `${header}\n\n` +
+        `- **Saldo final (${simulation.months} meses, base → simulado):** ${sim.baseEndBalance} → **${sim.endBalance}**\n` +
+        `- **Diferença líquida:** ${sim.deltaEndBalance}\n` +
+        `- **Menor saldo no período:** ${sim.lowestBalance}\n` +
+        `- **Capacidade mensal de poupança:** ${sim.monthlySavingsCapacity}` +
+        negLine,
+    };
+  }
+
   if (intent === 'balance') {
     const res = (await executeAssistantTool('get_dashboard_summary', {}, ctx)) as {
       month: string;
@@ -747,7 +874,12 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
     // Atalhos determinísticos para perguntas frequentes com dados reais do banco.
     if (classified.kind === 'fast_tool') {
-      const fast = await formatFastToolReply(classified.intent, { db, spaceId, today: t });
+      const fast = await formatFastToolReply(classified.intent, {
+        db,
+        spaceId,
+        today: t,
+        message: body.message,
+      });
       await persistTurn('ai', fast.reply, fast.toolsUsed);
       return assistantAskResponseSchema.parse({
         mode: 'ai',
@@ -1028,7 +1160,12 @@ export function assistantRoutes(app: FastifyInstance, { db, today, ai }: SpaceCo
 
       if (classified.kind === 'fast_tool') {
         sendEvent('status', { phase: 'consulting', label: 'Consultando seus dados…' });
-        const fast = await formatFastToolReply(classified.intent, { db, spaceId, today: t });
+        const fast = await formatFastToolReply(classified.intent, {
+          db,
+          spaceId,
+          today: t,
+          message: body.message,
+        });
         sendEvent('delta', { text: fast.reply });
         await finish('ai', fast.reply, fast.toolsUsed);
         return;

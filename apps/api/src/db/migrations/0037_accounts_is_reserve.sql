@@ -1,0 +1,2 @@
+ALTER TABLE "accounts" ADD COLUMN "is_reserve" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+UPDATE "accounts" SET "is_reserve" = true WHERE "parent_account_id" IS NOT NULL OR "type" IN ('savings', 'investment');

@@ -62,6 +62,10 @@ export const dashboardSchema = z.object({
   month: z.string(),
   /** Saldo atual somado das contas ativas marcadas para somar nos totais. */
   balance: z.int(),
+  /** Parte do saldo total em contas livres para o dia a dia (22.2). */
+  availableBalance: z.int(),
+  /** Parte do saldo total em caixinhas, poupança, investimentos ou contas marcadas como reserva (22.2). */
+  reservedBalance: z.int(),
   /** Saldo previsto no último dia do mês (mesma conta do Planejamento, RN 7 / ADR-021). */
   forecastBalance: z.int(),
   forecastDate: isoDateSchema,

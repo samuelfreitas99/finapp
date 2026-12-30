@@ -605,4 +605,59 @@ describe.skipIf(!testDatabaseUrl)('conversational financial assistant API (15.7)
     expect(msgPage2.messages.length).toBeGreaterThanOrEqual(2);
     expect(msgPage2.messages[0].createdAt < msgPage1.messages[0].createdAt).toBe(true);
   });
+
+  it('simulates installment purchases and debt amortization deterministically (22.2 #4)', async () => {
+    // Compra parcelada sem chamar LLM.
+    chatSpy.mockClear();
+    const instRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'E se eu comprar um sofá de R$ 2.400 em 10x?' },
+    });
+    expect(instRes.statusCode).toBe(200);
+    expect(instRes.json().reply).toContain('2.400,00');
+    expect(instRes.json().reply).toContain('10x de');
+    expect(instRes.json().reply).toContain('estimativa');
+    expect(chatSpy).not.toHaveBeenCalled();
+
+    // Cadastra dívida SAC para simular amortização no imóvel.
+    const debtCreate = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/debts`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: {
+        name: 'Financiamento Imóvel',
+        direction: 'i_owe',
+        kind: 'property',
+        principal: 10000000,
+        paidInstallments: 0,
+        phases: [
+          {
+            name: 'SAC',
+            system: 'sac',
+            principal: 10000000,
+            rateMonthly: 0.008,
+            installments: 60,
+            firstDueDate: '2027-01-10',
+          },
+        ],
+      },
+    });
+    expect(debtCreate.statusCode).toBe(201);
+
+    const amortRes = await app.inject({
+      method: 'POST',
+      url: `/api/spaces/${spaceA}/assistant/ask`,
+      headers: { cookie: cookieA, origin: appUrl },
+      payload: { message: 'E se eu amortizar R$ 1.000 no imóvel?' },
+    });
+    expect(amortRes.statusCode).toBe(200);
+    const body = amortRes.json();
+    expect(body.reply).toContain('Financiamento Imóvel');
+    expect(body.reply).toContain('Reduzir prazo');
+    expect(body.reply).toContain('Reduzir parcela');
+    expect(body.reply).toContain('1.000,00');
+    expect(chatSpy).not.toHaveBeenCalled();
+  });
 });

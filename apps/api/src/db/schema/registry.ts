@@ -59,6 +59,8 @@ export const accounts = pgTable(
     }),
     /** Conta de passagem (ex.: Caixa para débito automático): destaca cobertura de débitos (13.3). */
     passThrough: boolean('pass_through').notNull().default(false),
+    /** Dinheiro guardado/reserva (caixinhas, poupança, investimento ou conta corrente de reserva; 22.2). */
+    isReserve: boolean('is_reserve').notNull().default(false),
   },
   (t) => [
     index('accounts_space_idx').on(t.spaceId, t.deletedAt),

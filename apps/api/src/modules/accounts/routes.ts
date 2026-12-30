@@ -43,6 +43,7 @@ function toAccount(
     lastReconciledBalance: row.lastReconciledBalance,
     parentAccountId: row.parentAccountId,
     passThrough: row.passThrough,
+    isReserve: row.isReserve,
     archived: row.archivedAt !== null,
     balance: balance.current,
     reservedBalance: pocket.reservedBalance,
@@ -218,6 +219,10 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
         accountHint: body.accountHint || null,
         parentAccountId: parent ? parent.id : null,
         passThrough: body.passThrough,
+        // Caixinha sempre entra como guardado; demais contas usam escolha explícita ou padrão por tipo.
+        isReserve: parent
+          ? true
+          : (body.isReserve ?? (body.type === 'savings' || body.type === 'investment')),
       })
       .returning();
     if (!row) throw new Error('falha ao criar conta');
@@ -270,6 +275,7 @@ export function accountRoutes(app: FastifyInstance, { db, today }: SpaceContext)
         .set({
           ...fields,
           ...(inheritedTotals === undefined ? {} : { includeInTotals: inheritedTotals }),
+          ...(nextParentId !== null ? { isReserve: true } : {}),
           ...(archived === undefined
             ? {}
             : { archivedAt: archived ? (current.archivedAt ?? new Date()) : null }),

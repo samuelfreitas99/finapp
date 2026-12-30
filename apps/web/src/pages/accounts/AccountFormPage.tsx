@@ -32,6 +32,7 @@ interface FormState {
   accountHint: string;
   parentAccountId: string;
   passThrough: boolean;
+  isReserve: boolean;
 }
 
 function errorText(err: unknown) {
@@ -57,6 +58,7 @@ function AccountForm({
 }) {
   const [form, setForm] = useState(initial);
   const [dateTouched, setDateTouched] = useState(false);
+  const [reserveTouched, setReserveTouched] = useState(false);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
   const chosenParent = form.parentAccountId
@@ -100,7 +102,15 @@ function AccountForm({
                 type="button"
                 className="choice"
                 aria-pressed={form.type === t}
-                onClick={() => set('type', t)}
+                onClick={() =>
+                  setForm((f) => ({
+                    ...f,
+                    type: t,
+                    ...(!reserveTouched && !f.parentAccountId
+                      ? { isReserve: t === 'savings' || t === 'investment' }
+                      : {}),
+                  }))
+                }
               >
                 <Icon size={20} aria-hidden="true" />
                 {meta.label}
@@ -169,7 +179,7 @@ function AccountForm({
               setForm((f) => ({
                 ...f,
                 parentAccountId: nextParentId,
-                ...(p ? { includeInTotals: p.includeInTotals } : {}),
+                ...(p ? { includeInTotals: p.includeInTotals, isReserve: true } : {}),
                 ...(p && !dateTouched ? { initialDate: p.initialDate } : {}),
               }));
             }}
@@ -192,22 +202,43 @@ function AccountForm({
       {chosenParent ? (
         <p className="muted">
           <strong>Somar no saldo total:</strong> herda de {chosenParent.name} (
-          {chosenParent.includeInTotals ? 'sim' : 'não'}).
+          {chosenParent.includeInTotals ? 'sim' : 'não'}). Entra automaticamente em{' '}
+          <strong>Guardado</strong> no Início.
         </p>
       ) : (
-        <label className="toggle">
-          <input
-            type="checkbox"
-            checked={form.includeInTotals}
-            onChange={(e) => set('includeInTotals', e.target.checked)}
-          />
-          <span>
-            <strong>Somar no saldo total</strong>
-            <span className="muted">
-              Desligue para reservas e investimentos que não são do dia a dia.
+        <>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={form.includeInTotals}
+              onChange={(e) => set('includeInTotals', e.target.checked)}
+            />
+            <span>
+              <strong>Somar no saldo total</strong>
+              <span className="muted">
+                Desligue para reservas e investimentos que não são do dia a dia.
+              </span>
             </span>
-          </span>
-        </label>
+          </label>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={form.isReserve}
+              onChange={(e) => {
+                setReserveTouched(true);
+                set('isReserve', e.target.checked);
+              }}
+            />
+            <span>
+              <strong>Conta de reserva / guardado (ex.: emergência, rendimento)</strong>
+              <span className="muted">
+                Mostra o saldo desta conta em &ldquo;Guardado&rdquo; (separado de
+                &ldquo;Disponível&rdquo;) no Início. Vale para poupança, investimento ou conta
+                corrente usada como reserva.
+              </span>
+            </span>
+          </label>
+        </>
       )}
 
       {!chosenParent && (
@@ -312,6 +343,7 @@ export function NewAccountPage() {
           accountHint: '',
           parentAccountId: initialParent?.id ?? '',
           passThrough: false,
+          isReserve: Boolean(initialParent),
         }}
         submitLabel={initialParent ? 'Criar caixinha' : 'Criar conta'}
         pending={create.isPending}
@@ -484,6 +516,7 @@ export function EditAccountPage() {
           accountHint: a.accountHint ?? '',
           parentAccountId: a.parentAccountId ?? '',
           passThrough: a.passThrough,
+          isReserve: a.isReserve,
         }}
         submitLabel="Salvar"
         pending={update.isPending}

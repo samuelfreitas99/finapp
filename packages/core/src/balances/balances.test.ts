@@ -6,6 +6,7 @@ import {
   aggregateAccountBalances,
   monthFlow,
   signedAmount,
+  splitAvailableAndReserved,
   type LedgerEntry,
 } from './index';
 
@@ -93,5 +94,30 @@ describe('aggregateAccountBalances (13.1)', () => {
     ]);
     expect(map.get('nu')).toEqual({ reservedBalance: 75000, totalBalance: 175000 });
     expect(map.get('p1')).toEqual({ reservedBalance: 0, totalBalance: 50000 });
+  });
+});
+
+describe('splitAvailableAndReserved (22.2)', () => {
+  it('separates available and reserved balances only for accounts included in totals', () => {
+    expect(
+      splitAvailableAndReserved([
+        { balance: 150000, includeInTotals: true, isReserve: false }, // corrente dia a dia
+        { balance: 300000, includeInTotals: true, isReserve: true }, // corrente marcada como reserva
+        { balance: 200000, includeInTotals: true, isReserve: true }, // poupança/caixinha
+        { balance: 999999, includeInTotals: false, isReserve: true }, // fora dos totais
+        { balance: -20000, includeInTotals: true, isReserve: false }, // saldo negativo
+      ]),
+    ).toEqual({
+      total: 630000,
+      available: 130000,
+      reserved: 500000,
+    });
+  });
+
+  it('handles empty list and all-available spaces', () => {
+    expect(splitAvailableAndReserved([])).toEqual({ total: 0, available: 0, reserved: 0 });
+    expect(
+      splitAvailableAndReserved([{ balance: 42000, includeInTotals: true, isReserve: false }]),
+    ).toEqual({ total: 42000, available: 42000, reserved: 0 });
   });
 });
