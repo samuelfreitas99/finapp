@@ -349,15 +349,22 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
     const moved = new Set(result.moved.map((m) => m.number));
     await db.transaction(async (tx) => {
       const open = await ensureInvoice(tx, card, openMonth, userId);
+      const t = today();
+      const now = new Date();
       const ids = entries
         .filter((e) => e.installmentNumber !== null && moved.has(e.installmentNumber))
         .map((e) => e.id);
       await tx
         .update(transactions)
-        .set({ invoiceId: open.id, anticipated: true })
+        .set({
+          invoiceId: open.id,
+          anticipated: true,
+          date: t,
+          status: 'settled',
+          settledAt: now,
+        })
         .where(inArray(transactions.id, ids));
       if (result.discount > 0) {
-        const t = today();
         await tx.insert(transactions).values({
           spaceId,
           createdBy: userId,
@@ -368,8 +375,9 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
           description: `Desconto antecipação: ${plan.description}`,
           cardId: card.id,
           invoiceId: open.id,
+          categoryId: plan.categoryId,
           paymentMethod: 'credit',
-          settledAt: new Date(),
+          settledAt: now,
         });
       }
     });
@@ -424,6 +432,7 @@ export function installmentRoutes(app: FastifyInstance, { db, today }: SpaceCont
             description: `Estorno: ${plan.description}`,
             cardId: card.id,
             invoiceId: open.id,
+            categoryId: plan.categoryId,
             paymentMethod: 'credit',
             settledAt: now,
           });

@@ -428,4 +428,24 @@ describe.skipIf(!testDatabaseUrl)('recurrences API (integration)', () => {
       ),
     ).toBe(true);
   });
+
+  it('removes future planned occurrences of the current month on DELETE /recurrences/:id', async () => {
+    // TODAY = 2026-10-15: ocorrência dia 25 do mês corrente ('2026-10#0') precisa ser removida.
+    const rec = (
+      await api('POST', '/recurrences', {
+        type: 'expense',
+        description: 'Academia Delete',
+        amount: 9900,
+        frequency: 'monthly',
+        dayRule: { kind: 'fixed_day', day: 25 },
+        startDate: '2026-10-01',
+        accountId,
+      })
+    ).json();
+    expect((await api('DELETE', `/recurrences/${rec.id}`)).statusCode).toBe(204);
+    const remaining = (await api('GET', '/transactions?from=2026-10-15&to=2026-12-31&limit=100'))
+      .json()
+      .items.filter((t: { recurrenceId: string | null }) => t.recurrenceId === rec.id);
+    expect(remaining).toHaveLength(0);
+  });
 });

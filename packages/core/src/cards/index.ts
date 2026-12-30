@@ -250,18 +250,28 @@ export function invoiceLedger(
     const carried = carryTo === inv.referenceMonth ? carry : 0;
     const total = carried + inv.items;
     const status = invoiceStatus({ ...inv, total, paid: inv.paid, today });
-    const pastDue = compareDates(today, inv.dueDate) > 0;
+    const closed = compareDates(today, inv.closingDate) >= 0;
+    const pastDue = isPastDue(inv.dueDate, today);
     const remaining = carriedBalance(total, inv.paid);
-    const carries = status === 'partial' && pastDue && remaining > 0;
+    const carriesPartial = status === 'partial' && pastDue && remaining > 0;
+    const carriesCredit = closed && total < 0;
     result.push({
       ...inv,
       carried,
       total,
-      remaining: carries ? 0 : remaining,
+      remaining: carriesPartial ? 0 : remaining,
       status,
     });
-    carry = carries ? remaining : 0;
-    carryTo = carries ? addYearMonths(inv.referenceMonth, 1) : null;
+    if (carriesPartial) {
+      carry = remaining;
+      carryTo = addYearMonths(inv.referenceMonth, 1);
+    } else if (carriesCredit) {
+      carry = total;
+      carryTo = addYearMonths(inv.referenceMonth, 1);
+    } else {
+      carry = 0;
+      carryTo = null;
+    }
   }
   return result;
 }

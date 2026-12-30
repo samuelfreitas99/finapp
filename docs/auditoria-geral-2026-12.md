@@ -179,7 +179,7 @@ Cada tarefa segue o padrão do `AGENTS.md`: branch própria (`fix/...` ou `feat/
   - Retornar `specialKind` no DTO `Transaction` e corrigir edição de transferências (`toAccountId` bloqueado) e de `third_party`/`reimbursement` em `EntryPages.tsx` + `EntryForm.tsx`.
   - Adicionar mutex em `flushQueue()` (`offline-queue.ts`) e permitir acesso offline a `/lancar` quando houver sessão prévia em cache (`auth/guards.tsx`).
   - Corrigir `parseBrlCents` (inteiros, sem float) e aplicar `inferDirectionSign` em linhas PDF sem sinal explícito.
-- [ ] **19.4 Confiabilidade dos cálculos e regras de domínio**
+- [x] **19.4 Confiabilidade dos cálculos e regras de domínio**
   - Liberar `debtInstallmentId` em `GET /commitments` e `buildDashboard` (`expense.planned`/`income.planned`).
   - Corrigir `postTxIds` em `propertyWorstCase=true` (`projection/service.ts`).
   - Antecipação de cartão: marcar parcelas movidas como `settled` na data `today()` e preencher `categoryId` em desconto/estorno.

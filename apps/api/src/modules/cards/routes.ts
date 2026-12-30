@@ -19,7 +19,7 @@ import {
   type Card,
   type InvoiceDetail,
 } from '@finapp/shared';
-import { and, asc, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lte } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { creditCards, invoicePayments, invoices, transactions } from '../../db/schema';
 import type { DbExecutor } from '../../db/seed';
@@ -134,6 +134,72 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
    * Mudar fechamento/vencimento recalcula as datas das faturas ainda abertas sem
    * override (as fechadas ficam como o banco cobrou).
    */
+  /**
+   * Reposiciona compras avulsas das faturas vizinhas (mês −1 a +1) que ainda não têm
+   * pagamento: a data de fechamento corrigida decide a fatura de cada uma.
+   */
+  const reassignLooseItems = async (
+    tx: DbExecutor,
+    card: CardRow,
+    month: string,
+    userId: string,
+  ) => {
+    const around = await tx
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.cardId, card.id),
+          isNull(invoices.deletedAt),
+          gte(invoices.referenceMonth, addYearMonths(month, -1)),
+          lte(invoices.referenceMonth, addYearMonths(month, 1)),
+        ),
+      );
+    const withPayments = new Set(
+      around.length
+        ? (
+            await tx
+              .select({ invoiceId: invoicePayments.invoiceId })
+              .from(invoicePayments)
+              .where(
+                and(
+                  inArray(
+                    invoicePayments.invoiceId,
+                    around.map((n) => n.id),
+                  ),
+                  isNull(invoicePayments.deletedAt),
+                ),
+              )
+          ).map((p) => p.invoiceId)
+        : [],
+    );
+    const neighbors = around.filter((n) => !withPayments.has(n.id));
+    if (!neighbors.length) return;
+    const items = await tx
+      .select()
+      .from(transactions)
+      .where(
+        and(
+          inArray(
+            transactions.invoiceId,
+            neighbors.map((n) => n.id),
+          ),
+          isNull(transactions.deletedAt),
+          isNull(transactions.installmentPlanId),
+        ),
+      );
+    for (const item of items) {
+      const target = await invoiceMonthFor(tx, card, item.date);
+      const targetInvoice = await ensureInvoice(tx, card, target, userId);
+      if (targetInvoice.id !== item.invoiceId) {
+        await tx
+          .update(transactions)
+          .set({ invoiceId: targetInvoice.id })
+          .where(eq(transactions.id, item.id));
+      }
+    }
+  };
+
   app.patch('/cards/:id', async (request) => {
     const { spaceId, id } = spaceItemParamsSchema.parse(request.params);
     const body = updateCardBodySchema.parse(request.body ?? {});
@@ -154,7 +220,10 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
         .returning();
       if (!row) throw new Error('falha ao atualizar cartão');
       const datesChanged = row.closingDay !== current.closingDay || row.dueDay !== current.dueDay;
-      if (datesChanged) {
+      const closingRuleChanged =
+        row.closingDay !== current.closingDay ||
+        row.closingDayGoesToNext !== current.closingDayGoesToNext;
+      if (datesChanged || closingRuleChanged) {
         const open = await tx
           .select()
           .from(invoices)
@@ -162,18 +231,32 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
             and(
               eq(invoices.cardId, id),
               isNull(invoices.deletedAt),
-              gte(invoices.closingDate, today()),
+              gt(invoices.closingDate, today()),
             ),
           );
-        for (const inv of open) {
-          const dates = invoiceDates(cardConfig(row), inv.referenceMonth, () => ({
-            closingDate: inv.closingDateOverride,
-            dueDate: inv.dueDateOverride,
-          }));
-          await tx
-            .update(invoices)
-            .set({ closingDate: dates.closingDate, dueDate: dates.dueDate })
-            .where(eq(invoices.id, inv.id));
+        if (datesChanged) {
+          for (const inv of open) {
+            const dates = invoiceDates(cardConfig(row), inv.referenceMonth, () => ({
+              closingDate: inv.closingDateOverride,
+              dueDate: inv.dueDateOverride,
+            }));
+            if (compareDates(dates.closingDate, dates.dueDate) > 0) {
+              throw badRequest(
+                'invalid_invoice_dates',
+                'O fechamento precisa ser antes do vencimento.',
+              );
+            }
+            await tx
+              .update(invoices)
+              .set({ closingDate: dates.closingDate, dueDate: dates.dueDate })
+              .where(eq(invoices.id, inv.id));
+          }
+        }
+        if (closingRuleChanged) {
+          const userId = currentUser(request).id;
+          for (const inv of open) {
+            await reassignLooseItems(tx, row, inv.referenceMonth, userId);
+          }
         }
       }
       return row;
@@ -293,72 +376,6 @@ export function cardRoutes(app: FastifyInstance, { db, today }: SpaceContext) {
     });
     return invoiceDetail(card, month);
   });
-
-  /**
-   * Reposiciona compras avulsas das faturas vizinhas (mês −1 a +1) que ainda não têm
-   * pagamento: a data de fechamento corrigida decide a fatura de cada uma.
-   */
-  const reassignLooseItems = async (
-    tx: DbExecutor,
-    card: CardRow,
-    month: string,
-    userId: string,
-  ) => {
-    const around = await tx
-      .select()
-      .from(invoices)
-      .where(
-        and(
-          eq(invoices.cardId, card.id),
-          isNull(invoices.deletedAt),
-          gte(invoices.referenceMonth, addYearMonths(month, -1)),
-          lte(invoices.referenceMonth, addYearMonths(month, 1)),
-        ),
-      );
-    const withPayments = new Set(
-      around.length
-        ? (
-            await tx
-              .select({ invoiceId: invoicePayments.invoiceId })
-              .from(invoicePayments)
-              .where(
-                and(
-                  inArray(
-                    invoicePayments.invoiceId,
-                    around.map((n) => n.id),
-                  ),
-                  isNull(invoicePayments.deletedAt),
-                ),
-              )
-          ).map((p) => p.invoiceId)
-        : [],
-    );
-    const neighbors = around.filter((n) => !withPayments.has(n.id));
-    if (!neighbors.length) return;
-    const items = await tx
-      .select()
-      .from(transactions)
-      .where(
-        and(
-          inArray(
-            transactions.invoiceId,
-            neighbors.map((n) => n.id),
-          ),
-          isNull(transactions.deletedAt),
-          isNull(transactions.installmentPlanId),
-        ),
-      );
-    for (const item of items) {
-      const target = await invoiceMonthFor(tx, card, item.date);
-      const targetInvoice = await ensureInvoice(tx, card, target, userId);
-      if (targetInvoice.id !== item.invoiceId) {
-        await tx
-          .update(transactions)
-          .set({ invoiceId: targetInvoice.id })
-          .where(eq(transactions.id, item.id));
-      }
-    }
-  };
 
   /**
    * Pagar fatura (total ou parcial): despesa na conta com a categoria técnica "Pagamento

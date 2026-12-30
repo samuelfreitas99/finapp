@@ -2,6 +2,8 @@ import {
   addYearMonths,
   budgetProgress,
   rolloverCarry,
+  todayIn,
+  yearMonthOf,
   type BudgetMonth,
   type BudgetProgress,
   type YearMonth,
@@ -35,7 +37,7 @@ export async function totalsByMonth(
   const typeFilter =
     kind === 'expense'
       ? sql`(${transactions.type} = 'expense' or (${transactions.type} = 'income' and ${transactions.invoiceId} is not null))`
-      : sql`(${transactions.type} = 'income' and ${transactions.invoiceId} is null)`;
+      : sql`(${transactions.type} = 'income' and ${transactions.invoiceId} is null and ${transactions.reimbursesTransactionId} is null)`;
   const sign =
     kind === 'expense'
       ? sql`case when ${transactions.type} = 'expense' then ${transactions.amount} else -${transactions.amount} end`
@@ -89,6 +91,7 @@ export async function totalsByMonth(
         and reimb.type = 'income'
         and orig.space_id = ${spaceId}
         and orig.deleted_at is null
+        and orig.status = 'settled'
         and orig.type = 'expense'
         and (orig_cat.id is null or orig_cat.is_system = false)
         and coalesce(orig_inv.reference_month, substr(orig.date::text, 1, 7)) between ${from} and ${to}
@@ -145,8 +148,12 @@ export async function budgetStatuses(
     const spentOf = (m: string) => spent.get(m)?.get(categoryId) ?? 0;
     let carry = 0;
     if (budget.rollover) {
-      // Só conta meses a partir de quando o orçamento geral foi criado.
-      const since = budget.createdAt.toISOString().slice(0, 7);
+      // Usa o mês em America/Sao_Paulo da criação mais antiga da categoria (um override
+      // mensal criado depois não deve apagar a sobra acumulada do orçamento geral).
+      const earliest = rows
+        .filter((r) => r.categoryId === categoryId)
+        .reduce((min, r) => (r.createdAt < min ? r.createdAt : min), budget.createdAt);
+      const since = yearMonthOf(todayIn(undefined, earliest));
       const history: BudgetMonth[] = [];
       for (let i = ROLLOVER_MONTHS; i >= 1; i--) {
         const m = addYearMonths(month, -i);

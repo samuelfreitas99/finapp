@@ -423,4 +423,70 @@ describe.skipIf(!testDatabaseUrl)('special financial movements (15.3)', () => {
       'third_party',
     );
   });
+
+  it('protects batch delete/settle guards and clears reimbursesTransactionId when recategorizing', async () => {
+    const acc = (
+      await api('POST', '/accounts', {
+        name: 'Conta Guarda',
+        type: 'checking',
+        initialBalance: 50000,
+        initialDate: '2026-12-01',
+      })
+    ).json();
+    const incCat = (
+      await api('POST', '/categories', { name: 'Freelance Guarda', kind: 'income' })
+    ).json();
+    const plan = (
+      await api('POST', '/installment-plans', {
+        description: 'Carnê Guarda',
+        accountId: acc.id,
+        totalAmount: 20000,
+        installments: 2,
+        firstDate: '2026-12-01',
+        firstDueDate: '2026-12-28',
+      })
+    ).json();
+    const futureEntryId = plan.entries[0].id as string;
+
+    // Batch settle não pode efetivar data futura; batch delete não pode apagar parcela.
+    expect(
+      (await api('POST', '/transactions/batch', { action: 'settle', ids: [futureEntryId] })).json()
+        .affected,
+    ).toBe(0);
+    expect(
+      (await api('POST', '/transactions/batch', { action: 'delete', ids: [futureEntryId] })).json()
+        .affected,
+    ).toBe(0);
+
+    // Recategorizar um reembolso vinculado para receita comum limpa o vínculo.
+    const exp = (
+      await api('POST', '/transactions', {
+        type: 'expense',
+        status: 'settled',
+        amount: 8000,
+        date: '2026-12-10',
+        description: 'Compra Reimb',
+        accountId: acc.id,
+      })
+    ).json();
+    const reimb = (
+      await api('POST', '/transactions', {
+        type: 'income',
+        status: 'settled',
+        amount: 3000,
+        date: '2026-12-11',
+        description: 'Reemb',
+        accountId: acc.id,
+        reimbursesTransactionId: exp.id,
+      })
+    ).json();
+    await api('POST', '/transactions/batch', {
+      action: 'categorize',
+      ids: [reimb.id],
+      categoryId: incCat.id,
+    });
+    const after = (await api('GET', `/transactions/${reimb.id}`)).json();
+    expect(after.categoryId).toBe(incCat.id);
+    expect(after.reimbursesTransactionId).toBeNull();
+  });
 });

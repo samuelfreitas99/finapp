@@ -1,7 +1,6 @@
 import {
   addDays,
   buildSummary,
-  endOfMonth,
   isoWeekKey,
   monthName,
   parseISODate,
@@ -9,6 +8,7 @@ import {
   yearMonthOf,
   addYearMonths,
   type ISODate,
+  type YearMonth,
 } from '@finapp/core';
 import { and, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { AiProvider } from '../ai';
@@ -21,6 +21,7 @@ import {
   notifications,
   transactions,
 } from '../db/schema';
+import { NO_CATEGORY, totalsByMonth } from '../modules/budgets/service';
 import { cardLedger } from '../modules/cards/service';
 import { userSpaces } from '../modules/spaces/access';
 
@@ -31,12 +32,16 @@ interface Totals {
   byCategory: Map<string, number>;
 }
 
-/** Receitas e despesas efetivadas de um espaço numa faixa de datas (sem categorias técnicas). */
+/**
+ * Receitas e despesas efetivadas de um espaço numa faixa de datas (sem categorias técnicas),
+ * abatendo estornos de cartão e reembolsos vinculados à despesa original.
+ */
 async function periodTotals(db: Db, spaceId: string, from: ISODate, to: ISODate): Promise<Totals> {
   const group = sql<string | null>`coalesce(${categories.parentId}, ${categories.id})::text`;
   const rows = await db
     .select({
       type: transactions.type,
+      isCardRefund: sql<boolean>`(${transactions.type} = 'income' and ${transactions.invoiceId} is not null)`,
       categoryId: group,
       amount: sql<string>`sum(${transactions.amount})`,
     })
@@ -51,10 +56,82 @@ async function periodTotals(db: Db, spaceId: string, from: ISODate, to: ISODate)
         gte(transactions.date, from),
         lte(transactions.date, to),
         sql`(${categories.id} is null or ${categories.isSystem} = false)`,
+        sql`not (${transactions.type} = 'income' and ${transactions.invoiceId} is null and ${transactions.reimbursesTransactionId} is not null)`,
       ),
     )
-    .groupBy(transactions.type, group);
-  const ids = [...new Set(rows.flatMap((r) => (r.categoryId ? [r.categoryId] : [])))];
+    .groupBy(
+      transactions.type,
+      sql`(${transactions.type} = 'income' and ${transactions.invoiceId} is not null)`,
+      group,
+    );
+  const reimbRows = await db.execute<{ category_id: string | null; amount: string }>(sql`
+    select
+      coalesce(orig_cat.parent_id, orig_cat.id)::text as category_id,
+      sum(reimb.amount)::text as amount
+    from transactions reimb
+    inner join transactions orig on orig.id = reimb.reimburses_transaction_id
+    left join categories orig_cat on orig_cat.id = orig.category_id
+    where reimb.space_id = ${spaceId}
+      and reimb.deleted_at is null
+      and reimb.status = 'settled'
+      and reimb.type = 'income'
+      and orig.space_id = ${spaceId}
+      and orig.deleted_at is null
+      and orig.status = 'settled'
+      and orig.type = 'expense'
+      and (orig_cat.id is null or orig_cat.is_system = false)
+      and orig.date between ${from} and ${to}
+    group by 1
+  `);
+  const catIds = [
+    ...new Set([
+      ...rows.flatMap((r) => (r.categoryId ? [r.categoryId] : [])),
+      ...reimbRows.rows.flatMap((r) => (r.category_id ? [r.category_id] : [])),
+    ]),
+  ];
+  const names = new Map(
+    (catIds.length
+      ? await db
+          .select({ id: categories.id, name: categories.name })
+          .from(categories)
+          .where(inArray(categories.id, catIds))
+      : []
+    ).map((c) => [c.id, c.name]),
+  );
+  const totals: Totals = { income: 0, expense: 0, byCategory: new Map() };
+  for (const r of rows) {
+    const amount = Number(r.amount);
+    if (r.type === 'income' && !r.isCardRefund) totals.income += amount;
+    else {
+      const signed = r.isCardRefund ? -amount : amount;
+      totals.expense += signed;
+      const name = (r.categoryId ? names.get(r.categoryId) : null) ?? 'Sem categoria';
+      totals.byCategory.set(name, (totals.byCategory.get(name) ?? 0) + signed);
+    }
+  }
+  for (const r of reimbRows.rows) {
+    const amount = Number(r.amount);
+    totals.expense -= amount;
+    const name = (r.category_id ? names.get(r.category_id) : null) ?? 'Sem categoria';
+    totals.byCategory.set(name, (totals.byCategory.get(name) ?? 0) - amount);
+  }
+  totals.expense = Math.max(0, totals.expense);
+  for (const [k, v] of totals.byCategory) {
+    if (v <= 0) totals.byCategory.delete(k);
+  }
+  return totals;
+}
+
+/** Totais mensais alinhados a Relatórios e Início (`totalsByMonth`, por competência). */
+async function monthTotals(db: Db, spaceId: string, month: YearMonth): Promise<Totals> {
+  const [expByMonth, incByMonth] = await Promise.all([
+    totalsByMonth(db, spaceId, month, month, 'expense'),
+    totalsByMonth(db, spaceId, month, month, 'income'),
+  ]);
+  const expMap = expByMonth.get(month) ?? new Map<string, number>();
+  const incMap = incByMonth.get(month) ?? new Map<string, number>();
+  const income = [...incMap.values()].reduce((s, v) => s + v, 0);
+  const ids = [...expMap.keys()].filter((id) => id !== NO_CATEGORY);
   const names = new Map(
     (ids.length
       ? await db
@@ -64,17 +141,15 @@ async function periodTotals(db: Db, spaceId: string, from: ISODate, to: ISODate)
       : []
     ).map((c) => [c.id, c.name]),
   );
-  const totals: Totals = { income: 0, expense: 0, byCategory: new Map() };
-  for (const r of rows) {
-    const amount = Number(r.amount);
-    if (r.type === 'income') totals.income += amount;
-    else {
-      totals.expense += amount;
-      const name = (r.categoryId ? names.get(r.categoryId) : null) ?? 'Sem categoria';
-      totals.byCategory.set(name, (totals.byCategory.get(name) ?? 0) + amount);
-    }
+  const byCategory = new Map<string, number>();
+  let expense = 0;
+  for (const [id, amount] of expMap) {
+    if (amount <= 0) continue;
+    expense += amount;
+    const name = id === NO_CATEGORY ? 'Sem categoria' : (names.get(id) ?? 'Sem categoria');
+    byCategory.set(name, (byCategory.get(name) ?? 0) + amount);
   }
-  return totals;
+  return { income, expense, byCategory };
 }
 
 /** Vencimentos entre `from` e `to`: despesas previstas em conta e faturas a pagar. */
@@ -224,14 +299,9 @@ export async function generateSummaries(db: Db, today: ISODate, ai?: AiProvider)
     } else {
       const month = addYearMonths(yearMonthOf(today), -1);
       const prev = addYearMonths(month, -1);
-      const range = (ym: string) => ({ from: `${ym}-01` as ISODate, to: endOfMonth(`${ym}-01`) });
       const [now, before] = await Promise.all([
-        Promise.all(
-          mine.map((s) => periodTotals(db, s.id, range(month).from, range(month).to)),
-        ).then(sum),
-        Promise.all(mine.map((s) => periodTotals(db, s.id, range(prev).from, range(prev).to))).then(
-          sum,
-        ),
+        Promise.all(mine.map((s) => monthTotals(db, s.id, month))).then(sum),
+        Promise.all(mine.map((s) => monthTotals(db, s.id, prev))).then(sum),
       ]);
       const topCategories = top(now);
       const periodLabel = monthName(month);

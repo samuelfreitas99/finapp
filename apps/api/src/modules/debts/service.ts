@@ -21,6 +21,7 @@ import { debtInstallments, debtPhases, debts, transactions } from '../../db/sche
 import type { DbExecutor } from '../../db/seed';
 import { badRequest, notFound } from '../../http/errors';
 import { ensureInvoice, findCard, invoiceMonthFor } from '../cards/service';
+import { findAccount } from '../accounts/service';
 import { systemCategoryId } from '../categories/routes';
 
 export type DebtBodyParsed = z.output<typeof debtBodySchema>;
@@ -83,7 +84,7 @@ export function scheduleOf(
 type InstallmentState = Pick<
   InstallmentRow,
   'dueDate' | 'amount' | 'principalPart' | 'interestPart' | 'paidAmount' | 'status'
->;
+> & { discount?: number };
 
 const stateOf = (i: InstallmentState): DebtInstallmentState => ({
   dueDate: i.dueDate,
@@ -91,6 +92,7 @@ const stateOf = (i: InstallmentState): DebtInstallmentState => ({
   principalPart: i.principalPart,
   interestPart: i.interestPart,
   paidAmount: i.paidAmount,
+  discount: i.discount ?? 0,
   paid: i.status === 'paid',
 });
 
@@ -199,6 +201,10 @@ export async function syncPlannedEntries(
   }
   if (debt.status !== 'active' || (!debt.paymentAccountId && !debt.paymentCardId)) return;
   const card = debt.paymentCardId ? await findCard(db, debt.spaceId, debt.paymentCardId) : null;
+  const account = debt.paymentAccountId
+    ? await findAccount(db, debt.spaceId, debt.paymentAccountId)
+    : null;
+  if (card?.archivedAt || account?.archivedAt) return;
   const categoryId = await systemCategoryId(db, debt.spaceId, 'loan');
   const dtos = toInstallmentDtos(rows, today);
   // Parcelas que já têm lançamento efetivado (pago fora da tela da dívida, inclusive dados
@@ -225,7 +231,9 @@ export async function syncPlannedEntries(
   const perPhase = new Map<string, number>();
   for (const d of dtos) perPhase.set(d.phaseId, (perPhase.get(d.phaseId) ?? 0) + 1);
   for (const d of dtos) {
-    if (d.status === 'paid' || d.amount - d.paidAmount <= 0) continue;
+    const remaining = d.amount - d.paidAmount - d.discount;
+    if (d.status === 'paid' || remaining <= 0) continue;
+    if (!card && account && d.dueDate < account.initialDate) continue;
     const already = settledFor.get(d.id);
     if (already && d.paidAmount === 0) {
       await recordInstallmentPayment(db, {
@@ -252,7 +260,7 @@ export async function syncPlannedEntries(
         createdBy: userId,
         type: debt.direction === 'owed_to_me' ? 'income' : 'expense',
         status: settled ? 'settled' : 'planned',
-        amount: d.amount - d.paidAmount,
+        amount: remaining,
         date: d.dueDate,
         description: installmentLabel(
           debt,

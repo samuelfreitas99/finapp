@@ -352,4 +352,45 @@ describe.skipIf(!testDatabaseUrl)('installment plans API (integration)', () => {
       [4, '2027-01', 1500, 'Parafusadeira Bosch (4/4)'], // estava futura (dez), atualiza valor
     ]);
   });
+
+  it('settles anticipated installments today and keeps categoryId on discount/refund', async () => {
+    const cat = (
+      await api('POST', '/categories', { name: 'Eletrônicos Antec', kind: 'expense' })
+    ).json();
+    const plan = (
+      await api('POST', '/installment-plans', {
+        description: 'Fone',
+        cardId,
+        categoryId: cat.id,
+        totalAmount: 30000,
+        installments: 3,
+        firstDate: '2026-10-10',
+      })
+    ).json();
+
+    const antec = (
+      await api('POST', `/installment-plans/${plan.id}/anticipate`, {
+        count: 1,
+        discount: { amount: 500 },
+      })
+    ).json();
+    const movedEntry = antec.entries.find(
+      (e: { installmentNumber: number }) => e.installmentNumber === 3,
+    );
+    expect(movedEntry.status).toBe('settled');
+    expect(movedEntry.date).toBe(TODAY);
+
+    const openInv = await invoice('2026-11');
+    const discountTx = openInv.entries.find((e: { description: string }) =>
+      e.description.startsWith('Desconto antecipação: Fone'),
+    );
+    expect(discountTx.categoryId).toBe(cat.id);
+
+    // Relatório da fatura aberta já inclui a parcela antecipada e abate o desconto.
+    const report = (
+      await api('GET', '/reports/by-category?kind=expense&from=2026-11&to=2026-11')
+    ).json();
+    const catRow = report.items.find((i: { id: string }) => i.id === cat.id);
+    expect(catRow.amount).toBe(10000 + 10000 - 500);
+  });
 });

@@ -58,7 +58,11 @@ export function commitmentRoutes(app: FastifyInstance, { db, today }: SpaceConte
             eq(transactions.type, 'expense'),
             isNotNull(transactions.accountId),
             isNull(transactions.invoiceId),
-            or(isNull(categories.id), eq(categories.isSystem, false)),
+            or(
+              isNull(categories.id),
+              eq(categories.isSystem, false),
+              isNotNull(transactions.debtInstallmentId),
+            ),
             or(
               and(gte(transactions.date, fromDate), lte(transactions.date, toDate)),
               and(eq(transactions.status, 'planned'), lt(transactions.date, t)),

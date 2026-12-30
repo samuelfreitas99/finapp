@@ -48,7 +48,7 @@ export function phaseFromRow(p: PhaseRow, rows: readonly InstallmentRow[]): Debt
     case 'sac':
       return {
         system: p.system,
-        principal: p.principal ?? 0,
+        principal: mine.length ? mine.reduce((s, r) => s + r.principalPart, 0) : (p.principal ?? 0),
         monthlyRate: p.rateMonthly,
         installments: p.installments ?? mine.length,
         firstDueDate: p.startDate,
@@ -203,6 +203,12 @@ export function debtPropertyRoutes(
       if (!target) throw badRequest('invalid_month', 'Esse mês não faz parte da fase.');
       if (target.status === 'paid')
         throw badRequest('already_paid', 'A parcela desse mês já foi paga.');
+      if (amount < target.paidAmount) {
+        throw badRequest(
+          'amount_below_paid',
+          'O valor do mês não pode ser menor que o valor já pago nesta parcela.',
+        );
+      }
       await tx
         .update(debtInstallments)
         .set({ amount, interestPart: amount, principalPart: 0, estimated: false })

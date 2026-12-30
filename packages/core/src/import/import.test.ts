@@ -491,6 +491,34 @@ describe('reconcileStatement', () => {
       ]),
     ).toEqual(['fit:DUP1', 'fit:DUP1#2', 'fit:DUP1#3']);
   });
+
+  it('does not reconcile unrelated settled card purchases far apart with same amount', () => {
+    const manual = {
+      id: 'm1',
+      date: '2026-10-02',
+      amount: -5000,
+      description: 'Uber Viagem',
+      status: 'settled' as const,
+      estimated: false,
+      imported: false,
+    };
+    // 26 dias depois e descrição diferente: NÃO casa.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-10-28', amount: -5000, description: 'Farmacia Central' }],
+        [manual],
+        { plannedDays: Infinity, settledDays: Infinity },
+      ),
+    ).toEqual([null]);
+    // Próxima (≤ 5 dias) ou mesma descrição: casa normalmente.
+    expect(
+      reconcileStatement(
+        [{ date: '2026-10-28', amount: -5000, description: 'Uber Viagem' }],
+        [manual],
+        { plannedDays: Infinity, settledDays: Infinity },
+      ),
+    ).toEqual([{ id: 'm1', kind: 'settled' }]);
+  });
 });
 
 describe('card invoice helpers', () => {

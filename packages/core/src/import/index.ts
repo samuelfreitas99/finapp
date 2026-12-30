@@ -643,7 +643,10 @@ export function reconcileStatement(
 
       let ok: boolean;
       if (c.status === 'settled') {
-        ok = !c.otherAccount && exact && days <= settledDays;
+        ok =
+          !c.otherAccount &&
+          exact &&
+          (isCardInvoiceMode ? days <= 5 || !bothHaveDesc || strongDesc : days <= settledDays);
       } else if (c.otherAccount) {
         // Outra conta: NUNCA casa apenas pelo valor.
         ok = days <= plannedDays && strongDesc && (exact || withinTolerance);

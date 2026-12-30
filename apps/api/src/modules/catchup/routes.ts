@@ -1,4 +1,4 @@
-import { catchUpStatus, endOfMonth, type CatchUpInvoiceInput } from '@finapp/core';
+import { compareDates, catchUpStatus, endOfMonth, type CatchUpInvoiceInput } from '@finapp/core';
 import { catchUpSettleBatchBodySchema, type CatchUpStatus } from '@finapp/shared';
 import { and, asc, eq, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -154,6 +154,7 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
         .orderBy(asc(transactions.date)),
     ]);
 
+    const activeIds = new Set(activeAccounts.map((a) => a.id));
     const balances = await balancesFor(db, spaceId, activeAccounts, t, t);
     const statsMap = new Map(
       activityStats.flatMap((s) =>
@@ -256,8 +257,12 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
         }),
       unpaidInvoices,
       cardsWithoutPaymentAccount,
-      overduePlanned: overdueRows.map(mapPlanned),
-      variableEntries: variableRows.map(mapPlanned),
+      overduePlanned: overdueRows
+        .filter((r) => r.accountId && activeIds.has(r.accountId))
+        .map(mapPlanned),
+      variableEntries: variableRows
+        .filter((r) => r.accountId && activeIds.has(r.accountId))
+        .map(mapPlanned),
     });
   });
 
@@ -288,6 +293,7 @@ export function catchUpRoutes(app: FastifyInstance, { db, today, ai }: SpaceCont
         );
 
       for (const row of rows) {
+        if (compareDates(row.date, t) > 0) continue;
         if (row.transferId) {
           if (settledTransferIds.has(row.transferId)) continue;
           settledTransferIds.add(row.transferId);
