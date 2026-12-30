@@ -167,9 +167,15 @@ describe.skipIf(!testDatabaseUrl)('fase 23.3 ai-review endpoints (integration)',
     expect(inst.endingSoon).toHaveLength(1);
     expect(inst.freedMonthlyAfterEndingSoon).toBe(25_000);
 
-    const proj = (await get(appDet, '/projection/ai-review')).json();
+    const projRes = await get(
+      appDet,
+      '/projection/ai-review?includeCardAverage=true&propertyWorstCase=false',
+    );
+    expect(projRes.statusCode).toBe(200);
+    const proj = projRes.json();
     expect(proj.source).toBe('deterministic');
     expect(proj.lowestMonth).toBeDefined();
+    expect(typeof proj.summary).toBe('string');
 
     const bud = (await get(appDet, '/budgets/ai-review?month=2026-12')).json();
     expect(bud.source).toBe('deterministic');

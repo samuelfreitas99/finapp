@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  FileUp,
   Pencil,
   Plus,
   Undo2,
@@ -523,10 +524,19 @@ export function CardsPage() {
               Fecha dia {selected.closingDay}, vence dia {selected.dueDay}. Melhor dia de compra:{' '}
               {selected.bestPurchaseDay}.
             </span>
-            <Link to={`/cartoes/${selected.id}/editar`} className="btn btn--ghost">
-              <Pencil size={16} aria-hidden="true" />
-              Editar
-            </Link>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Link
+                to={`/importar?cartao=${selected.id}&mes=${month}&retorno=/cartoes`}
+                className="btn btn--ghost"
+              >
+                <FileUp size={16} aria-hidden="true" />
+                Importar fatura
+              </Link>
+              <Link to={`/cartoes/${selected.id}/editar`} className="btn btn--ghost">
+                <Pencil size={16} aria-hidden="true" />
+                Editar
+              </Link>
+            </div>
           </div>
 
           {!selected.paymentAccountId && (
